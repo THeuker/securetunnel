@@ -63,7 +63,7 @@ Requires Go 1.26 or newer.
 go build -o st.exe ./cmd/st
 ```
 
-`st version` prints `dev` with the commit for such builds. Release builds set the version with `-ldflags "-X github.com/THeuker/securetunnel/internal/version.Version=v0.1.0"`, and so does the Dockerfile from its `VERSION` build argument. Pushing a `v*` tag runs `.github/workflows/release.yml`, which tests, publishes the binaries and `SHA256SUMS` as a GitHub release, and pushes the image to `ghcr.io/<owner>/securetunnel`.
+`st version` prints `dev` with the commit for such builds; release builds print their tag (see [Releases](#releases)).
 
 ```powershell
 go test ./...
@@ -76,6 +76,22 @@ An opt-in test signs in through a real Keycloak in Docker, with its own login fo
 ```powershell
 $env:ST_KEYCLOAK_IMAGE = "quay.io/keycloak/keycloak:26.7.4-0"; go test ./internal/e2e -run Keycloak -v
 ```
+
+### Releases
+
+A release is a version tag on a commit of `main`. Tag it and push the tag:
+
+```powershell
+git tag v0.1.0
+```
+
+```powershell
+git push origin v0.1.0
+```
+
+The push runs `.github/workflows/release.yml`. It runs the tests, then publishes a GitHub release with binaries for Linux, Windows and macOS (amd64 and arm64) and their `SHA256SUMS`, and pushes a multi-platform image to `ghcr.io/<owner>/securetunnel`, tagged `0.1.0` and `0.1`. Tags follow semantic versioning: `v0.1.1` for fixes, `v0.2.0` for new features, and `v0.2.0-rc.1` for a release candidate, which gets no `0.2` image tag. A tag that is already pushed should not be moved; fix forward with a new version.
+
+The version comes from the tag: the workflow builds with `-ldflags "-X github.com/THeuker/securetunnel/internal/version.Version=<tag>"`, and the Dockerfile does the same from its `VERSION` build argument. GitHub makes the image private on its first push; make it public under the repository's Packages settings, or log in to ghcr.io where it is pulled.
 
 ### The web console
 
