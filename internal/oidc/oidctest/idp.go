@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,10 +40,10 @@ type IdP struct {
 	key *rsa.PrivateKey
 	mu  sync.Mutex
 	// User is logged in by the next authorize request.
-	user     User
-	codes    map[string]grant
-	logins   int
-	redirect string // registered redirect URI; empty accepts any
+	user      User
+	codes     map[string]grant
+	logins    int
+	redirects []string // registered redirect URIs; none accepts any
 }
 
 type grant struct {
@@ -78,10 +79,10 @@ func (p *IdP) SetUser(u User) {
 	p.mu.Unlock()
 }
 
-// RequireRedirect makes authorize refuse any other redirect URI.
-func (p *IdP) RequireRedirect(u string) {
+// RequireRedirect makes authorize refuse any redirect URI but these.
+func (p *IdP) RequireRedirect(u ...string) {
 	p.mu.Lock()
-	p.redirect = u
+	p.redirects = u
 	p.mu.Unlock()
 }
 
@@ -117,7 +118,7 @@ func (p *IdP) authorize(w http.ResponseWriter, r *http.Request) {
 		!strings.Contains(" "+q.Get("scope")+" ", " openid "):
 		http.Error(w, "bad authorize request", http.StatusBadRequest)
 		return
-	case p.redirect != "" && q.Get("redirect_uri") != p.redirect:
+	case len(p.redirects) > 0 && !slices.Contains(p.redirects, q.Get("redirect_uri")):
 		http.Error(w, "redirect_uri not registered", http.StatusBadRequest)
 		return
 	}

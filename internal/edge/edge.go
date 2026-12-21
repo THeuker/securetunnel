@@ -60,6 +60,7 @@ type Edge struct {
 	managed     map[string]bool       // hostnames handed to ACME
 	authURL     string                // login host base URL, from the control plane
 	authHost    string
+	consoleHost string                    // admin console, also served by the control plane
 	sessRevoked map[string]bool           // revoked session IDs
 	idKeys      map[string]identityKey    // by org
 	trusted     trustedNets               // proxies allowed to report the client address
@@ -235,6 +236,14 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 		}
 		authHost = strings.ToLower(u.Hostname())
 	}
+	var consoleHost string
+	if cfg.ConsoleURL != "" {
+		u, err := url.Parse(cfg.ConsoleURL)
+		if err != nil || u.Hostname() == "" {
+			return fmt.Errorf("config version %d: bad console_url", cfg.Version)
+		}
+		consoleHost = strings.ToLower(u.Hostname())
+	}
 	engines := e.buildEngines(cfg.Routes, cfg.Policies)
 	e.mu.Lock()
 	e.version = cfg.Version
@@ -242,17 +251,19 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 	e.sessRevoked = sessRevoked
 	e.engines = engines
 	e.idKeys = idKeys
-	e.authURL, e.authHost = cfg.AuthURL, authHost
-	var manageAuth bool
-	if e.magic != nil && authHost != "" && !e.managed[authHost] {
-		e.managed[authHost] = true
-		manageAuth = true
+	e.authURL, e.authHost, e.consoleHost = cfg.AuthURL, authHost, consoleHost
+	var manage []string
+	for _, h := range []string{authHost, consoleHost} {
+		if e.magic != nil && h != "" && !e.managed[h] {
+			e.managed[h] = true
+			manage = append(manage, h)
+		}
 	}
 	ctx := e.ctx
 	e.mu.Unlock()
-	if manageAuth && ctx != nil {
-		if err := e.magic.ManageAsync(ctx, []string{authHost}); err != nil {
-			e.log.Error("acme", "host", authHost, "err", err)
+	if len(manage) > 0 && ctx != nil {
+		if err := e.magic.ManageAsync(ctx, manage); err != nil {
+			e.log.Error("acme", "hosts", manage, "err", err)
 		}
 	}
 	if err := e.setRoutes(routes, false); err != nil {

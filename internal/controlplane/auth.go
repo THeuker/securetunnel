@@ -64,9 +64,15 @@ func (s *Server) authRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /o/{org}/jwks.json", s.jwks)
 }
 
-// ServeAuth serves the login host. An embedded edge calls it directly;
-// remote edges proxy to the same paths on the control plane API.
-func (s *Server) ServeAuth(w http.ResponseWriter, r *http.Request) { s.authMux.ServeHTTP(w, r) }
+// ServeAuth serves the login and console hosts. An embedded edge calls it
+// directly; remote edges proxy to the control plane API, keeping the Host.
+func (s *Server) ServeAuth(w http.ResponseWriter, r *http.Request) {
+	if s.isConsole(r) {
+		s.consoleMux.ServeHTTP(w, r)
+		return
+	}
+	s.authMux.ServeHTTP(w, r)
+}
 
 func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -361,8 +367,16 @@ type cachedProvider struct {
 	prov *oidc.Provider
 }
 
+// provider returns an organization's OIDC provider, or with orgID "" the
+// provider's own, for staff.
 func (s *Server) provider(ctx context.Context, orgID string) (*oidc.Provider, error) {
-	idp, err := s.store.IdentityProvider(ctx, orgID)
+	var idp api.IdentityProvider
+	var err error
+	if orgID == "" {
+		idp, err = s.store.ProviderIdentityProvider(ctx)
+	} else {
+		idp, err = s.store.IdentityProvider(ctx, orgID)
+	}
 	if err != nil {
 		return nil, err
 	}

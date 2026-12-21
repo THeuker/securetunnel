@@ -49,6 +49,10 @@ type Config struct {
 	// https://auth.example.com. Edges serve it; it must resolve to them.
 	// Needed for resources with access "sso".
 	AuthURL string `yaml:"auth_url"`
+	// ConsoleURL is the public base URL of the admin console, e.g.
+	// https://console.example.com. Edges serve it like the login host. Needed
+	// for admins to sign in with an identity provider.
+	ConsoleURL string `yaml:"console_url"`
 	// SessionLifetime is how long a sign-in lasts.
 	SessionLifetime time.Duration `yaml:"session_lifetime"`
 	// DefaultDomain gives every organization hostnames without DNS
@@ -102,6 +106,16 @@ func (c *Config) setDefaults() error {
 	if c.DefaultDomain != "" && !validDomain(c.DefaultDomain, 1) {
 		return fmt.Errorf("default_domain %q is not a valid DNS name", c.DefaultDomain)
 	}
+	if c.ConsoleURL != "" {
+		c.ConsoleURL = strings.TrimRight(c.ConsoleURL, "/")
+		u, err := url.Parse(c.ConsoleURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.RawQuery != "" {
+			return fmt.Errorf("console_url %q: want https://host[:port] with no path", c.ConsoleURL)
+		}
+		if a, err := url.Parse(strings.TrimRight(c.AuthURL, "/")); err == nil && c.AuthURL != "" && strings.EqualFold(a.Hostname(), u.Hostname()) {
+			return errors.New("console_url and auth_url need different hostnames")
+		}
+	}
 	if c.AuthURL != "" {
 		c.AuthURL = strings.TrimRight(c.AuthURL, "/")
 		u, err := url.Parse(c.AuthURL)
@@ -123,9 +137,12 @@ type Server struct {
 	caPool   *x509.CertPool
 	notify   *notifier
 
-	authMux   *http.ServeMux
-	providers providerCache
-	stop      chan struct{}
+	authMux *http.ServeMux
+	// consoleMux serves the console host, consoleHost its name.
+	consoleMux  *http.ServeMux
+	consoleHost string
+	providers   providerCache
+	stop        chan struct{}
 
 	httpSrv *http.Server
 	mu      sync.Mutex
@@ -147,9 +164,14 @@ func Open(cfg Config, log *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	s := &Server{cfg: cfg, log: log, store: st, authMux: http.NewServeMux(), stop: make(chan struct{}),
+	s := &Server{cfg: cfg, log: log, store: st, authMux: http.NewServeMux(), consoleMux: http.NewServeMux(), stop: make(chan struct{}),
 		providers: providerCache{m: map[string]cachedProvider{}}}
 	s.authRoutes(s.authMux)
+	s.consoleRoutes(s.consoleMux)
+	if cfg.ConsoleURL != "" {
+		u, _ := url.Parse(cfg.ConsoleURL)
+		s.consoleHost = strings.ToLower(u.Hostname())
+	}
 	ctx := context.Background()
 	if err := s.loadOrCreateKeys(ctx); err != nil {
 		st.Close()
@@ -333,7 +355,7 @@ func (s *Server) Start() error {
 	s.addr = ln.Addr().String()
 	s.mu.Unlock()
 	s.httpSrv = &http.Server{
-		Handler:           s.routes(),
+		Handler:           s.byHost(s.routes()),
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelDebug),
 	}
@@ -345,6 +367,22 @@ func (s *Server) Start() error {
 	go s.purgeLoop()
 	s.log.Info("control plane listening", "addr", s.addr)
 	return nil
+}
+
+// byHost sends requests for the console host, which remote edges proxy
+// here with their Host header, to the console.
+func (s *Server) byHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.isConsole(r) {
+			s.consoleMux.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) isConsole(r *http.Request) bool {
+	return s.consoleHost != "" && strings.EqualFold(hostOnly(r.Host), s.consoleHost)
 }
 
 func (s *Server) purgeLoop() {
@@ -416,7 +454,7 @@ func (s *Server) EdgeConfig(ctx context.Context) (api.EdgeConfig, error) {
 	if err != nil {
 		return api.EdgeConfig{}, err
 	}
-	return api.EdgeConfig{Version: v, Routes: routes, RevokedSerials: revoked, AuthURL: s.cfg.AuthURL,
+	return api.EdgeConfig{Version: v, Routes: routes, RevokedSerials: revoked, AuthURL: s.cfg.AuthURL, ConsoleURL: s.cfg.ConsoleURL,
 		RevokedSessions: sessions, IdentityKeys: keys, Policies: policies}, nil
 }
 

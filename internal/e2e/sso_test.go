@@ -127,19 +127,21 @@ func verifyIdentity(t *testing.T, c *http.Client, authURL, org, tok, aud string)
 }
 
 type ssoEnv struct {
-	cp      *cpEnv
-	idp     *oidctest.IdP
-	authURL string
-	port    int
+	cp         *cpEnv
+	idp        *oidctest.IdP
+	authURL    string
+	consoleURL string
+	port       int
 }
 
 func newSSOEnv(t *testing.T, embedded bool) *ssoEnv {
 	idp := oidctest.New()
 	t.Cleanup(idp.Close)
 	port := freePort(t)
-	cp := newCPWith(t, embedded, &ssoOpts{edgePort: port, idpClient: idp.Server.Client()})
+	cp := newCPWith(t, embedded, &ssoOpts{edgePort: port, idpClient: idp.Server.Client(), console: true})
 	authURL := fmt.Sprintf("https://auth.test:%d", port)
-	idp.RequireRedirect(authURL + "/auth/callback")
+	consoleURL := fmt.Sprintf("https://console.test:%d", port)
+	idp.RequireRedirect(authURL+"/auth/callback", consoleURL+"/callback")
 	cp.mustCall("POST", "/v1/orgs", api.Organization{Slug: "acme"}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/sites", api.Site{Name: "home"}, nil, 201)
 	var got api.IdentityProvider
@@ -149,7 +151,7 @@ func newSSOEnv(t *testing.T, embedded bool) *ssoEnv {
 	if got.ClientSecret != "" || !got.SecretSet || got.RedirectURI != authURL+"/auth/callback" {
 		t.Fatalf("identity provider read back as %+v", got)
 	}
-	return &ssoEnv{cp: cp, idp: idp, authURL: authURL, port: port}
+	return &ssoEnv{cp: cp, idp: idp, authURL: authURL, consoleURL: consoleURL, port: port}
 }
 
 func (s *ssoEnv) app(host string) string { return fmt.Sprintf("https://%s:%d", host, s.port) }
@@ -441,6 +443,12 @@ func TestSSOThroughRemoteEdge(t *testing.T) {
 		return resp.StatusCode == 200
 	})
 	verifyIdentity(t, b, s.authURL, "acme", rec.header().Get("X-St-Identity"), "app.acme.test")
+
+	// The console works through a remote edge too.
+	cp.mustCall("POST", "/v1/orgs/acme/admins", api.Admin{Email: "alice@acme.test", Role: "viewer"}, nil, 201)
+	if who := consoleSignIn(t, s, e.Addrs().HTTPS, oidctest.User{Subject: "u-1", Email: "alice@acme.test", EmailVerified: true}, "acme"); who.Org != "acme" || who.Role != "viewer" {
+		t.Fatalf("console through remote edge: %+v", who)
+	}
 
 	// A user from another domain signs in but is not allowed in.
 	s.idp.SetUser(oidctest.User{Subject: "u-2", Email: "mallory@evil.test", EmailVerified: true})

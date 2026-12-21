@@ -12,7 +12,7 @@ import (
 )
 
 // AuthBackend is an enrolled edge's view of the control plane's sign-in
-// service: it proxies the login host to the control plane and redeems codes
+// service: it proxies the login and console hosts to the control plane and redeems codes
 // over mutual TLS. It satisfies edge.AuthBackend.
 type AuthBackend struct {
 	a     *Agent
@@ -25,6 +25,7 @@ func (a *Agent) AuthBackend() *AuthBackend {
 	return &AuthBackend{a: a, proxy: &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
+			pr.Out.Host = pr.In.Host // the control plane tells login and console hosts apart by it
 			pr.SetXForwarded()
 		},
 		Transport: a.client.Transport,

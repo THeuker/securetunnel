@@ -76,6 +76,74 @@ type Resource struct {
 	CreatedAt  time.Time `json:"created_at,omitzero"`
 }
 
+// Admin roles, from least to most. A viewer reads; an operator also changes
+// sites, connectors, resources, domains and policies; an admin also manages
+// identity providers, admins and API tokens.
+const (
+	RoleViewer   = "viewer"
+	RoleOperator = "operator"
+	RoleAdmin    = "admin"
+)
+
+// RoleRank orders roles; 0 is not a role.
+func RoleRank(role string) int {
+	switch role {
+	case RoleViewer:
+		return 1
+	case RoleOperator:
+		return 2
+	case RoleAdmin:
+		return 3
+	}
+	return 0
+}
+
+// Admin is a person who administers the instance: provider staff (Org
+// empty), who act in every organization, or a customer organization's
+// admin. They sign in to the console with the matching identity provider;
+// the first sign-in binds the account to the provider's subject.
+type Admin struct {
+	ID        string    `json:"id"`
+	Org       string    `json:"org,omitempty"`
+	Email     string    `json:"email"`
+	Role      string    `json:"role"`
+	Name      string    `json:"name,omitempty"`
+	Bound     bool      `json:"signed_in_before"`
+	CreatedAt time.Time `json:"created_at,omitzero"`
+	LastLogin time.Time `json:"last_login,omitzero"`
+}
+
+// APIToken is a bearer token for the admin API. A personal token (Admin
+// set) acts as that admin; otherwise it has its own scope and role.
+type APIToken struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Org       string    `json:"org,omitempty"`
+	Role      string    `json:"role,omitempty"`
+	Admin     string    `json:"admin,omitempty"` // email of the owner, for personal tokens
+	Token     string    `json:"token,omitempty"` // only when created
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	TTL       string    `json:"ttl,omitempty"` // on create, a Go duration such as 720h
+	CreatedAt time.Time `json:"created_at,omitzero"`
+	LastUsed  time.Time `json:"last_used,omitzero"`
+}
+
+// Whoami describes the caller of the admin API.
+type Whoami struct {
+	Actor string `json:"actor"`
+	Kind  string `json:"kind"` // "admin" or "token"
+	Org   string `json:"org,omitempty"`
+	Role  string `json:"role"`
+	Email string `json:"email,omitempty"`
+	Name  string `json:"name,omitempty"`
+}
+
+// CLITokenRequest redeems a console sign-in for "st admin login".
+type CLITokenRequest struct {
+	Code     string `json:"code"`
+	Verifier string `json:"verifier"`
+}
+
 // Domain is a DNS domain an organization uses for resource hostnames. It
 // counts once a TXT record proves the organization controls it, and then
 // covers the domain and every name under it.
@@ -127,14 +195,17 @@ type PolicyTestResult struct {
 // IdentityProvider is an organization's OIDC provider. ClientSecret is
 // write-only: reads return SecretSet instead.
 type IdentityProvider struct {
-	Issuer       string    `json:"issuer"`
-	ClientID     string    `json:"client_id"`
-	ClientSecret string    `json:"client_secret,omitempty"`
-	SecretSet    bool      `json:"client_secret_set,omitempty"`
-	Scopes       []string  `json:"scopes,omitempty"`
-	GroupsClaim  string    `json:"groups_claim,omitempty"`
-	RedirectURI  string    `json:"redirect_uri,omitempty"` // to register at the provider
-	CreatedAt    time.Time `json:"created_at,omitzero"`
+	Issuer       string   `json:"issuer"`
+	ClientID     string   `json:"client_id"`
+	ClientSecret string   `json:"client_secret,omitempty"`
+	SecretSet    bool     `json:"client_secret_set,omitempty"`
+	Scopes       []string `json:"scopes,omitempty"`
+	GroupsClaim  string   `json:"groups_claim,omitempty"`
+	RedirectURI  string   `json:"redirect_uri,omitempty"` // to register at the provider
+	// ConsoleRedirectURI is also to register, for admins who sign in to
+	// the console with this provider.
+	ConsoleRedirectURI string    `json:"console_redirect_uri,omitempty"`
+	CreatedAt          time.Time `json:"created_at,omitzero"`
 }
 
 type User struct {
@@ -225,6 +296,8 @@ type EdgeConfig struct {
 	RevokedSessions []string `json:"revoked_sessions"`
 	// IdentityKeys sign X-ST-Identity tokens, one per organization.
 	IdentityKeys []IdentityKey `json:"identity_keys"`
+	// ConsoleURL is the admin console, served like the login host.
+	ConsoleURL string `json:"console_url,omitempty"`
 	// Policies are every organization's enabled Cedar policies.
 	Policies []Policy `json:"policies"`
 }

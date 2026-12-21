@@ -35,8 +35,11 @@ var schemaV3 string
 //go:embed schema_v4.sql
 var schemaV4 string
 
+//go:embed schema_v5.sql
+var schemaV5 string
+
 // migrations[i] takes the schema from version i to i+1.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5}
 
 var (
 	ErrNotFound = errors.New("not found")
@@ -613,20 +616,6 @@ func (s *Store) SiteTargets(ctx context.Context, orgID, siteID string) ([]string
 }
 
 // --- API tokens ---
-
-func (s *Store) CreateAPIToken(ctx context.Context, name string) (string, error) {
-	tok := NewSecret("sta")
-	_, err := s.db.ExecContext(ctx, "INSERT INTO api_tokens (id, token_hash, name, created_at) VALUES (?, ?, ?, ?)",
-		newID("apitok"), hashSecret(tok), name, now())
-	return tok, err
-}
-
-// CheckAPIToken returns the token's name if it is valid.
-func (s *Store) CheckAPIToken(ctx context.Context, token string) (string, error) {
-	var name string
-	err := s.db.QueryRowContext(ctx, "UPDATE api_tokens SET last_used = ? WHERE token_hash = ? RETURNING name", now(), hashSecret(token)).Scan(&name)
-	return name, mapErr(err)
-}
 
 // --- audit ---
 

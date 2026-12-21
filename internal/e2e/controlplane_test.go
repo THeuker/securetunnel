@@ -66,6 +66,7 @@ type ssoOpts struct {
 	edgePort       int
 	idpClient      *http.Client
 	trustedProxies []string
+	console        bool // serve the console at console.test on edgePort
 }
 
 func newCPWith(t *testing.T, embeddedEdge bool, sso *ssoOpts) *cpEnv {
@@ -86,6 +87,9 @@ func newCPWith(t *testing.T, embeddedEdge bool, sso *ssoOpts) *cpEnv {
 		trusted = sso.trustedProxies
 		cfg.AuthURL = fmt.Sprintf("https://auth.test:%d", sso.edgePort)
 		cfg.HTTPClient = sso.idpClient
+		if sso.console {
+			cfg.ConsoleURL = fmt.Sprintf("https://console.test:%d", sso.edgePort)
+		}
 		edgeHTTPS = fmt.Sprintf("127.0.0.1:%d", sso.edgePort)
 	}
 	srv, err := controlplane.Open(cfg, testLogger(t))

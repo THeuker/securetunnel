@@ -240,6 +240,7 @@ func (s *Store) PurgeExpired(ctx context.Context) error {
 			return err
 		}
 	}
+	s.purgeConsole(ctx)
 	return nil
 }
 

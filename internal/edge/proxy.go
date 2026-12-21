@@ -72,9 +72,9 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	host := strings.ToLower(hostOnly(req.Host))
 	e.mu.RLock()
 	rt := e.routes[host]
-	authHost := e.authHost
+	authHost, consoleHost := e.authHost, e.consoleHost
 	e.mu.RUnlock()
-	if authHost != "" && host == authHost && e.cfg.Auth != nil {
+	if ((authHost != "" && host == authHost) || (consoleHost != "" && host == consoleHost)) && e.cfg.Auth != nil {
 		e.cfg.Auth.ServeAuth(w, req)
 		return
 	}

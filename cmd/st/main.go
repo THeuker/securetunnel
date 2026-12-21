@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -14,8 +15,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,6 +26,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/THeuker/securetunnel/internal/adminlogin"
 	"github.com/THeuker/securetunnel/internal/agent"
 	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/connector"
@@ -44,6 +48,10 @@ Usage:
 
   st admin [-server URL] [-token-file FILE] [-ca-sha256 PIN] METHOD PATH [JSON]
       call the admin API, e.g.  st admin POST /v1/orgs '{"slug":"acme","name":"Acme"}'
+  st admin login -console URL [-org SLUG]
+      sign in through the console in a browser; later st admin calls use it
+  st admin logout
+      forget the saved sign-in
       defaults: ST_SERVER, ST_TOKEN or ST_TOKEN_FILE, ST_CA_SHA256
 
   st pki init      -dir pki                         create a development CA (static configs)
@@ -299,6 +307,18 @@ func runEnroll(kind string, args []string) error {
 }
 
 func runAdmin(args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "login":
+			return runAdminLogin(args[1:])
+		case "logout":
+			if err := adminlogin.Remove(); err != nil {
+				return err
+			}
+			fmt.Println("Signed out: removed the saved token.")
+			return nil
+		}
+	}
 	fs := flag.NewFlagSet("admin", flag.ExitOnError)
 	server := fs.String("server", os.Getenv("ST_SERVER"), "control plane URL (ST_SERVER)")
 	tokenFile := fs.String("token-file", os.Getenv("ST_TOKEN_FILE"), "file holding the admin token (ST_TOKEN_FILE); ST_TOKEN also works")
@@ -308,9 +328,6 @@ func runAdmin(args []string) error {
 	if len(rest) < 2 || len(rest) > 3 {
 		return errors.New("usage: st admin [flags] METHOD PATH [JSON]")
 	}
-	if *server == "" {
-		*server = "https://localhost:9443"
-	}
 	token := os.Getenv("ST_TOKEN")
 	if *tokenFile != "" {
 		b, err := os.ReadFile(*tokenFile)
@@ -319,15 +336,34 @@ func runAdmin(args []string) error {
 		}
 		token = strings.TrimSpace(string(b))
 	}
-	if token == "" {
-		return errors.New("no admin token: set -token-file, ST_TOKEN_FILE or ST_TOKEN")
-	}
-	if *pin == "" {
-		return errors.New("no CA pin: set -ca-sha256 or ST_CA_SHA256 (printed by st server on first start)")
+	var tlsConf *tls.Config // nil: the system's trusted CAs
+	if token == "" && *server == "" {
+		// A saved "st admin login": the console's API, publicly trusted.
+		c, err := adminlogin.Load()
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return errors.New("not signed in: run st admin login, or set ST_SERVER with ST_TOKEN or ST_TOKEN_FILE")
+			}
+			return err
+		}
+		*server, token = c.Console+"/api", c.Token
+	} else {
+		if *server == "" {
+			*server = "https://localhost:9443"
+		}
+		if token == "" {
+			return errors.New("no admin token: set -token-file, ST_TOKEN_FILE or ST_TOKEN, or run st admin login")
+		}
+		if *pin == "" {
+			return errors.New("no CA pin: set -ca-sha256 or ST_CA_SHA256 (printed by st server on first start)")
+		}
 	}
 	u, err := url.Parse(strings.TrimRight(*server, "/") + rest[1])
 	if err != nil {
 		return err
+	}
+	if tlsConf == nil && *pin != "" {
+		tlsConf = agent.PinnedTLSConfig(*pin, u.Hostname())
 	}
 	var body io.Reader
 	if len(rest) == 3 {
@@ -341,7 +377,7 @@ func runAdmin(args []string) error {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: agent.PinnedTLSConfig(*pin, u.Hostname())}}
+	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsConf}}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -360,6 +396,44 @@ func runAdmin(args []string) error {
 		return fmt.Errorf("%s", resp.Status)
 	}
 	return nil
+}
+
+func runAdminLogin(args []string) error {
+	fs := flag.NewFlagSet("admin login", flag.ExitOnError)
+	console := fs.String("console", os.Getenv("ST_CONSOLE"), "console URL, e.g. https://console.example.com (ST_CONSOLE)")
+	org := fs.String("org", "", "sign in as an admin of this organization; leave out for provider staff")
+	_ = fs.Parse(args)
+	if *console == "" {
+		return errors.New("usage: st admin login -console https://console.example.com [-org slug]")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	t, err := adminlogin.Login(ctx, adminlogin.Options{Console: *console, Org: *org, Open: func(u string) error {
+		fmt.Println("Opening the browser to sign in. If it does not open, visit:")
+		fmt.Println("  " + u)
+		_ = openBrowser(u)
+		return nil
+	}})
+	if err != nil {
+		return err
+	}
+	if err := adminlogin.Save(adminlogin.Credentials{Console: strings.TrimRight(*console, "/"), Token: t.Token, ExpiresAt: t.ExpiresAt}); err != nil {
+		return err
+	}
+	p, _ := adminlogin.Path()
+	fmt.Printf("Signed in until %s. Token saved to %s.\n", t.ExpiresAt.Local().Format(time.DateTime), p)
+	return nil
+}
+
+func openBrowser(u string) error {
+	switch runtime.GOOS {
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", u).Start()
+	case "darwin":
+		return exec.Command("open", u).Start()
+	default:
+		return exec.Command("xdg-open", u).Start()
+	}
 }
 
 type multiFlag []string

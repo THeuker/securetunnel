@@ -7,6 +7,7 @@ edge_address: "edge.example.com:443"   # what enrolled connectors dial
 cert_lifetime: 24h             # connector and edge certificates
 token_lifetime: 1h             # one-time enrollment tokens
 auth_url: https://auth.example.com   # login host for SSO; point its DNS at the edges
+console_url: https://console.example.com   # admin sign-in and API; point its DNS at the edges
 session_lifetime: 12h
 default_domain: tunnel.example.com   # organization acme may use *.acme.tunnel.example.com
 # allow_unverified_hostnames: true   # single-organization installs only

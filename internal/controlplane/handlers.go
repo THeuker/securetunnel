@@ -28,41 +28,7 @@ func (s *Server) routes() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	// Admin API: bearer token.
-	a := func(pattern string, h func(http.ResponseWriter, *http.Request, string)) {
-		mux.HandleFunc(pattern, s.adminAuth(h))
-	}
-	a("GET /v1/orgs", s.listOrgs)
-	a("POST /v1/orgs", s.createOrg)
-	a("GET /v1/orgs/{org}", s.getOrg)
-	a("GET /v1/orgs/{org}/sites", s.listSites)
-	a("POST /v1/orgs/{org}/sites", s.createSite)
-	a("POST /v1/orgs/{org}/sites/{site}/enrollment-tokens", s.createConnectorToken)
-	a("GET /v1/orgs/{org}/sites/{site}/connectors", s.listConnectors)
-	a("DELETE /v1/orgs/{org}/sites/{site}/connectors/{name}", s.revokeConnector)
-	a("GET /v1/orgs/{org}/resources", s.listResources)
-	a("POST /v1/orgs/{org}/resources", s.createResource)
-	a("DELETE /v1/orgs/{org}/resources/{name}", s.deleteResource)
-	a("GET /v1/orgs/{org}/audit", s.listOrgAudit)
-	a("GET /v1/orgs/{org}/identity-provider", s.getIdP)
-	a("PUT /v1/orgs/{org}/identity-provider", s.putIdP)
-	a("DELETE /v1/orgs/{org}/identity-provider", s.deleteIdP)
-	a("GET /v1/orgs/{org}/users", s.listUsers)
-	a("GET /v1/orgs/{org}/domains", s.listDomains)
-	a("POST /v1/orgs/{org}/domains", s.addDomain)
-	a("POST /v1/orgs/{org}/domains/{name}/verify", s.verifyDomain)
-	a("DELETE /v1/orgs/{org}/domains/{name}", s.deleteDomain)
-	a("GET /v1/policy-schema", s.policySchema)
-	a("GET /v1/orgs/{org}/policies", s.listPolicies)
-	a("POST /v1/orgs/{org}/policies/test", s.testPolicy)
-	a("GET /v1/orgs/{org}/policies/{name}", s.getPolicy)
-	a("PUT /v1/orgs/{org}/policies/{name}", s.putPolicy)
-	a("DELETE /v1/orgs/{org}/policies/{name}", s.deletePolicy)
-	a("DELETE /v1/orgs/{org}/users/{id}/sessions", s.revokeUserSessions)
-	a("GET /v1/audit", s.listAudit)
-	a("GET /v1/edges", s.listEdges)
-	a("POST /v1/edges/enrollment-tokens", s.createEdgeToken)
-	a("DELETE /v1/edges/{name}", s.revokeEdge)
+	s.adminRoutes(mux)
 
 	// Machine API.
 	mux.HandleFunc("POST /v1/enroll", s.enroll)
@@ -77,23 +43,71 @@ func (s *Server) routes() http.Handler {
 	return mux
 }
 
-// --- authentication ---
-
-func (s *Server) adminAuth(h func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || tok == "" {
-			writeErr(w, http.StatusUnauthorized, "missing bearer token")
-			return
-		}
-		name, err := s.store.CheckAPIToken(r.Context(), tok)
-		if err != nil {
-			writeErr(w, http.StatusUnauthorized, "invalid token")
-			return
-		}
-		h(w, r, "api:"+name)
+// adminRoutes registers the admin API with the scope and least role each
+// route needs. The console serves the same routes under /api.
+func (s *Server) adminRoutes(mux *http.ServeMux) {
+	const v, o, a = api.RoleViewer, api.RoleOperator, api.RoleAdmin
+	route := func(pattern string, sc scope, need string, h func(http.ResponseWriter, *http.Request, string)) {
+		mux.HandleFunc(pattern, s.adminAuth(sc, need, h))
 	}
+	// Anyone signed in.
+	route("GET /v1/me", scopeAny, v, s.whoami)
+	route("POST /v1/me/tokens", scopeAny, v, s.createPersonalToken)
+	route("GET /v1/policy-schema", scopeAny, v, s.policySchema)
+	route("GET /v1/orgs", scopeAny, v, s.listOrgs)
+
+	// Provider staff.
+	route("POST /v1/orgs", scopeProvider, a, s.createOrg)
+	route("GET /v1/audit", scopeProvider, v, s.listAudit)
+	route("GET /v1/edges", scopeProvider, v, s.listEdges)
+	route("POST /v1/edges/enrollment-tokens", scopeProvider, a, s.createEdgeToken)
+	route("DELETE /v1/edges/{name}", scopeProvider, a, s.revokeEdge)
+	route("GET /v1/admins", scopeProvider, a, s.listAdmins)
+	route("POST /v1/admins", scopeProvider, a, s.addAdmin)
+	route("PATCH /v1/admins/{id}", scopeProvider, a, s.updateAdmin)
+	route("DELETE /v1/admins/{id}", scopeProvider, a, s.removeAdmin)
+	route("GET /v1/tokens", scopeProvider, a, s.listTokens)
+	route("POST /v1/tokens", scopeProvider, a, s.createToken)
+	route("DELETE /v1/tokens/{id}", scopeProvider, a, s.deleteToken)
+	route("GET /v1/provider/identity-provider", scopeProvider, a, s.getProviderIdP)
+	route("PUT /v1/provider/identity-provider", scopeProvider, a, s.putProviderIdP)
+	route("DELETE /v1/provider/identity-provider", scopeProvider, a, s.deleteProviderIdP)
+
+	// One organization: provider staff, or the organization's own admins.
+	route("GET /v1/orgs/{org}", scopeOrg, v, s.getOrg)
+	route("GET /v1/orgs/{org}/sites", scopeOrg, v, s.listSites)
+	route("POST /v1/orgs/{org}/sites", scopeOrg, o, s.createSite)
+	route("POST /v1/orgs/{org}/sites/{site}/enrollment-tokens", scopeOrg, o, s.createConnectorToken)
+	route("GET /v1/orgs/{org}/sites/{site}/connectors", scopeOrg, v, s.listConnectors)
+	route("DELETE /v1/orgs/{org}/sites/{site}/connectors/{name}", scopeOrg, o, s.revokeConnector)
+	route("GET /v1/orgs/{org}/resources", scopeOrg, v, s.listResources)
+	route("POST /v1/orgs/{org}/resources", scopeOrg, o, s.createResource)
+	route("DELETE /v1/orgs/{org}/resources/{name}", scopeOrg, o, s.deleteResource)
+	route("GET /v1/orgs/{org}/audit", scopeOrg, v, s.listOrgAudit)
+	route("GET /v1/orgs/{org}/identity-provider", scopeOrg, v, s.getIdP)
+	route("PUT /v1/orgs/{org}/identity-provider", scopeOrg, a, s.putIdP)
+	route("DELETE /v1/orgs/{org}/identity-provider", scopeOrg, a, s.deleteIdP)
+	route("GET /v1/orgs/{org}/users", scopeOrg, v, s.listUsers)
+	route("DELETE /v1/orgs/{org}/users/{id}/sessions", scopeOrg, o, s.revokeUserSessions)
+	route("GET /v1/orgs/{org}/domains", scopeOrg, v, s.listDomains)
+	route("POST /v1/orgs/{org}/domains", scopeOrg, o, s.addDomain)
+	route("POST /v1/orgs/{org}/domains/{name}/verify", scopeOrg, o, s.verifyDomain)
+	route("DELETE /v1/orgs/{org}/domains/{name}", scopeOrg, o, s.deleteDomain)
+	route("GET /v1/orgs/{org}/policies", scopeOrg, v, s.listPolicies)
+	route("POST /v1/orgs/{org}/policies/test", scopeOrg, v, s.testPolicy)
+	route("GET /v1/orgs/{org}/policies/{name}", scopeOrg, v, s.getPolicy)
+	route("PUT /v1/orgs/{org}/policies/{name}", scopeOrg, o, s.putPolicy)
+	route("DELETE /v1/orgs/{org}/policies/{name}", scopeOrg, o, s.deletePolicy)
+	route("GET /v1/orgs/{org}/admins", scopeOrg, a, s.listAdmins)
+	route("POST /v1/orgs/{org}/admins", scopeOrg, a, s.addAdmin)
+	route("PATCH /v1/orgs/{org}/admins/{id}", scopeOrg, a, s.updateAdmin)
+	route("DELETE /v1/orgs/{org}/admins/{id}", scopeOrg, a, s.removeAdmin)
+	route("GET /v1/orgs/{org}/tokens", scopeOrg, a, s.listTokens)
+	route("POST /v1/orgs/{org}/tokens", scopeOrg, a, s.createToken)
+	route("DELETE /v1/orgs/{org}/tokens/{id}", scopeOrg, a, s.deleteToken)
 }
+
+// --- authentication ---
 
 // machine is an authenticated edge or connector.
 type machine struct {
@@ -170,6 +184,15 @@ func (s *Server) listOrgs(w http.ResponseWriter, r *http.Request, _ string) {
 	if err != nil {
 		storeErr(w, err, "organization")
 		return
+	}
+	if act := actorOf(r); !act.provider() {
+		mine := orgs[:0]
+		for _, o := range orgs {
+			if o.Slug == act.OrgSlug {
+				mine = append(mine, o)
+			}
+		}
+		orgs = mine
 	}
 	writeJSON(w, http.StatusOK, orgs)
 }
@@ -464,8 +487,8 @@ func (s *Server) createResource(w http.ResponseWriter, r *http.Request, actor st
 		writeErr(w, http.StatusBadRequest, `access "sso" needs auth_url in the server config; use "public" or set it`)
 		return
 	}
-	if in.Access == "sso" && strings.ToLower(in.Hostname) == strings.ToLower(hostOnly(strings.TrimPrefix(s.cfg.AuthURL, "https://"))) {
-		writeErr(w, http.StatusBadRequest, "hostname is the login host")
+	if h := strings.ToLower(in.Hostname); h != "" && (h == strings.ToLower(hostOnly(strings.TrimPrefix(s.cfg.AuthURL, "https://"))) || h == s.consoleHost) {
+		writeErr(w, http.StatusBadRequest, "hostname is the login or console host")
 		return
 	}
 	if in.Hostname != "" {
@@ -712,7 +735,23 @@ func (s *Server) getIdP(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	p.ClientSecret = ""
 	p.RedirectURI = s.callbackURL()
+	if s.cfg.ConsoleURL != "" {
+		p.ConsoleRedirectURI = s.consoleCallbackURL()
+	}
 	writeJSON(w, http.StatusOK, p)
+}
+
+// checkIdP validates a provider and checks it answers before saving, so
+// typos show up now.
+func (s *Server) checkIdP(ctx context.Context, in *api.IdentityProvider) error {
+	in.Issuer = strings.TrimSpace(in.Issuer)
+	if !strings.HasPrefix(in.Issuer, "https://") || in.ClientID == "" {
+		return errors.New("issuer (https://...) and client_id are required")
+	}
+	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err := oidc.Discover(dctx, s.cfg.HTTPClient, oidc.Config{Issuer: in.Issuer, ClientID: in.ClientID})
+	return err
 }
 
 func (s *Server) putIdP(w http.ResponseWriter, r *http.Request, actor string) {
@@ -729,15 +768,7 @@ func (s *Server) putIdP(w http.ResponseWriter, r *http.Request, actor string) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	in.Issuer = strings.TrimSpace(in.Issuer)
-	if !strings.HasPrefix(in.Issuer, "https://") || in.ClientID == "" {
-		writeErr(w, http.StatusBadRequest, "issuer (https://...) and client_id are required")
-		return
-	}
-	// Check the provider answers before saving, so typos show up now.
-	dctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-	if _, err := oidc.Discover(dctx, s.cfg.HTTPClient, oidc.Config{Issuer: in.Issuer, ClientID: in.ClientID}); err != nil {
+	if err := s.checkIdP(r.Context(), &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
