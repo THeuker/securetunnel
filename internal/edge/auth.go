@@ -37,7 +37,7 @@ type identityCtxKey struct{}
 // endpoints under /.st/auth/).
 func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute) (*http.Request, bool) {
 	e.mu.RLock()
-	authURL, sessRevoked := e.authURL, e.sessRevoked
+	authURL, sessRevoked, svcTokens := e.authURL, e.sessRevoked, e.svcTokens
 	key, hasKey := e.idKeys[rt.Org]
 	eng := e.engines[rt.Org]
 	e.mu.RUnlock()
@@ -61,45 +61,77 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 		return nil, false
 	}
 
-	var claims api.SessionClaims
-	ok := false
-	if c, err := req.Cookie(sessionCookie); err == nil {
-		cl, err := api.VerifySession(e.cfg.SessionKey, c.Value)
-		ok = err == nil && cl.Kind == api.SessionApp && cl.Host == host && cl.Org == rt.Org && !sessRevoked[cl.SID]
-		claims = cl
-	}
-	if !ok {
-		if req.Method != http.MethodGet && req.Method != http.MethodHead || req.Header.Get("Upgrade") != "" {
-			http.Error(w, "sign-in required", http.StatusUnauthorized)
-			return nil, false
-		}
-		rd := "https://" + req.Host + req.URL.RequestURI()
-		http.Redirect(w, req, authURL+"/auth/start?rd="+url.QueryEscape(rd), http.StatusFound)
-		return nil, false
-	}
 	now := time.Now()
-	if eng == nil {
-		authPage(w, http.StatusServiceUnavailable, "Access check failed", "Access rules for this organization could not be loaded.")
-		return nil, false
-	}
 	var ip netip.Addr
 	if ap, err := netip.ParseAddrPort(req.RemoteAddr); err == nil {
 		ip = ap.Addr()
 	}
-	dec := eng.Authorize(policy.Principal{ID: claims.User, Email: claims.Email, Name: claims.Name, Subject: claims.Subject, Groups: claims.Groups},
-		rt.Name, policy.Request{Method: req.Method, Path: req.URL.Path, IP: ip, Time: now})
+
+	// A service token, if presented, is the only credential looked at: a
+	// bad one is refused, never retried as a browser session.
+	var svc serviceToken
+	var claims api.SessionClaims
+	if secret, present := takeServiceToken(req.Header); present {
+		t, ok := checkServiceToken(svcTokens, secret, rt.Org, now)
+		if !ok {
+			e.log.Info("service token refused", "org", rt.Org, "resource", rt.Name, "client", ip.String())
+			http.Error(w, "invalid or expired service token", http.StatusUnauthorized)
+			return nil, false
+		}
+		svc = t
+	} else {
+		ok := false
+		if c, err := req.Cookie(sessionCookie); err == nil {
+			cl, err := api.VerifySession(e.cfg.SessionKey, c.Value)
+			ok = err == nil && cl.Kind == api.SessionApp && cl.Host == host && cl.Org == rt.Org && !sessRevoked[cl.SID]
+			claims = cl
+		}
+		if !ok {
+			if req.Method != http.MethodGet && req.Method != http.MethodHead || req.Header.Get("Upgrade") != "" {
+				http.Error(w, "sign-in required", http.StatusUnauthorized)
+				return nil, false
+			}
+			rd := "https://" + req.Host + req.URL.RequestURI()
+			http.Redirect(w, req, authURL+"/auth/start?rd="+url.QueryEscape(rd), http.StatusFound)
+			return nil, false
+		}
+	}
+	if eng == nil {
+		authPage(w, http.StatusServiceUnavailable, "Access check failed", "Access rules for this organization could not be loaded.")
+		return nil, false
+	}
+	principal := policy.Principal{ID: claims.User, Email: claims.Email, Name: claims.Name, Subject: claims.Subject, Groups: claims.Groups}
+	who := firstNonEmpty(claims.Email, claims.Subject)
+	if svc.name != "" {
+		principal, who = policy.Principal{ServiceToken: svc.name}, "service token "+svc.name
+	}
+	dec := eng.Authorize(principal, rt.Name, policy.Request{Method: req.Method, Path: req.URL.Path, IP: ip, Time: now})
 	if !dec.Allowed {
-		e.log.Info("access denied", "org", rt.Org, "resource", rt.Name, "user", firstNonEmpty(claims.Email, claims.Subject),
+		e.log.Info("access denied", "org", rt.Org, "resource", rt.Name, "user", who,
 			"method", req.Method, "path", req.URL.Path, "client", ip.String(), "policies", dec.Policies, "errors", dec.Errors)
+		if svc.name != "" {
+			http.Error(w, "this service token may not use this resource", http.StatusForbidden)
+			return nil, false
+		}
 		authPage(w, http.StatusForbidden, "No access", "You are signed in as "+firstNonEmpty(claims.Email, claims.Name, claims.Subject)+", but you do not have access to this page on "+host+".")
 		return nil, false
 	}
 
-	tok, err := oidc.SignES256(key.key, key.kid, map[string]any{
+	idClaims := map[string]any{
 		"iss": authURL + "/o/" + rt.Org, "aud": host, "sub": claims.User, "org": rt.Org,
 		"email": claims.Email, "name": claims.Name, "groups": claims.Groups, "idp_sub": claims.Subject,
 		"iat": now.Unix(), "nbf": now.Add(-5 * time.Second).Unix(), "exp": now.Add(identityLifetime).Unix(),
-	})
+	}
+	if svc.name != "" {
+		e.uses.note(svc.org, svc.name, now)
+		// Apps tell machines from people by the service_token claim.
+		idClaims = map[string]any{
+			"iss": authURL + "/o/" + rt.Org, "aud": host, "sub": svc.id, "org": rt.Org,
+			"name": svc.name, "service_token": svc.name,
+			"iat": now.Unix(), "nbf": now.Add(-5 * time.Second).Unix(), "exp": now.Add(identityLifetime).Unix(),
+		}
+	}
+	tok, err := oidc.SignES256(key.key, key.kid, idClaims)
 	if err != nil {
 		http.Error(w, "identity token", http.StatusInternalServerError)
 		return nil, false

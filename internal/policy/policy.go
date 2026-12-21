@@ -4,9 +4,15 @@
 //
 //   - Built-in rules: each SSO resource gets a generated permit policy
 //     ("resource/<name>") from its allow_emails, allow_domains and
-//     allow_groups lists, or for every signed-in user when they are empty.
-//     A resource with policy_only set gets none.
+//     allow_groups lists, or for every signed-in user when they are empty,
+//     plus the service tokens in allow_service_tokens. A resource with
+//     policy_only set gets none.
 //   - Organization policies written by admins, validated against Schema.
+//
+// The principal is a User (a person who signed in) or a ServiceToken (a
+// script or machine). Policies that read user attributes such as
+// principal.email must check "principal is User" first, which the
+// validator enforces.
 //
 // Cedar's rules then apply: access needs at least one matching permit and
 // no matching forbid. So admins can narrow access with forbid policies
@@ -42,13 +48,18 @@ entity User in [Group] {
   name: String,
   subject: String,       // the identity provider's subject
 };
+// A script or machine using a service token, by the token's name. Check
+// "principal is User" before reading user attributes.
+entity ServiceToken {
+  name: String,
+};
 entity Resource in [Site] {
   name: String,
   hostname: String,
   site: String,
 };
 action access appliesTo {
-  principal: [User],
+  principal: [User, ServiceToken],
   resource: [Resource],
   context: {
     method: String,      // HTTP method, uppercase
@@ -61,6 +72,7 @@ action access appliesTo {
 
 var (
 	typeUser     = types.EntityType("User")
+	typeToken    = types.EntityType("ServiceToken")
 	typeGroup    = types.EntityType("Group")
 	typeSite     = types.EntityType("Site")
 	typeResource = types.EntityType("Resource")
@@ -96,6 +108,9 @@ func Parse(name, text string) ([]Named, error) {
 			id = fmt.Sprintf("%s/%d", name, i)
 		}
 		if err := validator.Policy(id, (*xast.Policy)(p.AST())); err != nil {
+			if strings.Contains(err.Error(), "on entity type `ServiceToken` not found") {
+				return nil, fmt.Errorf(`%s: %w (service tokens have only a name: check "principal is User" before reading user attributes)`, id, err)
+			}
 			return nil, fmt.Errorf("%s: %w", id, err)
 		}
 		out = append(out, Named{ID: id, Policy: p})
@@ -109,7 +124,9 @@ type Named struct {
 	Policy *cedar.Policy
 }
 
-// BuiltIn returns the generated permit policy for a resource, or nil.
+// BuiltIn returns the generated permit policy for a resource, or nil. Users
+// match the allow lists, or all get in when the lists are empty; service
+// tokens get in only when allow_service_tokens names them.
 func BuiltIn(r api.Resource) *cedar.Policy {
 	if r.Access != "sso" || r.PolicyOnly {
 		return nil
@@ -131,14 +148,23 @@ func BuiltIn(r api.Resource) *cedar.Policy {
 		}
 		conds = append(conds, ast.Principal().In(ast.Set(groups...)))
 	}
+	users := ast.Principal().Is(typeUser)
 	if len(conds) > 0 {
 		c := conds[0]
 		for _, n := range conds[1:] {
 			c = c.Or(n)
 		}
-		p = p.When(c)
+		users = users.And(c)
 	}
-	return cedar.NewPolicyFromAST(p)
+	when := users
+	if len(r.AllowServiceTokens) > 0 {
+		tokens := make([]ast.Node, len(r.AllowServiceTokens))
+		for i, t := range r.AllowServiceTokens {
+			tokens[i] = ast.EntityUID("ServiceToken", types.String(t))
+		}
+		when = when.Or(ast.Principal().In(ast.Set(tokens...)))
+	}
+	return cedar.NewPolicyFromAST(p.When(when))
 }
 
 func stringSet(v []string) ast.Node {
@@ -184,13 +210,16 @@ func Build(resources []api.Resource, policies []api.Policy) (*Engine, error) {
 	return e, nil
 }
 
-// Principal is the signed-in user a decision is about.
+// Principal is the signed-in user a decision is about, or with
+// ServiceToken set, the service token of that name.
 type Principal struct {
 	ID      string
 	Email   string
 	Name    string
 	Subject string
 	Groups  []string
+
+	ServiceToken string
 }
 
 // Request is the HTTP request a decision is about.
@@ -216,23 +245,32 @@ func (e *Engine) Authorize(p Principal, resource string, req Request) Decision {
 	if !ok {
 		return Decision{Errors: []string{"unknown resource " + resource}}
 	}
-	groups := make([]types.EntityUID, 0, len(p.Groups))
 	entities := types.EntityMap{}
-	for _, g := range p.Groups {
-		uid := types.NewEntityUID(typeGroup, types.String(g))
-		groups = append(groups, uid)
-		entities[uid] = types.Entity{UID: uid}
-	}
-	email := strings.ToLower(p.Email)
-	_, domain, _ := strings.Cut(email, "@")
-	user := types.NewEntityUID(typeUser, types.String(p.ID))
-	entities[user] = types.Entity{
-		UID:     user,
-		Parents: types.NewEntityUIDSet(groups...),
-		Attributes: types.NewRecord(types.RecordMap{
-			"email": types.String(email), "email_domain": types.String(domain),
-			"name": types.String(p.Name), "subject": types.String(p.Subject),
-		}),
+	var principal types.EntityUID
+	if p.ServiceToken != "" {
+		principal = types.NewEntityUID(typeToken, types.String(p.ServiceToken))
+		entities[principal] = types.Entity{
+			UID:        principal,
+			Attributes: types.NewRecord(types.RecordMap{"name": types.String(p.ServiceToken)}),
+		}
+	} else {
+		groups := make([]types.EntityUID, 0, len(p.Groups))
+		for _, g := range p.Groups {
+			uid := types.NewEntityUID(typeGroup, types.String(g))
+			groups = append(groups, uid)
+			entities[uid] = types.Entity{UID: uid}
+		}
+		email := strings.ToLower(p.Email)
+		_, domain, _ := strings.Cut(email, "@")
+		principal = types.NewEntityUID(typeUser, types.String(p.ID))
+		entities[principal] = types.Entity{
+			UID:     principal,
+			Parents: types.NewEntityUIDSet(groups...),
+			Attributes: types.NewRecord(types.RecordMap{
+				"email": types.String(email), "email_domain": types.String(domain),
+				"name": types.String(p.Name), "subject": types.String(p.Subject),
+			}),
+		}
 	}
 	site := types.NewEntityUID(typeSite, types.String(r.Site))
 	entities[site] = types.Entity{UID: site}
@@ -253,7 +291,7 @@ func (e *Engine) Authorize(p Principal, resource string, req Request) Decision {
 		now = time.Now()
 	}
 	dec, diag := e.set.IsAuthorized(entities, types.Request{
-		Principal: user,
+		Principal: principal,
 		Action:    actionAccess,
 		Resource:  res,
 		Context: types.NewRecord(types.RecordMap{

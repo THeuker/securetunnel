@@ -47,6 +47,10 @@ func (b *AuthBackend) SignOut(ctx context.Context, token string) error {
 	return b.post(ctx, "/v1/edge/sessions/signout", api.SignOutRequest{Token: token}, nil)
 }
 
+func (b *AuthBackend) ServiceTokensUsed(ctx context.Context, used []api.ServiceTokenUse) error {
+	return b.post(ctx, "/v1/edge/service-tokens/used", api.ServiceTokensUsed{Used: used}, nil)
+}
+
 func (b *AuthBackend) post(ctx context.Context, path string, in, out any) error {
 	body, _ := json.Marshal(in)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.a.state.Server+path, bytes.NewReader(body))

@@ -24,6 +24,7 @@ import { UsersPage } from '@/pages/users'
 import { OrgSignInPage, ProviderSignInPage } from '@/pages/sign-in'
 import { AdminsPage } from '@/pages/admins'
 import { TokensPage } from '@/pages/tokens'
+import { ServiceTokensPage } from '@/pages/service-tokens'
 import { AuditPage } from '@/pages/audit'
 import { EdgesPage } from '@/pages/edges'
 
@@ -43,6 +44,7 @@ const ORG_TABS: Tab[] = [
   { id: 'domains', label: 'Domains', need: 'viewer', page: DomainsPage },
   { id: 'policies', label: 'Policies', need: 'viewer', page: PoliciesPage },
   { id: 'users', label: 'Users', need: 'viewer', page: UsersPage },
+  { id: 'service-tokens', label: 'Service tokens', need: 'viewer', page: ServiceTokensPage },
   { id: 'sign-in', label: 'Sign-in', need: 'viewer', page: OrgSignInPage },
   { id: 'admins', label: 'Admins', need: 'admin', page: AdminsPage },
   { id: 'tokens', label: 'API tokens', need: 'admin', page: TokensPage },

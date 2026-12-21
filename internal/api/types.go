@@ -70,6 +70,10 @@ type Resource struct {
 	AllowEmails  []string `json:"allow_emails,omitempty"`
 	AllowDomains []string `json:"allow_domains,omitempty"`
 	AllowGroups  []string `json:"allow_groups,omitempty"`
+	// AllowServiceTokens are names of the organization's service tokens
+	// that may also use the resource. Tokens are never let in by default:
+	// only this list or a Cedar policy admits them.
+	AllowServiceTokens []string `json:"allow_service_tokens,omitempty"`
 	// PolicyOnly drops the built-in rule made from the allow lists: only
 	// the organization's Cedar policies can let anyone in.
 	PolicyOnly bool      `json:"policy_only,omitempty"`
@@ -128,6 +132,44 @@ type APIToken struct {
 	LastUsed  time.Time `json:"last_used,omitzero"`
 }
 
+// ServiceToken lets a script or machine use an organization's SSO
+// resources without signing in: it sends the token in the
+// X-St-Service-Token header or as "Authorization: Bearer sts_...". A token
+// gets access only through a resource's allow_service_tokens or a Cedar
+// policy naming ServiceToken::"<name>".
+type ServiceToken struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Org       string    `json:"org,omitempty"`
+	Token     string    `json:"token,omitempty"` // only when created
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	TTL       string    `json:"ttl,omitempty"` // on create, a Go duration such as 2160h; empty never expires
+	CreatedAt time.Time `json:"created_at,omitzero"`
+	LastUsed  time.Time `json:"last_used,omitzero"`
+}
+
+// EdgeServiceToken is a service token as edges see it: the SHA-256 of the
+// secret, never the secret.
+type EdgeServiceToken struct {
+	ID        string    `json:"id"`
+	Org       string    `json:"org"`
+	Name      string    `json:"name"`
+	Hash      string    `json:"hash"` // hex SHA-256 of the token
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+}
+
+// ServiceTokenUse is an edge reporting when a token was last used.
+type ServiceTokenUse struct {
+	Org  string    `json:"org"`
+	Name string    `json:"name"`
+	Time time.Time `json:"time"`
+}
+
+// ServiceTokensUsed is a batch of uses, sent by edges about once a minute.
+type ServiceTokensUsed struct {
+	Used []ServiceTokenUse `json:"used"`
+}
+
 // Whoami describes the caller of the admin API.
 type Whoami struct {
 	Actor string `json:"actor"`
@@ -181,18 +223,25 @@ type Policy struct {
 	Disabled    bool      `json:"disabled,omitempty"`
 	CreatedAt   time.Time `json:"created_at,omitzero"`
 	UpdatedAt   time.Time `json:"updated_at,omitzero"`
+	// Error is set when a stored policy no longer validates, for example
+	// after a schema change. While any enabled policy is invalid, edges deny
+	// every request to the organization's SSO resources.
+	Error string `json:"error,omitempty"`
 }
 
 // PolicyTest asks how a request would be decided, without making it.
 type PolicyTest struct {
 	Resource string   `json:"resource"`
-	Email    string   `json:"email"`
+	Email    string   `json:"email,omitempty"`
 	Groups   []string `json:"groups,omitempty"`
-	Name     string   `json:"name,omitempty"`
-	Method   string   `json:"method,omitempty"`
-	Path     string   `json:"path,omitempty"`
-	IP       string   `json:"ip,omitempty"`
-	Time     string   `json:"time,omitempty"` // RFC 3339; default now
+	// ServiceToken, if set, tests a request with this service token
+	// instead of a user; Email, Groups and Name are then ignored.
+	ServiceToken string `json:"service_token,omitempty"`
+	Name         string `json:"name,omitempty"`
+	Method       string `json:"method,omitempty"`
+	Path         string `json:"path,omitempty"`
+	IP           string `json:"ip,omitempty"`
+	Time         string `json:"time,omitempty"` // RFC 3339; default now
 	// WithPolicies are drafts evaluated as if saved, replacing saved
 	// policies of the same name.
 	WithPolicies []Policy `json:"with_policies,omitempty"`
@@ -314,6 +363,8 @@ type EdgeConfig struct {
 	ConsoleURL string `json:"console_url,omitempty"`
 	// Policies are every organization's enabled Cedar policies.
 	Policies []Policy `json:"policies"`
+	// ServiceTokens are every organization's unexpired service tokens.
+	ServiceTokens []EdgeServiceToken `json:"service_tokens"`
 }
 
 // IdentityKey is an organization's ES256 signing key (PKCS#8 PEM).

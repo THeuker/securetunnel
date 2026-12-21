@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { Loader2, Plus } from 'lucide-react'
-import type { Policy, PolicyTest, PolicyTestResult, Resource } from '@/api/types.gen'
+import { AlertCircle, Loader2, Plus } from 'lucide-react'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import type { Policy, PolicyTest, PolicyTestResult, Resource, ServiceToken } from '@/api/types.gen'
 import type { Scope } from '@/App'
 import { CedarEditor } from '@/components/cedar-editor'
 import { ActionError, Confirm, EmptyState, Field, Loadable, Mono, NAME_HELP, NAME_PATTERN, PageHeader, SelectField, TextField } from '@/components/common'
@@ -51,7 +52,11 @@ export function PoliciesPage({ scope }: { scope: Scope }) {
                           className={cn('block px-4 py-3 transition-colors hover:bg-muted', p.name === selected && 'bg-accent hover:bg-accent')}
                         >
                           <Mono className="font-medium">{p.name}</Mono>
-                          <span className="block truncate text-xs text-muted-foreground">{p.disabled ? 'Off' : p.description || 'On'}</span>
+                          {p.error ? (
+                            <span className="block truncate text-xs text-destructive">{p.disabled ? 'Off, and invalid' : 'Invalid: blocks sign-in'}</span>
+                          ) : (
+                            <span className="block truncate text-xs text-muted-foreground">{p.disabled ? 'Off' : p.description || 'On'}</span>
+                          )}
                         </Link>
                       </li>
                     ))}
@@ -107,6 +112,16 @@ function Editor({ scope, policy, onDraft }: { scope: Scope; policy: Policy | nul
       }}
     >
       <h3 className="mb-4 font-semibold">{policy ? <Mono className="text-base">{policy.name}</Mono> : 'New policy'}</h3>
+      {policy?.error && (
+        <Alert variant="destructive" className="mb-4">
+          <AlertCircle />
+          <AlertTitle>{policy.disabled ? 'This policy no longer validates' : 'This policy no longer validates, so this organization’s apps refuse everyone'}</AlertTitle>
+          <AlertDescription>
+            <p className="font-mono text-xs break-words">{policy.error}</p>
+            <p>Fix and save it, or turn it off.</p>
+          </AlertDescription>
+        </Alert>
+      )}
       <div className="grid gap-4">
         {!policy && (
           <TextField id="policy-name" label="Name" required pattern={NAME_PATTERN} help={NAME_HELP} placeholder="contractors-read-only" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
@@ -154,7 +169,11 @@ function Editor({ scope, policy, onDraft }: { scope: Scope; policy: Policy | nul
 
 function DryRun({ scope, resources, draft }: { scope: Scope; resources: Resource[]; draft: { name: string; text: string } | null }) {
   const { me } = useSession()
-  const [v, setV] = useState({ resource: resources[0]?.name ?? '', email: '', groups: '', method: 'GET', path: '/', ip: '', useDraft: true })
+  const [v, setV] = useState({ resource: resources[0]?.name ?? '', who: 'user', token: '', email: '', groups: '', method: 'GET', path: '/', ip: '', useDraft: true })
+  const tokens = useGet<ServiceToken[]>(`${scope.base}/service-tokens`)
+  const tokenNames = (tokens.data ?? []).map((t) => t.name)
+  const token = v.token || tokenNames[0] || ''
+  const asToken = v.who === 'token' && !!token
   const test = useChange((t: PolicyTest) => api<PolicyTestResult>('POST', `${scope.base}/policies/test`, t), [])
   const resource = v.resource || resources[0]?.name || ''
   return (
@@ -169,7 +188,9 @@ function DryRun({ scope, resources, draft }: { scope: Scope; resources: Resource
           className="rounded-lg border p-5"
           onSubmit={(e) => {
             e.preventDefault()
-            const t: PolicyTest = { resource, email: v.email, groups: list(v.groups), method: v.method || 'GET', path: v.path || '/' }
+            const t: PolicyTest = asToken
+              ? { resource, service_token: token, method: v.method || 'GET', path: v.path || '/' }
+              : { resource, email: v.email, groups: list(v.groups), method: v.method || 'GET', path: v.path || '/' }
             if (v.ip) t.ip = v.ip
             if (draft && v.useDraft && can(me, 'operator')) t.with_policies = [{ name: draft.name, text: draft.text } as Policy]
             test.mutate(t)
@@ -177,8 +198,17 @@ function DryRun({ scope, resources, draft }: { scope: Scope; resources: Resource
         >
           <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,12rem),1fr))] gap-4">
             <SelectField id="try-resource" label="Resource" value={resource} onChange={(r) => setV({ ...v, resource: r })} options={resources.map((r) => [r.name, `${r.name} (${r.hostname})`])} />
-            <TextField id="try-email" label="User email" type="email" required placeholder="ana@example.com" value={v.email} onChange={(e) => setV({ ...v, email: e.target.value })} />
-            <TextField id="try-groups" label="Groups" placeholder="staff, contractors" value={v.groups} onChange={(e) => setV({ ...v, groups: e.target.value })} />
+            {tokenNames.length > 0 && (
+              <SelectField id="try-who" label="As" value={v.who} onChange={(who) => setV({ ...v, who })} options={[['user', 'A user'], ['token', 'A service token']]} />
+            )}
+            {asToken ? (
+              <SelectField id="try-token" label="Service token" value={token} onChange={(t) => setV({ ...v, token: t })} options={tokenNames.map((n) => [n, n])} />
+            ) : (
+              <>
+                <TextField id="try-email" label="User email" type="email" required placeholder="ana@example.com" value={v.email} onChange={(e) => setV({ ...v, email: e.target.value })} />
+                <TextField id="try-groups" label="Groups" placeholder="staff, contractors" value={v.groups} onChange={(e) => setV({ ...v, groups: e.target.value })} />
+              </>
+            )}
             <TextField id="try-method" label="Method" value={v.method} onChange={(e) => setV({ ...v, method: e.target.value })} />
             <TextField id="try-path" label="Path" value={v.path} onChange={(e) => setV({ ...v, path: e.target.value })} />
             <TextField id="try-ip" label="Client address" placeholder="192.0.2.10" value={v.ip} onChange={(e) => setV({ ...v, ip: e.target.value })} />

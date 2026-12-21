@@ -52,6 +52,7 @@ export interface Resource {
   allow_emails?: string[]
   allow_domains?: string[]
   allow_groups?: string[]
+  allow_service_tokens?: string[]
   policy_only?: boolean
   created_at?: string
 }
@@ -74,12 +75,14 @@ export interface Policy {
   disabled?: boolean
   created_at?: string
   updated_at?: string
+  error?: string
 }
 
 export interface PolicyTest {
   resource: string
-  email: string
+  email?: string
   groups?: string[]
+  service_token?: string
   name?: string
   method?: string
   path?: string
@@ -159,6 +162,17 @@ export interface APIToken {
   org?: string
   role?: string
   admin?: string
+  token?: string
+  expires_at?: string
+  ttl?: string
+  created_at?: string
+  last_used?: string
+}
+
+export interface ServiceToken {
+  id: string
+  name: string
+  org?: string
   token?: string
   expires_at?: string
   ttl?: string

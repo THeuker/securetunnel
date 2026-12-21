@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -52,6 +53,9 @@ type Config struct {
 	Auth AuthBackend `yaml:"-"`
 	// SessionKey verifies session cookies (the control plane's public key).
 	SessionKey ed25519.PublicKey `yaml:"-"`
+	// TokenUseInterval is how often service token use is reported to the
+	// control plane; 0 means once a minute.
+	TokenUseInterval time.Duration `yaml:"-"`
 
 	// StateDir, if set, is an enrolled edge's state directory: routes and
 	// revocations come from the control plane, and connector_ca is not
@@ -125,6 +129,8 @@ type AuthBackend interface {
 	Redeem(ctx context.Context, code, host string) (api.RedeemResponse, error)
 	// SignOut ends the session a token belongs to.
 	SignOut(ctx context.Context, token string) error
+	// ServiceTokensUsed reports when service tokens were last used.
+	ServiceTokensUsed(ctx context.Context, used []api.ServiceTokenUse) error
 }
 
 // LoadConfig reads and validates a YAML config file.

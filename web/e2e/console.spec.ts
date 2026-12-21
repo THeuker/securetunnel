@@ -28,7 +28,7 @@ test('staff land on the organizations and can open one', async ({ page }) => {
 })
 
 test('every page loads for staff', async ({ page }) => {
-  const org = ['resources', 'sites', 'domains', 'policies', 'users', 'sign-in', 'admins', 'tokens', 'audit']
+  const org = ['resources', 'sites', 'domains', 'policies', 'users', 'service-tokens', 'sign-in', 'admins', 'tokens', 'audit']
   const provider = ['edges', 'staff', 'tokens', 'sign-in', 'audit']
   for (const p of [...org.map((t) => `/orgs/acme/${t}`), ...provider.map((t) => `/provider/${t}`)]) {
     await page.goto(`${as.staff}/#${p}`)
@@ -93,4 +93,33 @@ test('the page sets a fresh style nonce and no script nonce', async ({ page }) =
   expect(await page.locator('meta[name="st-csp-nonce"]').getAttribute('content')).toBe(nonce)
   const again = await page.request.get(as.staff + '/')
   expect(again.headers()['content-security-policy']).not.toContain(nonce)
+})
+
+test('service tokens are shown once and can be tried in the dry run', async ({ page }) => {
+  await page.goto(`${as.admin}/#/orgs/acme/service-tokens`)
+  await expect(page.getByRole('cell', { name: 'uptime-monitor', exact: true })).toBeVisible()
+  await expect(page.getByRole('row').filter({ hasText: 'uptime-monitor' })).toContainText('grafana')
+  await page.getByRole('button', { name: 'New service token' }).click()
+  await page.getByLabel('Name', { exact: true }).fill('e2e-svt')
+  await page.getByRole('button', { name: 'Create token' }).click()
+  await expect(page.getByText(/^sts_[a-z2-7]{52}$/)).toBeVisible()
+  await expect(page.getByText(/X-St-Service-Token: sts_/)).toBeVisible()
+  await page.getByRole('button', { name: 'Done' }).click()
+  await expect(page.getByText(/^sts_/)).toHaveCount(0)
+
+  await page.goto(`${as.admin}/#/orgs/acme/policies`)
+  await page.getByLabel('Resource').click()
+  await page.getByRole('option', { name: /grafana/ }).click()
+  await page.getByLabel('As', { exact: true }).click()
+  await page.getByRole('option', { name: 'A service token' }).click()
+  await page.getByLabel('Service token', { exact: true }).click()
+  await page.getByRole('option', { name: 'uptime-monitor' }).click()
+  await page.getByRole('button', { name: 'Try it' }).click()
+  await expect(page.getByText('Allowed', { exact: true })).toBeVisible()
+  await expect(page.getByText('resource/grafana')).toBeVisible()
+
+  await page.goto(`${as.admin}/#/orgs/acme/service-tokens`)
+  await page.getByRole('button', { name: 'Delete service token e2e-svt' }).click()
+  await page.getByRole('button', { name: 'Delete token' }).click()
+  await expect(page.getByRole('cell', { name: 'e2e-svt', exact: true })).toHaveCount(0)
 })

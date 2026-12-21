@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import { ArrowRight, Plus, Trash2 } from 'lucide-react'
 import { useQueries } from '@tanstack/react-query'
-import type { Connector, Resource, Site } from '@/api/types.gen'
+import type { Connector, Resource, ServiceToken, Site } from '@/api/types.gen'
 import type { Scope } from '@/App'
 import { Confirm, EmptyState, FormPanel, Loadable, Mono, NAME_HELP, NAME_PATTERN, PageHeader, SelectField, Sub, TextField } from '@/components/common'
 import { Button } from '@/components/ui/button'
@@ -20,7 +20,9 @@ function access(r: Resource) {
   if (r.allow_emails?.length) rules.push(r.allow_emails.join(', '))
   if (r.allow_domains?.length) rules.push('@' + r.allow_domains.join(', @'))
   if (r.allow_groups?.length) rules.push('groups ' + r.allow_groups.join(', '))
-  return ['Single sign-on', rules.length ? rules.join('; ') : 'Anyone in the organization']
+  const people = rules.length ? rules.join('; ') : 'Anyone in the organization'
+  const tokens = r.allow_service_tokens?.length ? `; tokens ${r.allow_service_tokens.join(', ')}` : ''
+  return ['Single sign-on', people + tokens]
 }
 
 export function ResourcesPage({ scope }: { scope: Scope }) {
@@ -176,8 +178,11 @@ function AddResource({ scope, sites, onClose, onAdded }: { scope: Scope & { kind
     emails: '',
     domains: '',
     groups: '',
+    tokens: '',
     policyOnly: false,
   })
+  const tokens = useGet<ServiceToken[]>(`${scope.base}/service-tokens`)
+  const tokenNames = (tokens.data ?? []).map((t) => t.name)
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value })
   const add = useChange((r: Resource) => api('POST', `${scope.base}/resources`, r), [`${scope.base}/resources`])
   const http = v.type === 'http'
@@ -196,7 +201,8 @@ function AddResource({ scope, sites, onClose, onAdded }: { scope: Scope & { kind
         else {
           Object.assign(r, { hostname: v.hostname.toLowerCase(), scheme: v.scheme, access: v.access })
           if (sso && v.policyOnly) r.policy_only = true
-          else if (sso) Object.assign(r, { allow_emails: list(v.emails), allow_domains: list(v.domains), allow_groups: list(v.groups) })
+          else if (sso)
+            Object.assign(r, { allow_emails: list(v.emails), allow_domains: list(v.domains), allow_groups: list(v.groups), allow_service_tokens: list(v.tokens) })
         }
         add.mutate(r, { onSuccess: () => onAdded(v.name) })
       }}
@@ -227,6 +233,14 @@ function AddResource({ scope, sites, onClose, onAdded }: { scope: Scope & { kind
           <TextField id="res-emails" label="Allow emails" placeholder="ana@example.com, li@example.com" value={v.emails} onChange={set('emails')} />
           <TextField id="res-domains" label="Allow email domains" placeholder="example.com" value={v.domains} onChange={set('domains')} />
           <TextField id="res-groups" label="Allow groups" placeholder="engineering" value={v.groups} onChange={set('groups')} />
+          <TextField
+            id="res-tokens"
+            label="Allow service tokens"
+            placeholder={tokenNames[0] ?? 'uptime-monitor'}
+            help={tokenNames.length ? `Yours: ${tokenNames.join(', ')}.` : 'For scripts and machines. None yet.'}
+            value={v.tokens}
+            onChange={set('tokens')}
+          />
         </>
       )}
       {sso && (

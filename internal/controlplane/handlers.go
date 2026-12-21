@@ -37,6 +37,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /v1/connector/allowlist", s.machineAuth(s.connectorAllowlist))
 	mux.HandleFunc("POST /v1/edge/sessions/redeem", s.machineAuth(s.redeemHandler))
 	mux.HandleFunc("POST /v1/edge/sessions/signout", s.machineAuth(s.signOutHandler))
+	mux.HandleFunc("POST /v1/edge/service-tokens/used", s.machineAuth(s.serviceTokensUsedHandler))
 
 	// The login host, for remote edges that proxy it here.
 	s.authRoutes(mux)
@@ -99,6 +100,9 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	route("GET /v1/orgs/{org}/policies/{name}", scopeOrg, v, s.getPolicy)
 	route("PUT /v1/orgs/{org}/policies/{name}", scopeOrg, o, s.putPolicy)
 	route("DELETE /v1/orgs/{org}/policies/{name}", scopeOrg, o, s.deletePolicy)
+	route("GET /v1/orgs/{org}/service-tokens", scopeOrg, v, s.listServiceTokens)
+	route("POST /v1/orgs/{org}/service-tokens", scopeOrg, o, s.createServiceToken)
+	route("DELETE /v1/orgs/{org}/service-tokens/{name}", scopeOrg, o, s.deleteServiceToken)
 	route("GET /v1/orgs/{org}/admins", scopeOrg, a, s.listAdmins)
 	route("POST /v1/orgs/{org}/admins", scopeOrg, a, s.addAdmin)
 	route("PATCH /v1/orgs/{org}/admins/{id}", scopeOrg, a, s.updateAdmin)
@@ -433,11 +437,17 @@ func validateResource(in *api.Resource) error {
 	default:
 		return errors.New("type must be http or tcp")
 	}
-	if in.Access != "sso" && (len(in.AllowEmails)+len(in.AllowDomains)+len(in.AllowGroups) > 0 || in.PolicyOnly) {
-		return errors.New("allow_emails, allow_domains, allow_groups and policy_only need access sso")
+	lists := len(in.AllowEmails) + len(in.AllowDomains) + len(in.AllowGroups) + len(in.AllowServiceTokens)
+	if in.Access != "sso" && (lists > 0 || in.PolicyOnly) {
+		return errors.New("allow_emails, allow_domains, allow_groups, allow_service_tokens and policy_only need access sso")
 	}
-	if in.PolicyOnly && len(in.AllowEmails)+len(in.AllowDomains)+len(in.AllowGroups) > 0 {
+	if in.PolicyOnly && lists > 0 {
 		return errors.New("policy_only resources ignore allow lists; leave them out")
+	}
+	for _, t := range in.AllowServiceTokens {
+		if !pki.ValidName(t) {
+			return errors.New("allow_service_tokens: names are lowercase letters, digits and dashes")
+		}
 	}
 	for i, e := range in.AllowEmails {
 		in.AllowEmails[i] = strings.ToLower(strings.TrimSpace(e))
@@ -878,7 +888,17 @@ func (s *Server) listPolicies(w http.ResponseWriter, r *http.Request, _ string) 
 		storeErr(w, err, "policy")
 		return
 	}
+	for i := range list {
+		checkPolicy(&list[i])
+	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+// checkPolicy sets p.Error when a stored policy no longer validates.
+func checkPolicy(p *api.Policy) {
+	if _, err := policy.Parse(p.Name, p.Text); err != nil {
+		p.Error = err.Error()
+	}
 }
 
 func (s *Server) getPolicy(w http.ResponseWriter, r *http.Request, _ string) {
@@ -891,6 +911,7 @@ func (s *Server) getPolicy(w http.ResponseWriter, r *http.Request, _ string) {
 		storeErr(w, err, "policy")
 		return
 	}
+	checkPolicy(&p)
 	writeJSON(w, http.StatusOK, p)
 }
 
@@ -1019,7 +1040,19 @@ func (s *Server) testPolicy(w http.ResponseWriter, r *http.Request, _ string) {
 		writeErr(w, http.StatusNotFound, "no sso resource named "+in.Resource)
 		return
 	}
-	dec := eng.Authorize(policy.Principal{ID: "policy-test", Email: in.Email, Name: in.Name, Groups: in.Groups}, in.Resource, req)
+	p := policy.Principal{ID: "policy-test", Email: in.Email, Name: in.Name, Groups: in.Groups}
+	switch {
+	case in.ServiceToken != "":
+		if !pki.ValidName(in.ServiceToken) {
+			writeErr(w, http.StatusBadRequest, "service_token must be a token name")
+			return
+		}
+		p = policy.Principal{ServiceToken: in.ServiceToken}
+	case in.Email == "":
+		writeErr(w, http.StatusBadRequest, "email or service_token is required")
+		return
+	}
+	dec := eng.Authorize(p, in.Resource, req)
 	if dec.Policies == nil {
 		dec.Policies = []string{}
 	}

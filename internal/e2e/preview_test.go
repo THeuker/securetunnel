@@ -48,7 +48,10 @@ func TestConsolePreview(t *testing.T) {
 	cp.enrollConnector("acme", "home", "nuc-1", cp.edge)
 	cp.enrollConnector("acme", "home", "nuc-2", cp.edge)
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "wiki", Hostname: "wiki.acme.test", Site: "home", Target: target}, nil, 201)
-	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "grafana", Hostname: "grafana.acme.test", Site: "home", Target: target, AllowGroups: []string{"ops"}}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/service-tokens", api.ServiceToken{Name: "uptime-monitor", TTL: "8760h"}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/service-tokens", api.ServiceToken{Name: "backup-agent"}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "grafana", Hostname: "grafana.acme.test", Site: "home", Target: target,
+		AllowGroups: []string{"ops"}, AllowServiceTokens: []string{"uptime-monitor"}}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "status", Hostname: "status.acme.test", Site: "home", Target: target, Access: "public"}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "admin", Hostname: "admin.acme.test", Site: "home", Target: target, PolicyOnly: true}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "ssh", Type: "tcp", ListenPort: freePort(t), Site: "office", Target: "10.0.0.22:22"}, nil, 201)

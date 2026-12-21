@@ -65,6 +65,8 @@ type Edge struct {
 	idKeys      map[string]identityKey    // by org
 	trusted     trustedNets               // proxies allowed to report the client address
 	engines     map[string]*policy.Engine // by org; nil means its policies failed to compile
+	svcTokens   map[string]serviceToken   // by hex SHA-256 of the secret
+	uses        tokenUses
 	addrs       Addrs
 	closers     []func() error
 	wg          sync.WaitGroup
@@ -173,6 +175,12 @@ func (e *Edge) Start(ctx context.Context) error {
 		e.Close()
 		return err
 	}
+	if e.cfg.Auth != nil {
+		stop := make(chan struct{})
+		e.addCloser(func() error { close(stop); return nil })
+		e.wg.Add(1)
+		go e.reportTokenUse(stop)
+	}
 	e.mu.Lock()
 	e.started = true
 	pending := e.pending
@@ -245,8 +253,10 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 		consoleHost = strings.ToLower(u.Hostname())
 	}
 	engines := e.buildEngines(cfg.Routes, cfg.Policies)
+	svcTokens := serviceTokens(cfg.ServiceTokens)
 	e.mu.Lock()
 	e.version = cfg.Version
+	e.svcTokens = svcTokens
 	e.revoked = revoked
 	e.sessRevoked = sessRevoked
 	e.engines = engines

@@ -47,6 +47,9 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 					pr.Out.Header.Del(k)
 				}
 			}
+			// No app sees a service token, also not a public one that never
+			// checks it.
+			takeServiceToken(pr.Out.Header)
 			if tok, ok := pr.In.Context().Value(identityCtxKey{}).(string); ok {
 				pr.Out.Header.Set(IdentityHeader, tok)
 			}

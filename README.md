@@ -38,6 +38,7 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 - **Verified hostnames:** an organization can only publish hostnames under a domain it proved it controls with a DNS TXT record, or under its own `<org>.<default_domain>`. No two organizations can hold overlapping domains.
 - **Client addresses behind load balancers:** edges can trust `X-Forwarded-For` from listed proxies, or read PROXY protocol headers from L4 load balancers, so policies and logs see the real client.
 - **Access policies (Cedar):** each organization can add [Cedar](https://www.cedarpolicy.com) policies on top of the resources' allow lists, using the user, their groups, the resource, its site, and the request's method, path, client address and time. Edges evaluate them on every request, without asking the control plane.
+- **Service tokens:** scripts, monitoring and other machines use SSO resources with a per-organization token instead of a browser sign-in. Edges check tokens offline against hashes, a token gets in only where a resource or a policy allows it, and deleting one takes effect within a second. The console shows when each was last used.
 - **Identity for apps:** every proxied request carries `X-St-Identity`, an ES256 JWT (60 s) signed with a per-organization key, published at `<auth_url>/o/<org>/jwks.json`. Apps that verify it can trust who the user is without their own login.
 
 **Not yet** (rest of the MVP and later, see the design doc): PIN and email code, policy templates shared across organizations, UDP resources, Postgres, a gRPC/Connect API, HTTP/3 to browsers, SAML, admin MFA enforcement and group-based admin roles.
@@ -272,10 +273,10 @@ The client address is used by policies (`context.ip`), the logs, `X-Forwarded-Fo
 
 Access to an SSO resource is decided by Cedar, from two sources:
 
-- **The resource's built-in rule.** Its `allow_emails`, `allow_domains` and `allow_groups` become a generated `permit` named `resource/<name>`; with all three empty it permits every signed-in user of the organization. Set `"policy_only": true` to have no built-in rule.
+- **The resource's built-in rule.** Its `allow_emails`, `allow_domains` and `allow_groups` become a generated `permit` named `resource/<name>`; with all three empty it permits every signed-in user of the organization. Its `allow_service_tokens` adds the service tokens it lets in; tokens are never let in otherwise. Set `"policy_only": true` to have no built-in rule.
 - **The organization's policies,** written in Cedar and checked against the schema (`GET /v1/policy-schema`) when saved, so a typo such as `principal.emial` is refused rather than silently never matching.
 
-Cedar's rule applies: a request needs at least one matching `permit` and no matching `forbid`. In policies, `principal` is a `User` (with `email`, `email_domain`, `name`, `subject`) that is `in` its `Group`s, `resource` is a `Resource` (with `name`, `hostname`, `site`) that is `in` its `Site`, the action is `Action::"access"`, and `context` has `method`, `path`, `ip` and `now`. Some examples:
+Cedar's rule applies: a request needs at least one matching `permit` and no matching `forbid`. In policies, `principal` is either a `User` (with `email`, `email_domain`, `name`, `subject`) that is `in` its `Group`s, or a `ServiceToken` (with only a `name`). A policy that reads user attributes must check `principal is User` first, or it is refused when saved; a policy saved before service tokens existed that does not is reported in the console and the log, and its organization's SSO resources are refused until it is fixed. `resource` is a `Resource` (with `name`, `hostname`, `site`) that is `in` its `Site`, the action is `Action::"access"`, and `context` has `method`, `path`, `ip` and `now`. Some examples:
 
 ```cedar
 // Only from the office network.
@@ -289,9 +290,28 @@ when { context.method != "GET" && context.method != "HEAD" };
 // A policy_only admin panel: staff, and only under /admin/.
 permit (principal in Group::"staff", action == Action::"access", resource == Resource::"admin")
 when { context.path like "/admin/*" };
+
+// Only people from acme.example; service tokens are let through.
+forbid (principal, action, resource)
+unless { principal is ServiceToken || principal.email_domain == "acme.example" };
+
+// The uptime monitor may call /health, nothing else.
+permit (principal == ServiceToken::"uptime-monitor", action, resource == Resource::"app")
+when { context.path == "/health" };
 ```
 
 Save one with `PUT /v1/orgs/acme/policies/office-only` and `{"text": "..."}`. Edges apply changes within a second. Before saving, `POST /v1/orgs/acme/policies/test` shows how a request would be decided and which policies decided it, with your drafts in `with_policies`. A denial is logged at the edge with the deciding policies and audited at sign-in. If an organization's policies ever fail to compile on an edge, its SSO resources are refused rather than opened.
+
+### Service tokens
+
+A script or machine that calls an SSO resource uses a service token instead of signing in. Create one in the console (Service tokens) or with `POST /v1/orgs/acme/service-tokens` and `{"name": "uptime-monitor", "ttl": "8760h"}` (leave out `ttl` for a token that never expires). The response holds the secret once; only its SHA-256 is stored and sent to edges. Then let it in: list it in a resource's `allow_service_tokens`, or name `ServiceToken::"uptime-monitor"` in a policy. The caller sends it either way:
+
+```powershell
+curl.exe -H "X-St-Service-Token: sts_..." https://app.example.com/health
+curl.exe -H "Authorization: Bearer sts_..." https://app.example.com/health
+```
+
+The edge removes the token before the request reaches the app. A bearer token without the `sts_` prefix is left alone, so apps keep their own bearer tokens. A wrong, expired or deleted token, or one of another organization, gets `401` and never a sign-in redirect; a valid token that no rule lets in gets `403`. `X-St-Identity` then carries `service_token` (the name) and `sub` (the token's ID) instead of a user's email and groups. Edges report use about once a minute, so the console shows when each token was last used. `POST .../policies/test` takes `service_token` in place of `email`. To rotate a token, create a new one, let it in, switch the caller over, and delete the old one.
 
 To trust `X-St-Identity` in an app, verify it against `https://auth.example.com/o/acme/jwks.json` and check `iss` (`https://auth.example.com/o/acme`), `aud` (the app's hostname) and `exp`. Signed-in users can sign out at `/.st/auth/logout` on any app.
 

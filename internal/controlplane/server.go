@@ -28,6 +28,7 @@ import (
 
 	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/pki"
+	"github.com/THeuker/securetunnel/internal/policy"
 	"github.com/THeuker/securetunnel/internal/store"
 )
 
@@ -343,6 +344,7 @@ func (s *Server) Addr() string {
 
 // Start binds the API port and serves in the background.
 func (s *Server) Start() error {
+	s.warnInvalidPolicies()
 	certPEM, keyPEM, err := s.ca.IssueServer(s.cfg.Hostnames, 30*24*time.Hour)
 	if err != nil {
 		return err
@@ -467,8 +469,36 @@ func (s *Server) EdgeConfig(ctx context.Context) (api.EdgeConfig, error) {
 	if err != nil {
 		return api.EdgeConfig{}, err
 	}
+	tokens, err := s.store.AllServiceTokens(ctx)
+	if err != nil {
+		return api.EdgeConfig{}, err
+	}
 	return api.EdgeConfig{Version: v, Routes: routes, RevokedSerials: revoked, AuthURL: s.cfg.AuthURL, ConsoleURL: s.cfg.ConsoleURL,
-		RevokedSessions: sessions, IdentityKeys: keys, Policies: policies}, nil
+		RevokedSessions: sessions, IdentityKeys: keys, Policies: policies, ServiceTokens: tokens}, nil
+}
+
+// warnInvalidPolicies logs enabled policies that no longer validate, such
+// as ones written before service tokens that read user attributes without
+// "principal is User". Edges deny their organization's SSO resources until
+// they are fixed.
+func (s *Server) warnInvalidPolicies() {
+	list, err := s.store.AllPolicies(context.Background())
+	if err != nil {
+		s.log.Error("check policies", "err", err)
+		return
+	}
+	for _, p := range list {
+		if _, err := policy.Parse(p.Name, p.Text); err != nil {
+			s.log.Error("invalid policy: its organization's SSO resources deny every request until it is fixed or turned off",
+				"org", p.Org, "policy", p.Name, "err", err)
+		}
+	}
+}
+
+// ServiceTokensUsed records edges' reports of service token use. An
+// embedded edge calls it directly.
+func (s *Server) ServiceTokensUsed(ctx context.Context, used []api.ServiceTokenUse) error {
+	return s.store.ServiceTokensUsed(ctx, used)
 }
 
 // WatchEdgeConfig calls apply with the current edge config and again after

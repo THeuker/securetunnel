@@ -81,7 +81,7 @@ func TestOrganizationPolicies(t *testing.T) {
 			permit (principal in Group::"ops", action == Action::"access", resource == Resource::"admin")
 			when { context.path like "/admin/*" };
 			permit (principal, action, resource in Site::"home")
-			when { principal.email == "root@acme.test" };`},
+			when { principal is User && principal.email == "root@acme.test" };`},
 		api.Policy{Name: "off", Disabled: true, Text: `forbid (principal, action, resource);`},
 	)
 	from := func(ip string) Request { return Request{Method: "GET", Path: "/", IP: netip.MustParseAddr(ip)} }
@@ -134,6 +134,7 @@ func TestValidation(t *testing.T) {
 		"unknown action": `permit (principal, action == Action::"delete", resource);`,
 		"type error":     `permit (principal, action, resource) when { context.ip == "10.0.0.1" };`,
 		"bad context":    `permit (principal, action, resource) when { context.country == "NL" };`,
+		"unguarded user": `forbid (principal, action, resource) unless { principal.email_domain == "acme.test" };`,
 	}
 	for name, text := range bad {
 		if _, err := Parse("p", text); err == nil {
@@ -142,7 +143,10 @@ func TestValidation(t *testing.T) {
 	}
 	good := []string{
 		`permit (principal in Group::"ops", action == Action::"access", resource);`,
-		`forbid (principal, action, resource in Site::"lab") unless { principal.email_domain == "acme.test" };`,
+		`forbid (principal, action, resource in Site::"lab") unless { principal is User && principal.email_domain == "acme.test" };`,
+		`permit (principal is User, action, resource) when { principal.email like "*@acme.test" };`,
+		`permit (principal == ServiceToken::"uptime", action, resource) when { context.path == "/health" };`,
+		`forbid (principal, action, resource) unless { principal is ServiceToken || principal.email_domain == "acme.example" };`,
 		`@id("x") permit (principal, action, resource is Resource) when { resource.hostname like "*.acme.test" };`,
 	}
 	for _, text := range good {
@@ -173,5 +177,53 @@ func TestBuiltInRulesQuoteSafely(t *testing.T) {
 	text := string(BuiltIn(res("app", func(r *api.Resource) { r.AllowGroups = []string{evil} })).MarshalCedar())
 	if !strings.Contains(text, `\"`) {
 		t.Fatalf("group name not escaped: %s", text)
+	}
+}
+
+func TestServiceTokens(t *testing.T) {
+	uptime := Principal{ServiceToken: "uptime"}
+	backup := Principal{ServiceToken: "backup"}
+	e := build(t, []api.Resource{
+		res("open", nil), // every signed-in user, no tokens
+		res("listed", func(r *api.Resource) { r.AllowServiceTokens = []string{"uptime"} }),
+		res("both", func(r *api.Resource) {
+			r.AllowEmails = []string{"bob@acme.test"}
+			r.AllowServiceTokens = []string{"uptime"}
+		}),
+		res("only", func(r *api.Resource) { r.PolicyOnly = true }),
+	}, api.Policy{Name: "backup-health", Text: `
+		permit (principal == ServiceToken::"backup", action, resource == Resource::"only")
+		when { context.path == "/health" };
+		forbid (principal, action, resource == Resource::"listed")
+		unless { principal is User || context.method == "GET" };`})
+
+	for _, c := range []struct {
+		p        Principal
+		resource string
+		req      Request
+		want     bool
+	}{
+		{uptime, "open", get, false},   // the "everyone" rule is for users
+		{alice, "open", get, true},     // and still lets users in
+		{uptime, "listed", get, true},  // allow_service_tokens
+		{backup, "listed", get, false}, // another token is not listed
+		{uptime, "listed", Request{Method: "POST", Path: "/"}, false},
+		{uptime, "both", get, true},
+		{alice, "both", get, false}, // the email list still applies to users
+		{backup, "only", Request{Method: "GET", Path: "/health"}, true},
+		{backup, "only", get, false},
+		{uptime, "only", Request{Method: "GET", Path: "/health"}, false},
+	} {
+		if d := e.Authorize(c.p, c.resource, c.req); d.Allowed != c.want || len(d.Errors) > 0 {
+			t.Errorf("%+v on %s %s %s: %+v, want allowed %v", c.p, c.resource, c.req.Method, c.req.Path, d, c.want)
+		}
+	}
+	// A token named like a group or user gets nothing from them.
+	if e.Authorize(Principal{ServiceToken: "bob@acme.test"}, "both", get).Allowed {
+		t.Fatal("a token matched a user's email")
+	}
+	if _, err := Parse("p", `permit (principal, action, resource) when { principal.email == "x" };`); err == nil ||
+		!strings.Contains(err.Error(), "principal is User") {
+		t.Fatalf("unguarded user attribute: %v", err)
 	}
 }

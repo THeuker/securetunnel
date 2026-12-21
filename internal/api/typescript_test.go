@@ -27,7 +27,7 @@ var tsTypes = []any{
 	Organization{}, Site{}, Connector{}, Edge{}, Resource{}, Domain{},
 	Policy{}, PolicyTest{}, PolicyTestResult{}, IdentityProvider{}, User{},
 	EnrollmentToken{}, CreateEnrollmentToken{}, AuditEvent{},
-	Admin{}, APIToken{}, Whoami{}, Settings{}, Error{},
+	Admin{}, APIToken{}, ServiceToken{}, Whoami{}, Settings{}, Error{},
 }
 
 func TestTypeScript(t *testing.T) {

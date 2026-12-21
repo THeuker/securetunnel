@@ -409,12 +409,13 @@ func TestSSOThroughRemoteEdge(t *testing.T) {
 		t.Fatal(err)
 	}
 	e, err := edge.New(edge.Config{
-		Listen:          edge.Listen{HTTPS: fmt.Sprintf("127.0.0.1:%d", s.port), QUIC: "127.0.0.1:0"},
-		TLS:             edge.TLS{Mode: "internal"},
-		ConnectorCAPool: ag.CAPool(),
-		GetCertificate:  cp.srv.InternalCertificates(),
-		Auth:            ag.AuthBackend(),
-		SessionKey:      ag.SigningKey(),
+		Listen:           edge.Listen{HTTPS: fmt.Sprintf("127.0.0.1:%d", s.port), QUIC: "127.0.0.1:0"},
+		TLS:              edge.TLS{Mode: "internal"},
+		ConnectorCAPool:  ag.CAPool(),
+		GetCertificate:   cp.srv.InternalCertificates(),
+		Auth:             ag.AuthBackend(),
+		SessionKey:       ag.SigningKey(),
+		TokenUseInterval: 200 * time.Millisecond,
 	}, testLogger(t))
 	if err != nil {
 		t.Fatal(err)
@@ -462,4 +463,17 @@ func TestSSOThroughRemoteEdge(t *testing.T) {
 	if resp, _ := fetch(t, b3, s.app("app.acme.test")+"/"); resp.StatusCode != 403 {
 		t.Fatalf("unverified email: %d", resp.StatusCode)
 	}
+
+	// Service tokens work on a remote edge, which reports their use back.
+	var tk api.ServiceToken
+	cp.mustCall("POST", "/v1/orgs/acme/service-tokens", api.ServiceToken{Name: "ci"}, &tk, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "api", Hostname: "api.acme.test", Site: "home", Target: target, AllowServiceTokens: []string{"ci"}}, nil, 201)
+	eventually(t, "service token through the remote edge", func() bool {
+		return machineGet(t, b3, s.app("api.acme.test")+"/", map[string]string{"X-St-Service-Token": tk.Token}) == 200
+	})
+	eventually(t, "last use reported by the remote edge", func() bool {
+		var list []api.ServiceToken
+		cp.mustCall("GET", "/v1/orgs/acme/service-tokens", nil, &list, 200)
+		return len(list) == 1 && !list[0].LastUsed.IsZero()
+	})
 }

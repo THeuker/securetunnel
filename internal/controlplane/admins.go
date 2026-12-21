@@ -311,7 +311,7 @@ func parseTTL(v string) (time.Duration, error) {
 	return d, nil
 }
 
-// createToken makes a service token for the route's scope.
+// createToken makes an API token for the route's scope.
 func (s *Server) createToken(w http.ResponseWriter, r *http.Request, actor string) {
 	org, ok := s.adminScope(w, r)
 	if !ok {
