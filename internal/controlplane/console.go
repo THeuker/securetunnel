@@ -67,9 +67,11 @@ func (s *Server) consoleHome(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithValue(r.Context(), consoleKey{}, true)
 	doc := consoleIndex
 	if _, err := s.authenticate(r.WithContext(ctx)); err == nil {
-		doc = strings.Replace(doc, `<section id="signin" class="signin">`, `<section id="signin" class="signin" hidden>`, 1)
+		doc = strings.Replace(doc, `<section id="signin"`, `<section id="signin" hidden`, 1)
 	}
-	consoleHeaders(w)
+	nonce := oidc.RandomString(18)
+	doc = strings.Replace(doc, nonceMarker, nonce, 1)
+	consoleHeaders(w, nonce)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = io.WriteString(w, doc)
 }
@@ -227,24 +229,32 @@ func (s *Server) cliToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, t)
 }
 
-// consolePage is a message on the console host, such as a failed sign-in.
+// consolePage is a message on the console host, such as a failed sign-in,
+// styled with the console's own stylesheet.
 func consolePage(w http.ResponseWriter, status int, title, msg string) {
-	consoleHeaders(w)
+	consoleHeaders(w, "")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`+
-		`<title>`+html.EscapeString(title)+` - SecureTunnel</title><link rel="stylesheet" href="/assets/app.css">`+
-		`<main class="notice"><p class="wordmark">SecureTunnel</p><h1>`+html.EscapeString(title)+`</h1><p>`+html.EscapeString(msg)+
-		`</p><p><a href="/">Back to sign-in</a></p></main></html>`)
+		`<title>`+html.EscapeString(title)+` - SecureTunnel</title>`+consoleStylesheet+
+		`<main class="mx-auto max-w-md px-4 py-24 font-sans text-foreground"><p class="font-semibold tracking-tight">SecureTunnel</p>`+
+		`<h1 class="mt-8 text-2xl font-semibold tracking-tight">`+html.EscapeString(title)+`</h1>`+
+		`<p class="mt-3 text-muted-foreground">`+html.EscapeString(msg)+`</p>`+
+		`<p class="mt-6"><a class="font-medium underline underline-offset-4" href="/">Back to sign-in</a></p></main></html>`)
 }
 
-// consoleHeaders sets a strict policy: scripts and styles only from this
-// host, no inline code, no framing, and Trusted Types so the app cannot
-// write HTML from strings.
-func consoleHeaders(w http.ResponseWriter) {
+// consoleHeaders sets a strict policy: scripts, styles and fonts only from
+// this host, no inline scripts, no framing, and Trusted Types so the app
+// cannot write HTML from strings. A page may carry a one-time nonce for
+// the few style elements its components add; scripts never get one.
+func consoleHeaders(w http.ResponseWriter, styleNonce string) {
+	style := "style-src 'self'"
+	if styleNonce != "" {
+		style += " 'nonce-" + styleNonce + "'"
+	}
 	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "+
-		"form-action 'self'; frame-ancestors 'none'; base-uri 'none'; require-trusted-types-for 'script'; trusted-types 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; "+style+"; font-src 'self'; img-src 'self' data:; connect-src 'self'; "+
+		"form-action 'self'; frame-ancestors 'none'; base-uri 'none'; require-trusted-types-for 'script'; trusted-types default")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
@@ -252,8 +262,14 @@ func consoleHeaders(w http.ResponseWriter) {
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 }
 
+// The console is built from web/ (React, TypeScript, Vite) into ./web and
+// committed, so go build needs no Node. See web/README.md.
+//
 //go:embed web
 var webFiles embed.FS
+
+// nonceMarker is in the built page; each response puts a fresh nonce there.
+const nonceMarker = "__ST_CSP_NONCE__"
 
 var consoleIndex = func() string {
 	b, err := webFiles.ReadFile("web/index.html")
@@ -263,20 +279,25 @@ var consoleIndex = func() string {
 	return string(b)
 }()
 
-// consoleAssets serves the console's scripts and styles.
+// consoleStylesheet is the built page's icon and stylesheet links, for
+// message pages.
+var consoleStylesheet = strings.Join(regexp.MustCompile(`<link rel="(?:icon|stylesheet)"[^>]*>`).FindAllString(consoleIndex, -1), "")
+
+// consoleAssets serves the built scripts, styles and fonts. Their names
+// carry a content hash, so browsers may keep them for good.
 func consoleAssets() http.Handler {
 	sub, err := fs.Sub(webFiles, "web")
 	if err != nil {
 		panic(err)
 	}
 	files := http.FileServerFS(sub)
-	return http.StripPrefix("/assets", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/") {
 			http.NotFound(w, r)
 			return
 		}
-		consoleHeaders(w)
-		w.Header().Set("Cache-Control", "no-cache")
+		consoleHeaders(w, "")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		files.ServeHTTP(w, r)
-	}))
+	})
 }

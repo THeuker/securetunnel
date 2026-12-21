@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -90,7 +91,7 @@ func consoleSignIn(t *testing.T, s *ssoEnv, edgeAddr string, u oidctest.User, or
 
 // signedInPage is in the console's page when the session is valid: the
 // sign-in panel starts hidden and the app takes over.
-const signedInPage = `<section id="signin" class="signin" hidden>`
+const signedInPage = `<section id="signin" hidden`
 
 func TestAdminRolesAndConsole(t *testing.T) {
 	s := newSSOEnv(t, true) // organization acme with its identity provider
@@ -163,20 +164,36 @@ func TestAdminRolesAndConsole(t *testing.T) {
 				t.Fatalf("CSP %q lacks %q", csp, want)
 			}
 		}
-		if strings.Contains(csp, "unsafe-inline") || !strings.Contains(body, signedInPage) || !strings.Contains(body, `src="/assets/app.js"`) {
-			t.Fatalf("console page: CSP %q, body %.200s", csp, body)
+		if strings.Contains(csp, "unsafe-inline") || !strings.Contains(body, signedInPage) {
+			t.Fatalf("console page: CSP %q, body %.300s", csp, body)
 		}
-		for path, typ := range map[string]string{"/assets/app.js": "javascript", "/assets/app.css": "text/css", "/assets/tokens.css": "text/css"} {
-			if resp, _ := get(sc.b, path); resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Content-Type"), typ) || resp.Header.Get("X-Content-Type-Options") != "nosniff" {
-				t.Fatalf("%s: %d %q", path, resp.StatusCode, resp.Header.Get("Content-Type"))
+		// Styles get a nonce that is new on every load and matches the page.
+		nonce := regexp.MustCompile(`'nonce-([A-Za-z0-9_-]+)'`).FindStringSubmatch(csp)
+		if nonce == nil || !strings.Contains(body, `content="`+nonce[1]+`"`) || strings.Contains(csp, "script-src 'self' 'nonce") {
+			t.Fatalf("style nonce: CSP %q", csp)
+		}
+		if again, _ := get(sc.b, "/"); strings.Contains(again.Header.Get("Content-Security-Policy"), nonce[1]) {
+			t.Fatal("the style nonce was reused")
+		}
+		assets := regexp.MustCompile(`/assets/[A-Za-z0-9._-]+\.(js|css)`).FindAllString(body, -1)
+		if len(assets) < 2 {
+			t.Fatalf("assets in page: %v", assets)
+		}
+		for _, path := range assets {
+			resp, _ := get(sc.b, path)
+			typ := map[bool]string{true: "javascript", false: "text/css"}[strings.HasSuffix(path, ".js")]
+			if resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Content-Type"), typ) || resp.Header.Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(resp.Header.Get("Cache-Control"), "immutable") {
+				t.Fatalf("%s: %d %q %q", path, resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Cache-Control"))
 			}
 		}
-		if resp, _ := get(sc.b, "/assets/index.html"); resp.StatusCode != 404 {
-			t.Fatalf("index served as an asset: %d", resp.StatusCode)
+		for _, path := range []string{"/assets/", "/assets/../index.html", "/assets/SOURCE_HASH"} {
+			if resp, _ := get(sc.b, path); resp.StatusCode == 200 {
+				t.Fatalf("%s served: %d", path, resp.StatusCode)
+			}
 		}
 		// Signed out: the sign-in panel shows, and works without scripts.
 		anon := ssoBrowser(t, s.cp, s.idp, edgeAddr, false)
-		if resp, body := get(anon, "/"); resp.StatusCode != 200 || strings.Contains(body, signedInPage) || !strings.Contains(body, `action="/login"`) {
+		if resp, body := get(anon, "/"); resp.StatusCode != 200 || strings.Contains(body, signedInPage) || !strings.Contains(body, `action="/login"`) || strings.Contains(body, "__ST_CSP_NONCE__") {
 			t.Fatalf("signed-out page: %d %.200s", resp.StatusCode, body)
 		}
 		// What the console needs to set things up.

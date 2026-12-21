@@ -1,0 +1,96 @@
+import { expect, test as base, type Page } from '@playwright/test'
+
+const port = Number(process.env.ST_E2E_PORT ?? 8710)
+const as = { staff: `http://127.0.0.1:${port}`, admin: `http://127.0.0.1:${port + 1}`, viewer: `http://127.0.0.1:${port + 2}` }
+
+// Every test fails on a script error, a console error or a blocked
+// Content-Security-Policy or Trusted Types action.
+const test = base.extend<{ page: Page }>({
+  page: async ({ page }, use) => {
+    const problems: string[] = []
+    page.on('pageerror', (e) => problems.push('page error: ' + e.message))
+    page.on('console', (m) => m.type() === 'error' && problems.push('console: ' + m.text()))
+    await page.addInitScript(() => {
+      document.addEventListener('securitypolicyviolation', (e) => console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`))
+    })
+    await use(page)
+    expect(problems).toEqual([])
+  },
+})
+
+test('staff land on the organizations and can open one', async ({ page }) => {
+  await page.goto(as.staff + '/')
+  await expect(page.getByRole('heading', { name: 'Organizations' })).toBeVisible()
+  await expect(page.locator('#signin')).toBeHidden()
+  await page.getByRole('link', { name: 'acme' }).click()
+  await expect(page).toHaveURL(/#\/orgs\/acme\/resources$/)
+  await expect(page.getByRole('cell', { name: 'wiki', exact: true })).toBeVisible()
+})
+
+test('every page loads for staff', async ({ page }) => {
+  const org = ['resources', 'sites', 'domains', 'policies', 'users', 'sign-in', 'admins', 'tokens', 'audit']
+  const provider = ['edges', 'staff', 'tokens', 'sign-in', 'audit']
+  for (const p of [...org.map((t) => `/orgs/acme/${t}`), ...provider.map((t) => `/provider/${t}`)]) {
+    await page.goto(`${as.staff}/#${p}`)
+    await expect(page.locator('main h2').first()).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+  }
+})
+
+test('the policy dry run uses the policies in force', async ({ page }) => {
+  await page.goto(`${as.admin}/#/orgs/acme/policies/admin-panel`)
+  await expect(page.getByLabel('Cedar policy')).toContainText('permit')
+  await page.getByLabel('User email').fill('ana@acme.test')
+  await page.getByLabel('Groups').fill('staff')
+  await page.getByLabel('Path').fill('/admin/users')
+  await page.getByRole('button', { name: 'Try it' }).click()
+  await expect(page.getByText('Allowed', { exact: true })).toBeVisible()
+  await expect(page.getByRole('listitem').filter({ hasText: 'admin-panel' }).last()).toBeVisible()
+})
+
+test('enrolling a connector shows the commands once', async ({ page }) => {
+  await page.goto(`${as.admin}/#/orgs/acme/sites`)
+  await page.getByRole('button', { name: 'New connector' }).first().click()
+  await page.getByLabel('Connector name').fill('e2e-1')
+  await page.getByRole('button', { name: 'Create enrollment token' }).click()
+  await expect(page.getByText(/st connector enroll -server https:\/\/\S+ -token \S+ -ca-sha256 [0-9a-f]{64} -dir e2e-1-state/)).toBeVisible()
+  await page.getByRole('button', { name: 'Done' }).click()
+  await expect(page.getByText('st connector enroll')).toHaveCount(0)
+})
+
+test('text from the API is shown as text, never as markup', async ({ page }) => {
+  const evil = '<img src=x onerror="window.__pwned=1">'
+  await page.goto(`${as.admin}/#/orgs/acme/policies/+new`)
+  await page.getByLabel('Name', { exact: true }).fill('e2e-escape')
+  await page.getByLabel('Description').fill(evil)
+  await page.getByRole('button', { name: 'Save policy' }).click()
+  await expect(page).toHaveURL(/policies\/e2e-escape$/)
+  await expect(page.getByRole('link', { name: /e2e-escape/ })).toContainText(evil)
+  expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined()
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  await page.getByRole('button', { name: 'Delete policy' }).click()
+  await expect(page.getByRole('link', { name: /e2e-escape/ })).toHaveCount(0)
+})
+
+test('viewers only read', async ({ page }) => {
+  await page.goto(`${as.viewer}/#/orgs/acme/resources`)
+  await expect(page.getByRole('cell', { name: 'wiki', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Add resource' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Delete/ })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Admins' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Provider' })).toHaveCount(0)
+  // Another organization's pages send them back to their own.
+  await page.goto(`${as.viewer}/#/orgs/globex/resources`)
+  await expect(page).toHaveURL(/#\/orgs\/acme\/resources$/)
+})
+
+test('the page sets a fresh style nonce and no script nonce', async ({ page }) => {
+  const resp = await page.goto(as.staff + '/')
+  const csp = resp!.headers()['content-security-policy']
+  const nonce = /'nonce-([\w-]+)'/.exec(csp)![1]
+  expect(csp).toContain("script-src 'self';")
+  expect(csp).toContain("require-trusted-types-for 'script'")
+  expect(await page.locator('meta[name="st-csp-nonce"]').getAttribute('content')).toBe(nonce)
+  const again = await page.request.get(as.staff + '/')
+  expect(again.headers()['content-security-policy']).not.toContain(nonce)
+})

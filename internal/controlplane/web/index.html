@@ -1,66 +1,34 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SecureTunnel console</title>
-<meta name="description" content="Manage organizations, sites, resources and access for SecureTunnel.">
-<link rel="stylesheet" href="/assets/app.css">
-<script src="/assets/app.js" defer></script>
-</head>
-<body>
-<header class="bar">
-  <div class="bar-inner">
-    <a class="wordmark" href="#/" aria-label="SecureTunnel console home">SecureTunnel</a>
-    <nav class="bar-nav" id="bar-nav" aria-label="Sections"></nav>
-    <div class="bar-user" id="bar-user" hidden>
-      <span class="who" id="who"></span>
-      <form method="post" action="/logout">
-        <button type="submit" class="btn btn-quiet">Sign out</button>
-      </form>
-    </div>
-  </div>
-</header>
-
-<section id="signin" class="signin">
-  <div class="signin-panel cut">
-    <h1>Sign in to the console</h1>
-    <p class="signin-line">Provider staff sign in with the provider’s identity provider.</p>
-    <p><a class="btn btn-primary" href="/login">Sign in as provider staff</a></p>
-    <form class="signin-org" method="get" action="/login">
-      <h2>Organization admins</h2>
-      <p class="signin-line">Sign in with your organization’s identity provider.</p>
-      <div class="field">
-        <label for="signin-org">Organization</label>
-        <div class="inline">
-          <input id="signin-org" name="org" required pattern="[a-z0-9][a-z0-9-]*" autocomplete="organization" spellcheck="false" placeholder="acme">
-          <button type="submit" class="btn">Continue</button>
-        </div>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="st-csp-nonce" content="__ST_CSP_NONCE__" />
+    <meta name="description" content="Manage organizations, sites, resources and access for SecureTunnel." />
+    <link rel="icon" type="image/svg+xml" href="/assets/favicon-CgCFmzVA.svg" />
+    <title>SecureTunnel console</title>
+    <script type="module" crossorigin src="/assets/index-D5eW4ZtR.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BuMBpqMw.css">
+  </head>
+  <body>
+    <form id="signout" method="post" action="/logout" hidden></form>
+    <section id="signin" class="flex min-h-dvh items-center justify-center bg-background px-4 py-10 font-sans text-foreground">
+      <div class="w-full max-w-md rounded-xl border bg-card p-8 shadow-sm">
+        <p class="font-semibold tracking-tight">SecureTunnel</p>
+        <h1 class="mt-6 text-2xl font-semibold tracking-tight">Sign in to the console</h1>
+        <p class="mt-2 text-sm text-muted-foreground">Provider staff sign in with the provider’s identity provider.</p>
+        <a href="/login" class="mt-5 inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground shadow-xs hover:bg-primary/90 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none">Sign in as provider staff</a>
+        <form method="get" action="/login" class="mt-8 border-t pt-6">
+          <h2 class="font-semibold">Organization admins</h2>
+          <p class="mt-1 text-sm text-muted-foreground">Sign in with your organization’s identity provider.</p>
+          <label for="signin-org" class="mt-4 block text-sm font-medium">Organization</label>
+          <div class="mt-1.5 flex gap-2">
+            <input id="signin-org" name="org" required pattern="[a-z0-9][a-z0-9\-]*" autocomplete="organization" spellcheck="false" placeholder="acme" class="h-9 min-w-0 flex-1 rounded-md border border-input bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50" />
+            <button type="submit" class="inline-flex h-9 items-center rounded-md border bg-background px-4 text-sm font-medium shadow-xs hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none">Continue</button>
+          </div>
+        </form>
       </div>
-    </form>
-  </div>
-</section>
-
-<div id="app" class="app" hidden>
-  <div class="context" id="context"></div>
-  <main class="work" id="main" tabindex="-1"></main>
-</div>
-
-<dialog id="dialog" class="dialog cut" aria-labelledby="dialog-title">
-  <form method="dialog" id="dialog-form">
-    <h2 id="dialog-title"></h2>
-    <p id="dialog-body"></p>
-    <div class="field" id="dialog-confirm" hidden>
-      <label for="dialog-input" id="dialog-label"></label>
-      <input id="dialog-input" autocomplete="off" spellcheck="false">
-    </div>
-    <div class="actions">
-      <button type="submit" value="cancel" class="btn" id="dialog-cancel">Cancel</button>
-      <button type="submit" value="ok" class="btn btn-danger" id="dialog-ok"></button>
-    </div>
-  </form>
-</dialog>
-
-<div class="visually-hidden" id="announce" role="status" aria-live="polite"></div>
-</body>
+    </section>
+    <div id="root" hidden></div>
+  </body>
 </html>

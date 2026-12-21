@@ -1,0 +1,189 @@
+// Code generated from internal/api by TestTypeScript. DO NOT EDIT.
+// Run: go test ./internal/api -run TypeScript -update
+
+export type Role = "viewer" | "operator" | "admin"
+
+export interface Organization {
+  id: string
+  slug: string
+  name: string
+  created_at: string
+}
+
+export interface Site {
+  id: string
+  org: string
+  name: string
+  created_at: string
+}
+
+export interface Connector {
+  id: string
+  org: string
+  site: string
+  name: string
+  status: string
+  cert_not_after?: string
+  last_seen?: string
+  created_at: string
+}
+
+export interface Edge {
+  id: string
+  name: string
+  status: string
+  last_seen?: string
+  created_at: string
+}
+
+export interface Resource {
+  id?: string
+  org?: string
+  name: string
+  type: string
+  hostname?: string
+  listen_port?: number
+  site: string
+  target: string
+  scheme?: string
+  server_name?: string
+  insecure_skip_verify?: boolean
+  access?: string
+  allow_emails?: string[]
+  allow_domains?: string[]
+  allow_groups?: string[]
+  policy_only?: boolean
+  created_at?: string
+}
+
+export interface Domain {
+  name: string
+  org?: string
+  verified: boolean
+  verified_at?: string
+  txt_name?: string
+  txt_value?: string
+  created_at?: string
+}
+
+export interface Policy {
+  name: string
+  org?: string
+  description?: string
+  text: string
+  disabled?: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+export interface PolicyTest {
+  resource: string
+  email: string
+  groups?: string[]
+  name?: string
+  method?: string
+  path?: string
+  ip?: string
+  time?: string
+  with_policies?: Policy[]
+}
+
+export interface PolicyTestResult {
+  allowed: boolean
+  policies: string[]
+  errors?: string[]
+}
+
+export interface IdentityProvider {
+  issuer: string
+  client_id: string
+  client_secret?: string
+  client_secret_set?: boolean
+  scopes?: string[]
+  groups_claim?: string
+  redirect_uri?: string
+  console_redirect_uri?: string
+  created_at?: string
+}
+
+export interface User {
+  id: string
+  org: string
+  subject: string
+  email: string
+  name: string
+  groups: string[]
+  created_at: string
+  last_login: string
+}
+
+export interface EnrollmentToken {
+  token: string
+  kind: string
+  org?: string
+  site?: string
+  name: string
+  expires_at: string
+  ca_sha256: string
+  server?: string
+}
+
+export interface CreateEnrollmentToken {
+  name: string
+}
+
+export interface AuditEvent {
+  id: number
+  time: string
+  actor: string
+  org?: string
+  action: string
+  target: string
+  detail?: string
+}
+
+export interface Admin {
+  id: string
+  org?: string
+  email: string
+  role: string
+  name?: string
+  signed_in_before: boolean
+  created_at?: string
+  last_login?: string
+}
+
+export interface APIToken {
+  id: string
+  name: string
+  org?: string
+  role?: string
+  admin?: string
+  token?: string
+  expires_at?: string
+  ttl?: string
+  created_at?: string
+  last_used?: string
+}
+
+export interface Whoami {
+  actor: string
+  kind: string
+  org?: string
+  role: string
+  email?: string
+  name?: string
+}
+
+export interface Settings {
+  auth_url?: string
+  console_url?: string
+  redirect_uri?: string
+  console_redirect_uri?: string
+  server?: string
+  default_domain?: string
+}
+
+export interface Error {
+  error: string
+}

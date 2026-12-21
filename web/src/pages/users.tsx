@@ -1,0 +1,76 @@
+import type { User } from '@/api/types.gen'
+import type { Scope } from '@/App'
+import { Ago, Confirm, EmptyState, Loadable, PageHeader, Sub } from '@/components/common'
+import { Button } from '@/components/ui/button'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { api, can, enc, useChange, useGet } from '@/lib/api'
+import { useSession } from '@/lib/session'
+
+export function UsersPage({ scope }: { scope: Scope }) {
+  const { me } = useSession()
+  const users = useGet<User[]>(`${scope.base}/users`)
+  const signOut = useChange((id: string) => api('DELETE', `${scope.base}/users/${enc(id)}/sessions`), [`${scope.base}/users`])
+  const edit = can(me, 'operator')
+  return (
+    <>
+      <PageHeader title="Users" description="People who have signed in to this organization’s resources." />
+      <Loadable query={users} cols={5}>
+        {(list) =>
+          !list?.length ? (
+            <EmptyState title="No one has signed in yet">Users appear here after their first sign-in to a resource with single sign-on.</EmptyState>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>User</TableHead>
+                  <TableHead>Groups</TableHead>
+                  <TableHead>First sign-in</TableHead>
+                  <TableHead>Last sign-in</TableHead>
+                  {edit && (
+                    <TableHead>
+                      <span className="sr-only">Actions</span>
+                    </TableHead>
+                  )}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {list.map((u) => {
+                  const who = u.email || u.subject
+                  return (
+                    <TableRow key={u.id}>
+                      <TableCell>
+                        <span className="font-medium">{who}</span>
+                        {u.name && <Sub>{u.name}</Sub>}
+                      </TableCell>
+                      <TableCell className="whitespace-normal">{u.groups?.length ? u.groups.join(', ') : <span className="text-muted-foreground">None</span>}</TableCell>
+                      <TableCell>
+                        <Ago t={u.created_at} />
+                      </TableCell>
+                      <TableCell>
+                        <Ago t={u.last_login} />
+                      </TableCell>
+                      {edit && (
+                        <TableCell className="text-right">
+                          <Confirm
+                            title={`Sign ${who} out?`}
+                            description="Their sessions on every resource end within a second. They can sign in again unless your identity provider stops them."
+                            confirm="Sign out everywhere"
+                            onConfirm={() => signOut.mutateAsync(u.id)}
+                          >
+                            <Button variant="outline" size="sm" aria-label={`Sign ${who} out everywhere`}>
+                              Sign out everywhere
+                            </Button>
+                          </Confirm>
+                        </TableCell>
+                      )}
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          )
+        }
+      </Loadable>
+    </>
+  )
+}
