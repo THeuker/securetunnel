@@ -47,6 +47,9 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 					pr.Out.Header.Del(k)
 				}
 			}
+			if tok, ok := pr.In.Context().Value(identityCtxKey{}).(string); ok {
+				pr.Out.Header.Set(IdentityHeader, tok)
+			}
 		},
 		Transport: tr,
 		ErrorHandler: func(w http.ResponseWriter, req *http.Request, err error) {
@@ -66,12 +69,24 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 
 // ServeHTTP routes a browser request by hostname.
 func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	host := strings.ToLower(hostOnly(req.Host))
 	e.mu.RLock()
-	rt := e.routes[strings.ToLower(hostOnly(req.Host))]
+	rt := e.routes[host]
+	authHost := e.authHost
 	e.mu.RUnlock()
+	if authHost != "" && host == authHost && e.cfg.Auth != nil {
+		e.cfg.Auth.ServeAuth(w, req)
+		return
+	}
 	if rt == nil {
 		http.Error(w, "unknown host", http.StatusNotFound)
 		return
+	}
+	if rt.Access == "sso" {
+		var ok bool
+		if req, ok = e.authorize(w, req, rt); !ok {
+			return
+		}
 	}
 	rt.proxy.ServeHTTP(w, req)
 }

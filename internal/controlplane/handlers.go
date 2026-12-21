@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/THeuker/securetunnel/internal/api"
+	"github.com/THeuker/securetunnel/internal/oidc"
 	"github.com/THeuker/securetunnel/internal/pki"
 	"github.com/THeuker/securetunnel/internal/store"
 )
@@ -39,6 +41,11 @@ func (s *Server) routes() http.Handler {
 	a("POST /v1/orgs/{org}/resources", s.createResource)
 	a("DELETE /v1/orgs/{org}/resources/{name}", s.deleteResource)
 	a("GET /v1/orgs/{org}/audit", s.listOrgAudit)
+	a("GET /v1/orgs/{org}/identity-provider", s.getIdP)
+	a("PUT /v1/orgs/{org}/identity-provider", s.putIdP)
+	a("DELETE /v1/orgs/{org}/identity-provider", s.deleteIdP)
+	a("GET /v1/orgs/{org}/users", s.listUsers)
+	a("DELETE /v1/orgs/{org}/users/{id}/sessions", s.revokeUserSessions)
 	a("GET /v1/audit", s.listAudit)
 	a("GET /v1/edges", s.listEdges)
 	a("POST /v1/edges/enrollment-tokens", s.createEdgeToken)
@@ -49,6 +56,11 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/renew", s.machineAuth(s.renew))
 	mux.HandleFunc("GET /v1/edge/config", s.machineAuth(s.edgeConfig))
 	mux.HandleFunc("GET /v1/connector/allowlist", s.machineAuth(s.connectorAllowlist))
+	mux.HandleFunc("POST /v1/edge/sessions/redeem", s.machineAuth(s.redeemHandler))
+	mux.HandleFunc("POST /v1/edge/sessions/signout", s.machineAuth(s.signOutHandler))
+
+	// The login host, for remote edges that proxy it here.
+	s.authRoutes(mux)
 	return mux
 }
 
@@ -165,6 +177,10 @@ func (s *Server) createOrg(w http.ResponseWriter, r *http.Request, actor string)
 	o, err := s.store.CreateOrg(r.Context(), in.Slug, in.Name)
 	if err != nil {
 		storeErr(w, err, "organization")
+		return
+	}
+	if _, _, err := s.store.IdentityKey(r.Context(), o.ID); err != nil {
+		writeErr(w, http.StatusInternalServerError, "create identity key")
 		return
 	}
 	s.audit(r.Context(), actor, o.ID, "org.create", o.Slug, "")
@@ -347,6 +363,13 @@ func validateResource(in *api.Resource) error {
 		if in.ListenPort != 0 {
 			return errors.New("listen_port is only for tcp resources")
 		}
+		switch in.Access {
+		case "":
+			in.Access = "sso"
+		case "sso", "public":
+		default:
+			return errors.New(`access must be "sso" or "public"`)
+		}
 		switch in.Scheme {
 		case "":
 			in.Scheme = "http"
@@ -362,8 +385,34 @@ func validateResource(in *api.Resource) error {
 			return errors.New("hostname is only for http resources")
 		}
 		in.Scheme = "http" // unused for tcp
+		switch in.Access {
+		case "", "public":
+			in.Access = "public"
+		default:
+			return errors.New(`tcp resources can only be "public" until device clients exist`)
+		}
 	default:
 		return errors.New("type must be http or tcp")
+	}
+	if in.Access != "sso" && len(in.AllowEmails)+len(in.AllowDomains)+len(in.AllowGroups) > 0 {
+		return errors.New("allow_emails, allow_domains and allow_groups need access sso")
+	}
+	for i, e := range in.AllowEmails {
+		in.AllowEmails[i] = strings.ToLower(strings.TrimSpace(e))
+		if !strings.Contains(in.AllowEmails[i], "@") {
+			return fmt.Errorf("allow_emails: %q is not an email address", e)
+		}
+	}
+	for i, d := range in.AllowDomains {
+		in.AllowDomains[i] = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(d), "@"))
+		if !hostnamePattern.MatchString(in.AllowDomains[i]) {
+			return fmt.Errorf("allow_domains: %q is not a domain", d)
+		}
+	}
+	for _, g := range in.AllowGroups {
+		if strings.TrimSpace(g) == "" {
+			return errors.New("allow_groups: empty group name")
+		}
 	}
 	return nil
 }
@@ -393,6 +442,14 @@ func (s *Server) createResource(w http.ResponseWriter, r *http.Request, actor st
 	}
 	if err := validateResource(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if in.Access == "sso" && s.cfg.AuthURL == "" {
+		writeErr(w, http.StatusBadRequest, `access "sso" needs auth_url in the server config; use "public" or set it`)
+		return
+	}
+	if in.Access == "sso" && strings.ToLower(in.Hostname) == strings.ToLower(hostOnly(strings.TrimPrefix(s.cfg.AuthURL, "https://"))) {
+		writeErr(w, http.StatusBadRequest, "hostname is the login host")
 		return
 	}
 	st, err := s.store.GetSite(r.Context(), o, in.Site)
@@ -611,4 +668,133 @@ func (s *Server) connectorAllowlist(w http.ResponseWriter, r *http.Request, m ma
 		return
 	}
 	writeJSON(w, http.StatusOK, signed)
+}
+
+// --- single sign-on admin ---
+
+func (s *Server) getIdP(w http.ResponseWriter, r *http.Request, _ string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	p, err := s.store.IdentityProvider(r.Context(), o.ID)
+	if err != nil {
+		storeErr(w, err, "identity provider")
+		return
+	}
+	p.ClientSecret = ""
+	p.RedirectURI = s.callbackURL()
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) putIdP(w http.ResponseWriter, r *http.Request, actor string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	if s.cfg.AuthURL == "" {
+		writeErr(w, http.StatusBadRequest, "set auth_url in the server config first")
+		return
+	}
+	var in api.IdentityProvider
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	in.Issuer = strings.TrimSpace(in.Issuer)
+	if !strings.HasPrefix(in.Issuer, "https://") || in.ClientID == "" {
+		writeErr(w, http.StatusBadRequest, "issuer (https://...) and client_id are required")
+		return
+	}
+	// Check the provider answers before saving, so typos show up now.
+	dctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := oidc.Discover(dctx, s.cfg.HTTPClient, oidc.Config{Issuer: in.Issuer, ClientID: in.ClientID}); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.store.PutIdentityProvider(r.Context(), o, in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit(r.Context(), actor, o.ID, "idp.put", in.Issuer, "client "+in.ClientID)
+	s.getIdP(w, r, actor)
+}
+
+func (s *Server) deleteIdP(w http.ResponseWriter, r *http.Request, actor string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	if err := s.store.DeleteIdentityProvider(r.Context(), o.ID); err != nil {
+		storeErr(w, err, "identity provider")
+		return
+	}
+	s.audit(r.Context(), actor, o.ID, "idp.delete", "", "")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) listUsers(w http.ResponseWriter, r *http.Request, _ string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	list, err := s.store.ListUsers(r.Context(), o)
+	if err != nil {
+		storeErr(w, err, "user")
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) revokeUserSessions(w http.ResponseWriter, r *http.Request, actor string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	n, err := s.store.RevokeUserSessions(r.Context(), o, r.PathValue("id"))
+	if err != nil {
+		storeErr(w, err, "user")
+		return
+	}
+	s.audit(r.Context(), actor, o.ID, "user.sessions.revoke", r.PathValue("id"), fmt.Sprintf("%d sessions", n))
+	s.changed(r.Context())
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- machine API: sessions ---
+
+func (s *Server) redeemHandler(w http.ResponseWriter, r *http.Request, m machine) {
+	if m.id.Kind != pki.KindEdge {
+		writeErr(w, http.StatusForbidden, "edges only")
+		return
+	}
+	var in api.RedeemRequest
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp, err := s.Redeem(r.Context(), in.Code, in.Host)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) signOutHandler(w http.ResponseWriter, r *http.Request, m machine) {
+	if m.id.Kind != pki.KindEdge {
+		writeErr(w, http.StatusForbidden, "edges only")
+		return
+	}
+	var in api.SignOutRequest
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.SignOut(r.Context(), in.Token); err != nil {
+		writeErr(w, http.StatusInternalServerError, "sign out")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

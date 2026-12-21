@@ -1,0 +1,342 @@
+package controlplane
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"html"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/THeuker/securetunnel/internal/api"
+	"github.com/THeuker/securetunnel/internal/oidc"
+	"github.com/THeuker/securetunnel/internal/store"
+)
+
+// The login flow, served on the login host (auth_url) by every edge:
+//
+//  1. An edge sees a request for an SSO resource without a valid session
+//     cookie and redirects to /auth/start?rd=<original URL>.
+//  2. /auth/start finds the resource's organization. If the browser has a
+//     central session for it, skip to 5; otherwise redirect to the
+//     organization's identity provider (code flow with PKCE, state bound to
+//     this browser by a cookie).
+//  3. The provider redirects to /auth/callback; the control plane exchanges
+//     the code and verifies the ID token.
+//  4. It records the user, starts a session and sets the central session
+//     cookie on the login host.
+//  5. If the resource's rules let the user in, it issues a one-time code
+//     (60 s) and redirects to https://<app host>/.st/auth/callback.
+//  6. The edge redeems the code for a session cookie scoped to that host
+//     only, and redirects to the original path.
+//
+// Cookies never cross hostnames, so one app cannot read another's session.
+
+const (
+	loginCookie   = "st_login"
+	codeLifetime  = 60 * time.Second
+	stateLifetime = 10 * time.Minute
+	maxGroups     = 64 // keeps session cookies well under browser limits
+)
+
+// The __Host- prefix makes browsers refuse the cookie unless it is Secure,
+// has Path=/ and no Domain: it can only ever belong to the login host.
+func centralCookie(org string) string { return "__Host-st_auth_" + org }
+
+// ErrInvalidCode is returned by Redeem for unknown, expired, reused or
+// misdirected codes, and for users no longer allowed in.
+var ErrInvalidCode = errors.New("login code is invalid, expired or already used")
+
+func (s *Server) authRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /auth/start", s.authStart)
+	mux.HandleFunc("GET /auth/callback", s.authCallback)
+	mux.HandleFunc("GET /auth/signed-out", func(w http.ResponseWriter, r *http.Request) {
+		page(w, http.StatusOK, "Signed out", "You have been signed out.")
+	})
+	mux.HandleFunc("GET /o/{org}/jwks.json", s.jwks)
+}
+
+// ServeAuth serves the login host. An embedded edge calls it directly;
+// remote edges proxy to the same paths on the control plane API.
+func (s *Server) ServeAuth(w http.ResponseWriter, r *http.Request) { s.authMux.ServeHTTP(w, r) }
+
+func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	rd, res, ok := s.redirectTarget(ctx, w, r.URL.Query().Get("rd"))
+	if !ok {
+		return
+	}
+	org, err := s.store.GetOrg(ctx, res.Org)
+	if err != nil {
+		page(w, http.StatusNotFound, "Unknown application", "This application does not exist.")
+		return
+	}
+	// Already signed in to this organization on the login host?
+	if c, err := r.Cookie(centralCookie(org.Slug)); err == nil {
+		if claims, err := api.VerifySession(s.SigningPublicKey(), c.Value); err == nil && claims.Kind == api.SessionCentral && claims.Org == org.Slug {
+			if ss, err := s.store.ActiveSession(ctx, claims.SID); err == nil && ss.OrgID == org.ID {
+				s.finishLogin(w, r, ss, res, rd)
+				return
+			}
+		}
+	}
+	prov, err := s.provider(ctx, org.ID)
+	if err != nil {
+		s.log.Warn("sign-in unavailable", "org", org.Slug, "err", err)
+		page(w, http.StatusServiceUnavailable, "Sign-in unavailable", "Single sign-on is not set up for this organization, or its identity provider cannot be reached.")
+		return
+	}
+	state, nonce, browser := oidc.RandomString(24), oidc.RandomString(24), oidc.RandomString(24)
+	verifier, challenge := oidc.NewPKCE()
+	if err := s.store.SaveLoginState(ctx, state, browser, store.LoginState{OrgID: org.ID, Nonce: nonce, Verifier: verifier, Redirect: rd.String()}, stateLifetime); err != nil {
+		page(w, http.StatusInternalServerError, "Error", "Could not start sign-in.")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: loginCookie, Value: browser, Path: "/auth/callback", MaxAge: int(stateLifetime / time.Second),
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+	http.Redirect(w, r, prov.AuthCodeURL(s.callbackURL(), state, nonce, challenge), http.StatusFound)
+}
+
+func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	q := r.URL.Query()
+	if e := q.Get("error"); e != "" {
+		page(w, http.StatusUnauthorized, "Sign-in failed", "The identity provider reported: "+e+" "+q.Get("error_description"))
+		return
+	}
+	bc, err := r.Cookie(loginCookie)
+	if err != nil {
+		page(w, http.StatusBadRequest, "Sign-in expired", "Your sign-in took too long or started in another browser. Open the application again.")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: loginCookie, Path: "/auth/callback", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+	ls, err := s.store.TakeLoginState(ctx, q.Get("state"), bc.Value)
+	if err != nil {
+		page(w, http.StatusBadRequest, "Sign-in expired", "Your sign-in took too long or started in another browser. Open the application again.")
+		return
+	}
+	org, err := s.store.GetOrgByID(ctx, ls.OrgID)
+	if err != nil {
+		page(w, http.StatusNotFound, "Unknown organization", "This organization no longer exists.")
+		return
+	}
+	prov, err := s.provider(ctx, org.ID)
+	if err != nil {
+		page(w, http.StatusServiceUnavailable, "Sign-in unavailable", "The identity provider cannot be reached.")
+		return
+	}
+	claims, err := prov.Exchange(ctx, q.Get("code"), s.callbackURL(), ls.Verifier, ls.Nonce)
+	if err != nil {
+		s.log.Warn("sign-in rejected", "org", org.Slug, "err", err)
+		s.audit(ctx, "anonymous", org.ID, "user.login.failed", "", err.Error())
+		page(w, http.StatusUnauthorized, "Sign-in failed", "The identity provider's answer could not be verified.")
+		return
+	}
+	groups := claims.Groups
+	if len(groups) > maxGroups {
+		groups = groups[:maxGroups]
+	}
+	u, err := s.store.UpsertUser(ctx, org.ID, org.Slug, claims.Subject, claims.Email, claims.Name, groups)
+	if err != nil {
+		page(w, http.StatusInternalServerError, "Error", "Could not record the sign-in.")
+		return
+	}
+	sid, exp, err := s.store.CreateSession(ctx, org.ID, u.ID, s.cfg.SessionLifetime)
+	if err != nil {
+		page(w, http.StatusInternalServerError, "Error", "Could not start a session.")
+		return
+	}
+	s.audit(ctx, "user:"+userLabel(u), org.ID, "user.login", userLabel(u), "")
+	central := api.SignSession(s.signKey, api.SessionClaims{SID: sid, Kind: api.SessionCentral, Org: org.Slug, User: u.ID, Subject: u.Subject,
+		Email: u.Email, Name: u.Name, Expires: exp.Unix()})
+	http.SetCookie(w, &http.Cookie{Name: centralCookie(org.Slug), Value: central, Path: "/", MaxAge: int(time.Until(exp) / time.Second),
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+
+	rd, res, ok := s.redirectTarget(ctx, w, ls.Redirect)
+	if !ok {
+		return
+	}
+	ss, err := s.store.ActiveSession(ctx, sid)
+	if err != nil {
+		page(w, http.StatusInternalServerError, "Error", "Session not found.")
+		return
+	}
+	s.finishLogin(w, r, ss, res, rd)
+}
+
+// finishLogin checks the resource's rules and hands a one-time code to the
+// app host.
+func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, ss store.Session, res api.Resource, rd *url.URL) {
+	if res.Org != ss.OrgSlug {
+		page(w, http.StatusForbidden, "No access", "This application belongs to another organization.")
+		return
+	}
+	if !res.Allows(ss.User.Email, ss.User.Groups) {
+		s.audit(r.Context(), "user:"+userLabel(ss.User), ss.OrgID, "access.denied", res.Name, res.Hostname)
+		page(w, http.StatusForbidden, "No access", "You are signed in as "+userLabel(ss.User)+", but you do not have access to "+res.Hostname+".")
+		return
+	}
+	code, err := s.store.CreateAuthCode(r.Context(), ss.ID, res.Hostname, codeLifetime)
+	if err != nil {
+		page(w, http.StatusInternalServerError, "Error", "Could not finish sign-in.")
+		return
+	}
+	back := rd.EscapedPath()
+	if back == "" {
+		back = "/"
+	}
+	if rd.RawQuery != "" {
+		back += "?" + rd.RawQuery
+	}
+	target := url.URL{Scheme: "https", Host: rd.Host, Path: "/.st/auth/callback",
+		RawQuery: url.Values{"code": {code}, "rd": {back}}.Encode()}
+	http.Redirect(w, r, target.String(), http.StatusFound)
+}
+
+// redirectTarget validates where a login returns to: an https URL on the
+// hostname of an SSO resource. Anything else would make the login host an
+// open redirector.
+func (s *Server) redirectTarget(ctx context.Context, w http.ResponseWriter, raw string) (*url.URL, api.Resource, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		page(w, http.StatusBadRequest, "Bad request", "Missing or invalid return address.")
+		return nil, api.Resource{}, false
+	}
+	res, err := s.store.ResourceByHostname(ctx, strings.ToLower(u.Hostname()))
+	if err != nil || res.Access != "sso" {
+		page(w, http.StatusBadRequest, "Bad request", "The return address is not an application protected by sign-in.")
+		return nil, api.Resource{}, false
+	}
+	return u, res, true
+}
+
+// Redeem trades a one-time code for an app session token on host.
+func (s *Server) Redeem(ctx context.Context, code, host string) (api.RedeemResponse, error) {
+	host = strings.ToLower(hostOnly(host))
+	sid, err := s.store.RedeemAuthCode(ctx, code, host)
+	if err != nil {
+		return api.RedeemResponse{}, ErrInvalidCode
+	}
+	ss, err := s.store.ActiveSession(ctx, sid)
+	if err != nil {
+		return api.RedeemResponse{}, ErrInvalidCode
+	}
+	res, err := s.store.ResourceByHostname(ctx, host)
+	if err != nil || res.Access != "sso" || res.Org != ss.OrgSlug || !res.Allows(ss.User.Email, ss.User.Groups) {
+		return api.RedeemResponse{}, ErrInvalidCode
+	}
+	tok := api.SignSession(s.signKey, api.SessionClaims{SID: ss.ID, Kind: api.SessionApp, Org: ss.OrgSlug, Host: host,
+		User: ss.User.ID, Subject: ss.User.Subject, Email: ss.User.Email, Name: ss.User.Name, Groups: ss.User.Groups, Expires: ss.Expires.Unix()})
+	return api.RedeemResponse{Token: tok, ExpiresAt: ss.Expires}, nil
+}
+
+// SignOut ends the session a token belongs to, on every host.
+func (s *Server) SignOut(ctx context.Context, token string) error {
+	c, err := api.VerifySession(s.SigningPublicKey(), token)
+	if err != nil {
+		return nil // nothing valid to end
+	}
+	if err := s.store.RevokeSession(ctx, c.SID); err != nil {
+		return err
+	}
+	org, _ := s.store.GetOrg(ctx, c.Org)
+	s.audit(ctx, "user:"+firstNonEmpty(c.Email, c.Subject), org.ID, "user.logout", firstNonEmpty(c.Email, c.Subject), "")
+	s.changed(ctx)
+	return nil
+}
+
+func (s *Server) jwks(w http.ResponseWriter, r *http.Request) {
+	keys, err := s.store.AllIdentityKeys(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "keys")
+		return
+	}
+	set := oidc.JWKS{Keys: []oidc.JWK{}}
+	for _, k := range keys {
+		if k.Org != r.PathValue("org") {
+			continue
+		}
+		pk, err := store.ParseECKey(k.PrivateKey)
+		if err != nil {
+			continue
+		}
+		set.Keys = append(set.Keys, oidc.ECPublicJWK(&pk.PublicKey, k.Kid))
+	}
+	if len(set.Keys) == 0 {
+		writeErr(w, http.StatusNotFound, "unknown organization")
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	writeJSON(w, http.StatusOK, set)
+}
+
+// --- identity provider cache ---
+
+type providerCache struct {
+	mu sync.Mutex
+	m  map[string]cachedProvider // by org ID
+}
+
+type cachedProvider struct {
+	cfg  oidc.Config
+	prov *oidc.Provider
+}
+
+func (s *Server) provider(ctx context.Context, orgID string) (*oidc.Provider, error) {
+	idp, err := s.store.IdentityProvider(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	cfg := oidc.Config{Issuer: idp.Issuer, ClientID: idp.ClientID, ClientSecret: idp.ClientSecret, Scopes: idp.Scopes, GroupsClaim: idp.GroupsClaim}
+	s.providers.mu.Lock()
+	defer s.providers.mu.Unlock()
+	if c, ok := s.providers.m[orgID]; ok && slices.Equal(c.cfg.Scopes, cfg.Scopes) &&
+		c.cfg.Issuer == cfg.Issuer && c.cfg.ClientID == cfg.ClientID && c.cfg.ClientSecret == cfg.ClientSecret && c.cfg.GroupsClaim == cfg.GroupsClaim {
+		return c.prov, nil
+	}
+	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	p, err := oidc.Discover(dctx, s.cfg.HTTPClient, cfg)
+	if err != nil {
+		return nil, err
+	}
+	s.providers.m[orgID] = cachedProvider{cfg: cfg, prov: p}
+	return p, nil
+}
+
+func (s *Server) callbackURL() string { return s.cfg.AuthURL + "/auth/callback" }
+
+// --- helpers ---
+
+func page(w http.ResponseWriter, status int, title, msg string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>%s</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1rem;color:#222}h1{font-size:1.4rem}</style>
+<h1>%s</h1><p>%s</p></html>`, html.EscapeString(title), html.EscapeString(title), html.EscapeString(msg))
+}
+
+func userLabel(u api.User) string { return firstNonEmpty(u.Email, u.Name, u.Subject) }
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func hostOnly(hostport string) string {
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		return h
+	}
+	return hostport
+}

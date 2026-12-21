@@ -5,6 +5,7 @@ package edge
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -12,8 +13,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,19 +48,28 @@ type Edge struct {
 	tunnelTLS    *tls.Config
 	magic        *certmagic.Config
 
-	mu        sync.RWMutex
-	started   bool
-	ctx       context.Context       // from Start, for TCP routes and ACME
-	routes    map[string]*httpRoute // by hostname
-	tcp       map[string]*tcpRoute  // by route key
-	pending   []Route               // routes to apply when Start runs
-	revoked   map[string]bool       // hex serials
-	version   int64                 // last applied control plane config
-	managed   map[string]bool       // hostnames handed to ACME
-	addrs     Addrs
-	closers   []func() error
-	wg        sync.WaitGroup
-	closeOnce sync.Once
+	mu          sync.RWMutex
+	started     bool
+	ctx         context.Context       // from Start, for TCP routes and ACME
+	routes      map[string]*httpRoute // by hostname
+	tcp         map[string]*tcpRoute  // by route key
+	pending     []Route               // routes to apply when Start runs
+	revoked     map[string]bool       // hex serials
+	version     int64                 // last applied control plane config
+	managed     map[string]bool       // hostnames handed to ACME
+	authURL     string                // login host base URL, from the control plane
+	authHost    string
+	sessRevoked map[string]bool        // revoked session IDs
+	idKeys      map[string]identityKey // by org
+	addrs       Addrs
+	closers     []func() error
+	wg          sync.WaitGroup
+	closeOnce   sync.Once
+}
+
+type identityKey struct {
+	kid string
+	key *ecdsa.PrivateKey
 }
 
 type tcpRoute struct {
@@ -73,6 +86,7 @@ func New(cfg Config, log *slog.Logger) (*Edge, error) {
 		cfg: cfg, log: log, reg: newRegistry(),
 		routes: map[string]*httpRoute{}, tcp: map[string]*tcpRoute{},
 		revoked: map[string]bool{}, managed: map[string]bool{}, version: -1,
+		sessRevoked: map[string]bool{}, idKeys: map[string]identityKey{},
 		pending: cfg.Routes,
 	}
 
@@ -187,6 +201,7 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 		if r.Type == "tcp" {
 			rt.Listen = net.JoinHostPort(e.cfg.Listen.TCPHost, fmt.Sprint(r.ListenPort))
 		}
+		rt.Access, rt.AllowEmails, rt.AllowDomains, rt.AllowGroups = r.Access, r.AllowEmails, r.AllowDomains, r.AllowGroups
 		routes = append(routes, rt)
 	}
 	if err := validateRoutes(routes); err != nil {
@@ -196,10 +211,44 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 	for _, s := range cfg.RevokedSerials {
 		revoked[s] = true
 	}
+	sessRevoked := make(map[string]bool, len(cfg.RevokedSessions))
+	for _, s := range cfg.RevokedSessions {
+		sessRevoked[s] = true
+	}
+	idKeys := map[string]identityKey{}
+	for _, k := range cfg.IdentityKeys {
+		pk, err := parseECKey(k.PrivateKey)
+		if err != nil {
+			return fmt.Errorf("config version %d: identity key %s: %w", cfg.Version, k.Kid, err)
+		}
+		idKeys[k.Org] = identityKey{kid: k.Kid, key: pk} // the newest key comes last
+	}
+	var authHost string
+	if cfg.AuthURL != "" {
+		u, err := url.Parse(cfg.AuthURL)
+		if err != nil || u.Hostname() == "" {
+			return fmt.Errorf("config version %d: bad auth_url", cfg.Version)
+		}
+		authHost = strings.ToLower(u.Hostname())
+	}
 	e.mu.Lock()
 	e.version = cfg.Version
 	e.revoked = revoked
+	e.sessRevoked = sessRevoked
+	e.idKeys = idKeys
+	e.authURL, e.authHost = cfg.AuthURL, authHost
+	var manageAuth bool
+	if e.magic != nil && authHost != "" && !e.managed[authHost] {
+		e.managed[authHost] = true
+		manageAuth = true
+	}
+	ctx := e.ctx
 	e.mu.Unlock()
+	if manageAuth && ctx != nil {
+		if err := e.magic.ManageAsync(ctx, []string{authHost}); err != nil {
+			e.log.Error("acme", "host", authHost, "err", err)
+		}
+	}
 	if err := e.setRoutes(routes, false); err != nil {
 		e.log.Error("apply routes", "err", err)
 	}
@@ -233,7 +282,7 @@ func (e *Edge) setRoutes(routes []Route, strict bool) error {
 	for _, r := range routes {
 		switch r.Type {
 		case "http":
-			if old := e.routes[r.Hostname]; old != nil && old.Route == r {
+			if old := e.routes[r.Hostname]; old != nil && reflect.DeepEqual(old.Route, r) {
 				httpRoutes[r.Hostname] = old
 			} else {
 				httpRoutes[r.Hostname] = e.newHTTPRoute(r)
@@ -250,7 +299,7 @@ func (e *Edge) setRoutes(routes []Route, strict bool) error {
 	var stop []*tcpRoute
 	var start []Route
 	for k, tr := range e.tcp {
-		if r, ok := want[k]; !ok || r != tr.route {
+		if r, ok := want[k]; !ok || !reflect.DeepEqual(r, tr.route) {
 			stop = append(stop, tr)
 			delete(e.tcp, k)
 			delete(e.addrs.TCP, tr.route.displayName())

@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,14 @@ type Config struct {
 	CertLifetime time.Duration `yaml:"cert_lifetime"`
 	// TokenLifetime is how long an enrollment token stays valid.
 	TokenLifetime time.Duration `yaml:"token_lifetime"`
+	// AuthURL is the public base URL of the login host, e.g.
+	// https://auth.example.com. Edges serve it; it must resolve to them.
+	// Needed for resources with access "sso".
+	AuthURL string `yaml:"auth_url"`
+	// SessionLifetime is how long a sign-in lasts.
+	SessionLifetime time.Duration `yaml:"session_lifetime"`
+	// HTTPClient talks to identity providers. Tests swap it.
+	HTTPClient *http.Client `yaml:"-"`
 }
 
 func (c *Config) setDefaults() error {
@@ -65,6 +74,19 @@ func (c *Config) setDefaults() error {
 	if c.TokenLifetime <= 0 {
 		c.TokenLifetime = time.Hour
 	}
+	if c.SessionLifetime <= 0 {
+		c.SessionLifetime = 12 * time.Hour
+	}
+	if c.HTTPClient == nil {
+		c.HTTPClient = &http.Client{Timeout: 15 * time.Second}
+	}
+	if c.AuthURL != "" {
+		c.AuthURL = strings.TrimRight(c.AuthURL, "/")
+		u, err := url.Parse(c.AuthURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.RawQuery != "" {
+			return fmt.Errorf("auth_url %q: want https://host[:port] with no path", c.AuthURL)
+		}
+	}
 	return nil
 }
 
@@ -77,6 +99,10 @@ type Server struct {
 	signKey ed25519.PrivateKey
 	caPool  *x509.CertPool
 	notify  *notifier
+
+	authMux   *http.ServeMux
+	providers providerCache
+	stop      chan struct{}
 
 	httpSrv *http.Server
 	mu      sync.Mutex
@@ -98,7 +124,9 @@ func Open(cfg Config, log *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	s := &Server{cfg: cfg, log: log, store: st}
+	s := &Server{cfg: cfg, log: log, store: st, authMux: http.NewServeMux(), stop: make(chan struct{}),
+		providers: providerCache{m: map[string]cachedProvider{}}}
+	s.authRoutes(s.authMux)
 	ctx := context.Background()
 	if err := s.loadOrCreateKeys(ctx); err != nil {
 		st.Close()
@@ -291,12 +319,29 @@ func (s *Server) Start() error {
 			s.log.Error("control plane API stopped", "err", err)
 		}
 	}()
+	go s.purgeLoop()
 	s.log.Info("control plane listening", "addr", s.addr)
 	return nil
 }
 
+func (s *Server) purgeLoop() {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		if err := s.store.PurgeExpired(context.Background()); err != nil {
+			s.log.Warn("purge expired records", "err", err)
+		}
+		select {
+		case <-s.stop:
+			return
+		case <-t.C:
+		}
+	}
+}
+
 // Close stops the API and closes the database.
 func (s *Server) Close() error {
+	close(s.stop)
 	if s.httpSrv != nil {
 		s.httpSrv.Close()
 	}
@@ -327,7 +372,25 @@ func (s *Server) EdgeConfig(ctx context.Context) (api.EdgeConfig, error) {
 	if err != nil {
 		return api.EdgeConfig{}, err
 	}
-	return api.EdgeConfig{Version: v, Routes: routes, RevokedSerials: revoked}, nil
+	sessions, err := s.store.RevokedSessions(ctx)
+	if err != nil {
+		return api.EdgeConfig{}, err
+	}
+	orgs, err := s.store.ListOrgs(ctx)
+	if err != nil {
+		return api.EdgeConfig{}, err
+	}
+	for _, o := range orgs {
+		if _, _, err := s.store.IdentityKey(ctx, o.ID); err != nil {
+			return api.EdgeConfig{}, err
+		}
+	}
+	keys, err := s.store.AllIdentityKeys(ctx)
+	if err != nil {
+		return api.EdgeConfig{}, err
+	}
+	return api.EdgeConfig{Version: v, Routes: routes, RevokedSerials: revoked, AuthURL: s.cfg.AuthURL,
+		RevokedSessions: sessions, IdentityKeys: keys}, nil
 }
 
 // WatchEdgeConfig calls apply with the current edge config and again after

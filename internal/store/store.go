@@ -11,6 +11,7 @@ import (
 	_ "embed"
 	"encoding/base32"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -24,6 +25,12 @@ import (
 
 //go:embed schema.sql
 var schemaV1 string
+
+//go:embed schema_v2.sql
+var schemaV2 string
+
+// migrations[i] takes the schema from version i to i+1.
+var migrations = []string{schemaV1, schemaV2}
 
 var (
 	ErrNotFound = errors.New("not found")
@@ -57,24 +64,33 @@ func (s *Store) migrate() error {
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
 		return err
 	}
-	if v >= 1 {
-		return nil
+	if v > len(migrations) {
+		return fmt.Errorf("database schema version %d is newer than this binary (%d)", v, len(migrations))
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
+	for ; v < len(migrations); v++ {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(migrations[v]); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migrate to v%d: %w", v+1, err)
+		}
+		if v == 0 {
+			if _, err := tx.Exec("INSERT INTO meta (key, value) VALUES ('config_version', '1')"); err != nil {
+				tx.Rollback()
+				return err
+			}
+		}
+		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", v+1)); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
 	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(schemaV1); err != nil {
-		return fmt.Errorf("migrate to v1: %w", err)
-	}
-	if _, err := tx.Exec("INSERT INTO meta (key, value) VALUES ('config_version', '1')"); err != nil {
-		return err
-	}
-	if _, err := tx.Exec("PRAGMA user_version = 1"); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }
 
 // --- helpers ---
@@ -183,6 +199,15 @@ func (s *Store) GetOrg(ctx context.Context, slug string) (api.Organization, erro
 	var o api.Organization
 	var c int64
 	err := s.db.QueryRowContext(ctx, "SELECT id, slug, name, created_at FROM organizations WHERE slug = ?", slug).
+		Scan(&o.ID, &o.Slug, &o.Name, &c)
+	o.CreatedAt = unix(c)
+	return o, mapErr(err)
+}
+
+func (s *Store) GetOrgByID(ctx context.Context, id string) (api.Organization, error) {
+	var o api.Organization
+	var c int64
+	err := s.db.QueryRowContext(ctx, "SELECT id, slug, name, created_at FROM organizations WHERE id = ?", id).
 		Scan(&o.ID, &o.Slug, &o.Name, &c)
 	o.CreatedAt = unix(c)
 	return o, mapErr(err)
@@ -468,13 +493,33 @@ func (s *Store) CreateResource(ctx context.Context, org api.Organization, site a
 		port = sql.NullInt64{Int64: int64(r.ListenPort), Valid: true}
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO resources (id, org_id, site_id, name, type, hostname, listen_port, target, scheme, server_name, insecure_skip_verify, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, org.ID, site.ID, r.Name, r.Type, host, port, r.Target, r.Scheme, r.ServerName, r.InsecureSkipVerify, r.CreatedAt.Unix())
+		INSERT INTO resources (id, org_id, site_id, name, type, hostname, listen_port, target, scheme, server_name, insecure_skip_verify,
+			access, allow_emails, allow_domains, allow_groups, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, org.ID, site.ID, r.Name, r.Type, host, port, r.Target, r.Scheme, r.ServerName, r.InsecureSkipVerify,
+		r.Access, jsonList(r.AllowEmails), jsonList(r.AllowDomains), jsonList(r.AllowGroups), r.CreatedAt.Unix())
 	return r, mapErr(err)
 }
 
-const resourceCols = `r.id, o.slug, s.name, r.name, r.type, r.hostname, r.listen_port, r.target, r.scheme, r.server_name, r.insecure_skip_verify, r.created_at`
+func jsonList(v []string) string {
+	if len(v) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func parseList(s string) []string {
+	var v []string
+	_ = json.Unmarshal([]byte(s), &v)
+	if len(v) == 0 {
+		return nil
+	}
+	return v
+}
+
+const resourceCols = `r.id, o.slug, s.name, r.name, r.type, r.hostname, r.listen_port, r.target, r.scheme, r.server_name, r.insecure_skip_verify,
+	r.access, r.allow_emails, r.allow_domains, r.allow_groups, r.created_at`
 
 const resourceFrom = `FROM resources r JOIN organizations o ON o.id = r.org_id JOIN sites s ON s.id = r.site_id`
 
@@ -486,10 +531,13 @@ func scanResources(rows *sql.Rows) ([]api.Resource, error) {
 		var host sql.NullString
 		var port sql.NullInt64
 		var created int64
-		if err := rows.Scan(&r.ID, &r.Org, &r.Site, &r.Name, &r.Type, &host, &port, &r.Target, &r.Scheme, &r.ServerName, &r.InsecureSkipVerify, &created); err != nil {
+		var emails, domains, groups string
+		if err := rows.Scan(&r.ID, &r.Org, &r.Site, &r.Name, &r.Type, &host, &port, &r.Target, &r.Scheme, &r.ServerName, &r.InsecureSkipVerify,
+			&r.Access, &emails, &domains, &groups, &created); err != nil {
 			return nil, err
 		}
 		r.Hostname, r.ListenPort, r.CreatedAt = host.String, int(port.Int64), unix(created)
+		r.AllowEmails, r.AllowDomains, r.AllowGroups = parseList(emails), parseList(domains), parseList(groups)
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -510,6 +558,22 @@ func (s *Store) AllResources(ctx context.Context) ([]api.Resource, error) {
 		return nil, err
 	}
 	return scanResources(rows)
+}
+
+// ResourceByHostname finds the HTTP resource served on host, in any org.
+func (s *Store) ResourceByHostname(ctx context.Context, host string) (api.Resource, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+resourceCols+" "+resourceFrom+" WHERE r.hostname = ?", host)
+	if err != nil {
+		return api.Resource{}, err
+	}
+	list, err := scanResources(rows)
+	if err != nil {
+		return api.Resource{}, err
+	}
+	if len(list) == 0 {
+		return api.Resource{}, ErrNotFound
+	}
+	return list[0], nil
 }
 
 func (s *Store) DeleteResource(ctx context.Context, org api.Organization, name string) error {

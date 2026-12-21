@@ -6,6 +6,8 @@ hostnames: [localhost, 127.0.0.1, cp.example.com]
 edge_address: "edge.example.com:443"   # what enrolled connectors dial
 cert_lifetime: 24h             # connector and edge certificates
 token_lifetime: 1h             # one-time enrollment tokens
+auth_url: https://auth.example.com   # login host for SSO; point its DNS at the edges
+session_lifetime: 12h
 
 # Optional. Leave out to run edges separately ("st edge enroll").
 edge:

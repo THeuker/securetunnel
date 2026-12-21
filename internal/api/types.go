@@ -8,6 +8,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -49,18 +51,72 @@ type Edge struct {
 // Resource is a published service: an HTTP hostname or a TCP port on the
 // edges, forwarded to a target reachable from a site's connectors.
 type Resource struct {
-	ID                 string    `json:"id,omitempty"`
-	Org                string    `json:"org,omitempty"`
-	Name               string    `json:"name"`
-	Type               string    `json:"type"` // http, tcp
-	Hostname           string    `json:"hostname,omitempty"`
-	ListenPort         int       `json:"listen_port,omitempty"`
-	Site               string    `json:"site"`
-	Target             string    `json:"target"`
-	Scheme             string    `json:"scheme,omitempty"` // http, https
-	ServerName         string    `json:"server_name,omitempty"`
-	InsecureSkipVerify bool      `json:"insecure_skip_verify,omitempty"`
-	CreatedAt          time.Time `json:"created_at,omitzero"`
+	ID                 string `json:"id,omitempty"`
+	Org                string `json:"org,omitempty"`
+	Name               string `json:"name"`
+	Type               string `json:"type"` // http, tcp
+	Hostname           string `json:"hostname,omitempty"`
+	ListenPort         int    `json:"listen_port,omitempty"`
+	Site               string `json:"site"`
+	Target             string `json:"target"`
+	Scheme             string `json:"scheme,omitempty"` // http, https
+	ServerName         string `json:"server_name,omitempty"`
+	InsecureSkipVerify bool   `json:"insecure_skip_verify,omitempty"`
+	// Access is "sso" (sign in with the organization's identity provider;
+	// the default for HTTP) or "public" (the only choice for TCP).
+	Access string `json:"access,omitempty"`
+	// With sso, a user is let in if any list matches; all empty lets in
+	// every signed-in user of the organization.
+	AllowEmails  []string  `json:"allow_emails,omitempty"`
+	AllowDomains []string  `json:"allow_domains,omitempty"`
+	AllowGroups  []string  `json:"allow_groups,omitempty"`
+	CreatedAt    time.Time `json:"created_at,omitzero"`
+}
+
+// Allows reports whether a signed-in user may use the resource.
+func (r Resource) Allows(email string, groups []string) bool {
+	if len(r.AllowEmails) == 0 && len(r.AllowDomains) == 0 && len(r.AllowGroups) == 0 {
+		return true
+	}
+	email = strings.ToLower(email)
+	if email != "" {
+		if slices.Contains(r.AllowEmails, email) {
+			return true
+		}
+		if _, domain, ok := strings.Cut(email, "@"); ok && slices.Contains(r.AllowDomains, domain) {
+			return true
+		}
+	}
+	for _, g := range groups {
+		if slices.Contains(r.AllowGroups, g) {
+			return true
+		}
+	}
+	return false
+}
+
+// IdentityProvider is an organization's OIDC provider. ClientSecret is
+// write-only: reads return SecretSet instead.
+type IdentityProvider struct {
+	Issuer       string    `json:"issuer"`
+	ClientID     string    `json:"client_id"`
+	ClientSecret string    `json:"client_secret,omitempty"`
+	SecretSet    bool      `json:"client_secret_set,omitempty"`
+	Scopes       []string  `json:"scopes,omitempty"`
+	GroupsClaim  string    `json:"groups_claim,omitempty"`
+	RedirectURI  string    `json:"redirect_uri,omitempty"` // to register at the provider
+	CreatedAt    time.Time `json:"created_at,omitzero"`
+}
+
+type User struct {
+	ID        string    `json:"id"`
+	Org       string    `json:"org"`
+	Subject   string    `json:"subject"`
+	Email     string    `json:"email"`
+	Name      string    `json:"name"`
+	Groups    []string  `json:"groups"`
+	CreatedAt time.Time `json:"created_at"`
+	LastLogin time.Time `json:"last_login"`
 }
 
 // EnrollmentToken is returned once, when created; only its hash is stored.
@@ -133,6 +189,99 @@ type EdgeConfig struct {
 	// RevokedSerials are hex serials of unexpired client certificates whose
 	// connector or edge was revoked. Edges refuse and drop their tunnels.
 	RevokedSerials []string `json:"revoked_serials"`
+	// AuthURL is the public base URL of the login host, served by edges.
+	AuthURL string `json:"auth_url,omitempty"`
+	// RevokedSessions are IDs of unexpired sessions that were signed out or
+	// revoked; edges refuse their cookies.
+	RevokedSessions []string `json:"revoked_sessions"`
+	// IdentityKeys sign X-ST-Identity tokens, one per organization.
+	IdentityKeys []IdentityKey `json:"identity_keys"`
+}
+
+// IdentityKey is an organization's ES256 signing key (PKCS#8 PEM).
+type IdentityKey struct {
+	Org        string `json:"org"`
+	Kid        string `json:"kid"`
+	PrivateKey string `json:"private_key"`
+}
+
+// RedeemRequest is an edge trading a one-time login code for a session
+// cookie on host.
+type RedeemRequest struct {
+	Code string `json:"code"`
+	Host string `json:"host"`
+}
+
+type RedeemResponse struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// SignOutRequest ends the session a cookie belongs to.
+type SignOutRequest struct {
+	Token string `json:"token"`
+}
+
+// Session token kinds.
+const (
+	SessionApp     = "app"     // cookie on one app hostname
+	SessionCentral = "central" // cookie on the login host
+)
+
+// SessionClaims are carried in session cookies, signed by the control plane.
+type SessionClaims struct {
+	SID     string   `json:"sid"`
+	Kind    string   `json:"kind"`
+	Org     string   `json:"org"`
+	Host    string   `json:"host,omitempty"`
+	User    string   `json:"user"`
+	Subject string   `json:"sub"`
+	Email   string   `json:"email,omitempty"`
+	Name    string   `json:"name,omitempty"`
+	Groups  []string `json:"groups,omitempty"`
+	Expires int64    `json:"exp"`
+}
+
+// The session signature covers this prefix too, so a session token and a
+// signed allowlist (same key) can never stand in for each other.
+const sessionContext = "securetunnel-session-v1\x00"
+
+// SignSession makes a session token: "st1." + payload + "." + signature.
+func SignSession(key ed25519.PrivateKey, c SessionClaims) string {
+	b, _ := json.Marshal(c)
+	sig := ed25519.Sign(key, append([]byte(sessionContext), b...))
+	return "st1." + base64.RawURLEncoding.EncodeToString(b) + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+// VerifySession checks a session token's signature and expiry.
+func VerifySession(pub ed25519.PublicKey, token string) (SessionClaims, error) {
+	var c SessionClaims
+	rest, ok := strings.CutPrefix(token, "st1.")
+	if !ok {
+		return c, errors.New("session: unknown format")
+	}
+	p, s, ok := strings.Cut(rest, ".")
+	if !ok {
+		return c, errors.New("session: malformed")
+	}
+	b, err := base64.RawURLEncoding.DecodeString(p)
+	if err != nil {
+		return c, errors.New("session: malformed")
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		return c, errors.New("session: malformed")
+	}
+	if !ed25519.Verify(pub, append([]byte(sessionContext), b...), sig) {
+		return c, errors.New("session: bad signature")
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return c, errors.New("session: malformed")
+	}
+	if time.Now().Unix() >= c.Expires {
+		return c, errors.New("session: expired")
+	}
+	return c, nil
 }
 
 // Allowlist is what a connector may dial. It is signed by the control plane

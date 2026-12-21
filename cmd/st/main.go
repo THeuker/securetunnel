@@ -152,6 +152,7 @@ func runServer(args []string) error {
 	}
 	ec := *f.Edge
 	ec.ConnectorCAPool = srv.CAPool()
+	ec.Auth, ec.SessionKey = srv, srv.SigningPublicKey()
 	if ec.TLS.Mode == "internal" {
 		ec.GetCertificate = srv.InternalCertificates()
 	}
@@ -203,6 +204,7 @@ func runEdge(args []string) error {
 		return fmt.Errorf("%s holds a %s identity, not an edge", cfg.StateDir, ag.State().Kind)
 	}
 	cfg.ConnectorCAPool = ag.CAPool()
+	cfg.Auth, cfg.SessionKey = ag.AuthBackend(), ag.SigningKey()
 	e, err := edge.New(cfg, log)
 	if err != nil {
 		return err

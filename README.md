@@ -32,8 +32,20 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 - **Signed allowlists:** each connector's allowlist is derived from its site's resources and signed with the control plane's Ed25519 key; the connector rejects anything unsigned, for another site, or older than what it has.
 - **Revocation:** revoking a connector or edge refuses its renewal and pushes its certificate serials to edges, which drop its tunnels at once.
 - **Remote edges:** `st edge enroll` and `state_dir` run more edges against one control plane.
+- **Single sign-on (OIDC):** HTTP resources default to `access: sso`. Each organization brings its own OpenID Connect provider (Entra ID, Google, Okta, Keycloak, authentik, ...). Users sign in once on a central login host and are let into every app of that organization they are allowed to use; rules are any of `allow_emails`, `allow_domains` and `allow_groups` (empty means every signed-in user of the organization).
+- **Identity for apps:** every proxied request carries `X-St-Identity`, an ES256 JWT (60 s) signed with a per-organization key, published at `<auth_url>/o/<org>/jwks.json`. Apps that verify it can trust who the user is without their own login.
 
-**Not yet** (rest of the MVP and later, see the design doc): the web UI, OIDC SSO, PIN and email code, Cedar policies, the X-ST-Identity header, UDP resources, Postgres, a gRPC/Connect API, HTTP/3 to browsers and per-organization admins (the admin token is instance-wide today).
+**Not yet** (rest of the MVP and later, see the design doc): the web UI, PIN and email code, Cedar policies, UDP resources, Postgres, a gRPC/Connect API, HTTP/3 to browsers, SAML, and per-organization admins (the admin token is instance-wide today).
+
+### How sign-in works
+
+1. A browser asks for an SSO resource without a session; the edge redirects it to the login host (`auth_url`, served by every edge) with the URL it wanted.
+2. The control plane sends it to the organization's identity provider: authorization code flow with PKCE, state and nonce, the state bound to that browser by a cookie (no login CSRF).
+3. On return, it verifies the ID token (signature from the provider's JWKS, issuer, audience, expiry, nonce; RS256, ES256 or EdDSA only), records the user and starts a session (12 hours by default). An email the provider marks unverified is ignored.
+4. If the resource's rules allow the user, it hands the app host a one-time code (60 seconds, single use, valid for that host only); the edge redeems it for a `__Host-` session cookie that browsers keep to that exact hostname.
+5. The edge checks the cookie on every request, strips it before proxying, and adds `X-St-Identity`. Signing out, or an admin revoking a user's sessions, reaches all edges within a second.
+
+The login host only redirects back to hostnames of SSO resources, and the app callback only to paths on its own host, so neither is an open redirector. The OIDC and JWT code uses only Go's standard library.
 
 ## Build and test
 
@@ -47,7 +59,7 @@ go build -o st.exe ./cmd/st
 go test ./...
 ```
 
-The end-to-end tests in `internal/e2e` run a real edge and connectors over loopback: HTTP over both transports, QUIC-to-TCP fallback, HTTPS upstreams, WebSocket-style upgrades, TCP routes, allowlist refusal, rejected rogue connectors and multi-connector routing. The control plane tests cover enrollment (single-use tokens, CA pinning), live resource changes, organization isolation, renewal, revocation, audit events and an enrolled remote edge.
+The end-to-end tests in `internal/e2e` run a real edge and connectors over loopback: HTTP over both transports, QUIC-to-TCP fallback, HTTPS upstreams, WebSocket-style upgrades, TCP routes, allowlist refusal, rejected rogue connectors and multi-connector routing. The control plane tests cover enrollment (single-use tokens, CA pinning), live resource changes, organization isolation, renewal, revocation, audit events and an enrolled remote edge. The sign-in tests run the whole flow against a fake OIDC provider, on an embedded and a remote edge: single sign-on across apps, group and domain rules, the identity header checked against the published JWKS, host-bound and single-use codes, login CSRF, open-redirect attempts, cookies replayed on other hosts or across organizations, sign-out and admin revocation.
 
 ## Try the control plane locally
 
@@ -128,6 +140,24 @@ The JSON quoting above is for PowerShell 7; in Git Bash, set `MSYS_NO_PATHCONV=1
 | `GET/POST /v1/orgs/{org}/resources`, `DELETE .../{name}` | HTTP (`hostname`) or TCP (`type: tcp`, `listen_port`) resources |
 | `GET /v1/orgs/{org}/audit`, `GET /v1/audit` | Audit log, newest first (`?limit=`) |
 | `GET /v1/edges`, `POST /v1/edges/enrollment-tokens`, `DELETE /v1/edges/{name}` | Edges |
+| `GET/PUT/DELETE /v1/orgs/{org}/identity-provider` | The organization's OIDC provider (`issuer`, `client_id`, `client_secret`, optional `scopes`, `groups_claim`); reads return the `redirect_uri` to register and never the secret |
+| `GET /v1/orgs/{org}/users` | Users who have signed in |
+| `DELETE /v1/orgs/{org}/users/{id}/sessions` | Sign a user out everywhere |
+
+Resources take `access` (`sso`, the default for HTTP, or `public`; TCP is always `public`) and, for `sso`, the optional lists `allow_emails`, `allow_domains` and `allow_groups`.
+
+### Adding single sign-on
+
+1. Set `auth_url` in `server.yaml` to a hostname that points at your edges, such as `https://auth.example.com`, and restart.
+2. Register an OIDC web application at your provider with the redirect URI `https://auth.example.com/auth/callback`, and give the organization its details:
+
+   ```powershell
+   .\st.exe admin PUT /v1/orgs/acme/identity-provider '{"issuer":"https://login.microsoftonline.com/<tenant>/v2.0","client_id":"<id>","client_secret":"<secret>"}'
+   ```
+
+3. Create HTTP resources without `"access":"public"`, optionally limited, for example `"allow_groups":["engineering"]` (with Entra ID, group claims are object IDs unless you configure otherwise).
+
+To trust `X-St-Identity` in an app, verify it against `https://auth.example.com/o/acme/jwks.json` and check `iss` (`https://auth.example.com/o/acme`), `aud` (the app's hostname) and `exp`. Signed-in users can sign out at `/.st/auth/logout` on any app.
 
 ## Try the PoC setup locally (static config)
 
@@ -210,7 +240,8 @@ For a real deployment, see `examples/edge.yaml` (ACME on a public VPS) and `exam
 | `internal/connector` | Connector: dialing, fallback, reconnects, allowlist |
 | `internal/controlplane` | Control plane: admin and machine API, enrollment, config snapshots |
 | `internal/store` | SQLite schema and queries |
-| `internal/agent` | Control plane client for edges and connectors: enroll, renew, long-poll |
+| `internal/agent` | Control plane client for edges and connectors: enroll, renew, long-poll, sign-in proxy |
+| `internal/oidc` | OIDC relying party, JWT signing and verification, and a fake provider for tests |
 | `internal/api` | JSON types shared by the API, CLI and agents; allowlist signing |
 | `internal/pki` | CA, identities, certificate requests |
 | `internal/e2e` | End-to-end tests |

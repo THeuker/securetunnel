@@ -2,16 +2,20 @@ package edge
 
 import (
 	"bytes"
+	"context"
+	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/pki"
 )
 
@@ -33,6 +37,12 @@ type Config struct {
 	// GetCertificate serves certificates for tls.mode "internal", issued by
 	// the control plane's CA: for development and tests.
 	GetCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error) `yaml:"-"`
+
+	// Auth handles sign-in for resources with access "sso": the control
+	// plane itself for an embedded edge, a proxy to it for a remote edge.
+	Auth AuthBackend `yaml:"-"`
+	// SessionKey verifies session cookies (the control plane's public key).
+	SessionKey ed25519.PublicKey `yaml:"-"`
 
 	// StateDir, if set, is an enrolled edge's state directory: routes and
 	// revocations come from the control plane, and connector_ca is not
@@ -90,6 +100,21 @@ type Route struct {
 	Scheme             string `yaml:"scheme"`
 	ServerName         string `yaml:"server_name"`
 	InsecureSkipVerify bool   `yaml:"insecure_skip_verify"`
+	// Access is "public" or "sso" (control plane only).
+	Access       string   `yaml:"access"`
+	AllowEmails  []string `yaml:"allow_emails"`
+	AllowDomains []string `yaml:"allow_domains"`
+	AllowGroups  []string `yaml:"allow_groups"`
+}
+
+// AuthBackend is the control plane's sign-in service as an edge sees it.
+type AuthBackend interface {
+	// ServeAuth serves the login host.
+	ServeAuth(http.ResponseWriter, *http.Request)
+	// Redeem trades a one-time code for a session token on host.
+	Redeem(ctx context.Context, code, host string) (api.RedeemResponse, error)
+	// SignOut ends the session a token belongs to.
+	SignOut(ctx context.Context, token string) error
 }
 
 // LoadConfig reads and validates a YAML config file.
@@ -140,6 +165,11 @@ func (c *Config) Validate() error {
 	if c.ConnectorCA == "" && c.ConnectorCAPool == nil {
 		return errors.New("connector_ca is required")
 	}
+	for _, r := range c.Routes {
+		if r.Access == "sso" {
+			return fmt.Errorf("route %s: access sso needs the control plane", r.Name)
+		}
+	}
 	return validateRoutes(c.Routes)
 }
 
@@ -178,6 +208,13 @@ func validateRoutes(routes []Route) error {
 				return fmt.Errorf("route %s: hostname %s already used", r.Name, r.Hostname)
 			}
 			hosts[r.Hostname] = true
+			switch r.Access {
+			case "":
+				r.Access = "public"
+			case "public", "sso":
+			default:
+				return fmt.Errorf("route %s: access %q: want public or sso", r.Name, r.Access)
+			}
 			switch r.Scheme {
 			case "":
 				r.Scheme = "http"
@@ -189,6 +226,10 @@ func validateRoutes(routes []Route) error {
 			if r.Listen == "" {
 				return fmt.Errorf("route %s: listen is required for tcp routes", r.Name)
 			}
+			if r.Access != "" && r.Access != "public" {
+				return fmt.Errorf("route %s: tcp routes can only be public", r.Name)
+			}
+			r.Access = "public"
 		default:
 			return fmt.Errorf("route %s: type %q: want http or tcp", r.Name, r.Type)
 		}

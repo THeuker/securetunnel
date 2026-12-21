@@ -33,14 +33,33 @@ type cpEnv struct {
 }
 
 func newCP(t *testing.T, embeddedEdge bool) *cpEnv {
+	return newCPWith(t, embeddedEdge, nil)
+}
+
+// sso configures sign-in: the login host is auth.test on edgePort, where the
+// embedded edge (if any) listens, and identity providers are reached with
+// idpClient.
+type ssoOpts struct {
+	edgePort  int
+	idpClient *http.Client
+}
+
+func newCPWith(t *testing.T, embeddedEdge bool, sso *ssoOpts) *cpEnv {
 	t.Helper()
 	dir := t.TempDir()
-	srv, err := controlplane.Open(controlplane.Config{
+	cfg := controlplane.Config{
 		DataDir:     dir,
 		Listen:      "127.0.0.1:0",
 		Hostnames:   []string{"localhost", "127.0.0.1"},
 		EdgeAddress: "localhost:1", // tests point connectors at the real port
-	}, testLogger(t))
+	}
+	edgeHTTPS := "127.0.0.1:0"
+	if sso != nil {
+		cfg.AuthURL = fmt.Sprintf("https://auth.test:%d", sso.edgePort)
+		cfg.HTTPClient = sso.idpClient
+		edgeHTTPS = fmt.Sprintf("127.0.0.1:%d", sso.edgePort)
+	}
+	srv, err := controlplane.Open(cfg, testLogger(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,10 +82,12 @@ func newCP(t *testing.T, embeddedEdge bool) *cpEnv {
 	}
 	if embeddedEdge {
 		e, err := edge.New(edge.Config{
-			Listen:          edge.Listen{HTTPS: "127.0.0.1:0", QUIC: "127.0.0.1:0", TCPHost: "127.0.0.1"},
+			Listen:          edge.Listen{HTTPS: edgeHTTPS, QUIC: "127.0.0.1:0", TCPHost: "127.0.0.1"},
 			TLS:             edge.TLS{Mode: "internal"},
 			ConnectorCAPool: srv.CAPool(),
 			GetCertificate:  srv.InternalCertificates(),
+			Auth:            srv,
+			SessionKey:      srv.SigningPublicKey(),
 		}, testLogger(t))
 		if err != nil {
 			t.Fatal(err)
@@ -215,9 +236,9 @@ func TestControlPlaneEndToEnd(t *testing.T) {
 	cp.mustCall("POST", "/v1/orgs", api.Organization{Slug: "acme"}, nil, 409)
 	cp.mustCall("POST", "/v1/orgs", api.Organization{Slug: "Not Valid"}, nil, 400)
 	cp.mustCall("POST", "/v1/orgs/acme/sites", api.Site{Name: "home"}, nil, 201)
-	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "app", Hostname: "app.acme.test", Site: "home", Target: target}, nil, 201)
-	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "dup", Hostname: "app.acme.test", Site: "home", Target: target}, nil, 409)
-	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "bad", Hostname: "x.test", Site: "nowhere", Target: target}, nil, 404)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "app", Hostname: "app.acme.test", Site: "home", Target: target, Access: "public"}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "dup", Hostname: "app.acme.test", Site: "home", Target: target, Access: "public"}, nil, 409)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "bad", Hostname: "x.test", Site: "nowhere", Target: target, Access: "public"}, nil, 404)
 
 	b := cp.browser(cp.edge)
 	// Route is live before any connector: 503, not 404.
@@ -257,7 +278,7 @@ func TestControlPlaneEndToEnd(t *testing.T) {
 
 	t.Run("resources are pushed live", func(t *testing.T) {
 		_, target2 := origin(t)
-		cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "wiki", Hostname: "wiki.acme.test", Site: "home", Target: target2}, nil, 201)
+		cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "wiki", Hostname: "wiki.acme.test", Site: "home", Target: target2, Access: "public"}, nil, 201)
 		eventually(t, "new route and allowlist entry", func() bool { c, _ := status(b, "https://wiki.acme.test/"); return c == 200 })
 
 		port := freePort(t)
@@ -292,7 +313,7 @@ func TestControlPlaneEndToEnd(t *testing.T) {
 		// served by acme's connector for "home".
 		cp.mustCall("POST", "/v1/orgs", api.Organization{Slug: "globex"}, nil, 201)
 		cp.mustCall("POST", "/v1/orgs/globex/sites", api.Site{Name: "home"}, nil, 201)
-		cp.mustCall("POST", "/v1/orgs/globex/resources", api.Resource{Name: "app", Hostname: "app.globex.test", Site: "home", Target: target}, nil, 201)
+		cp.mustCall("POST", "/v1/orgs/globex/resources", api.Resource{Name: "app", Hostname: "app.globex.test", Site: "home", Target: target, Access: "public"}, nil, 201)
 		eventually(t, "globex route", func() bool { c, _ := status(b, "https://app.globex.test/"); return c == 503 })
 		var list []api.Resource
 		cp.mustCall("GET", "/v1/orgs/globex/resources", nil, &list, 200)
@@ -401,7 +422,7 @@ func TestEnrolledRemoteEdge(t *testing.T) {
 	_, target := origin(t)
 	cp.mustCall("POST", "/v1/orgs", api.Organization{Slug: "acme"}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/sites", api.Site{Name: "home"}, nil, 201)
-	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "app", Hostname: "app.acme.test", Site: "home", Target: target}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "app", Hostname: "app.acme.test", Site: "home", Target: target, Access: "public"}, nil, 201)
 
 	var tok api.EnrollmentToken
 	cp.mustCall("POST", "/v1/edges/enrollment-tokens", api.CreateEnrollmentToken{Name: "ams1"}, &tok, 201)
