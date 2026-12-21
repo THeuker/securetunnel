@@ -454,4 +454,4 @@ For a real deployment, see `examples/edge.yaml` (ACME on a public VPS) and `exam
 
 ## License
 
-AGPL-3.0 for the Community Edition (license file to be added before the first public release).
+SecureTunnel is free software under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). You may run, study, change and share it. If you run a changed version as a network service, you must offer its users the source code of that version (section 13 of the license).
