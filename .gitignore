@@ -1,0 +1,13 @@
+# Binaries
+/st
+/st.exe
+*.exe
+
+# Local keys, certificates and state
+/pki/
+/data/
+*.key
+
+# Local configs used for manual runs
+/edge.yaml
+/connector.yaml

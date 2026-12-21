@@ -1,0 +1,157 @@
+package edge
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/THeuker/securetunnel/internal/pki"
+)
+
+// Config is the edge's YAML configuration. In the PoC routes are static; the
+// control plane pushes them in the MVP.
+type Config struct {
+	// Hostname is the edge's own DNS name. Connectors dial it, and in ACME
+	// mode it gets a certificate alongside the route hostnames.
+	Hostname string `yaml:"hostname"`
+	Listen   Listen `yaml:"listen"`
+	TLS      TLS    `yaml:"tls"`
+	// ConnectorCA is the PEM file of the CA that signs connector certificates.
+	ConnectorCA string  `yaml:"connector_ca"`
+	Routes      []Route `yaml:"routes"`
+}
+
+// Listen holds the edge's listen addresses.
+type Listen struct {
+	// HTTPS serves browsers and the connector TCP fallback on one TCP port.
+	HTTPS string `yaml:"https"`
+	// QUIC is the UDP address for connector tunnels. Empty means the same port
+	// as HTTPS; "off" disables QUIC.
+	QUIC string `yaml:"quic"`
+	// HTTP, if set, redirects to HTTPS and answers ACME HTTP-01 challenges.
+	HTTP string `yaml:"http"`
+}
+
+// TLS selects where the edge's server certificates come from.
+type TLS struct {
+	// Mode is "acme" or "files".
+	Mode     string `yaml:"mode"`
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+	ACME     ACME   `yaml:"acme"`
+}
+
+// ACME configures automatic certificates.
+type ACME struct {
+	Email string `yaml:"email"`
+	// CA is the ACME directory URL. Empty means Let's Encrypt production.
+	CA string `yaml:"ca"`
+	// Storage is the directory for certificates and account keys.
+	Storage string `yaml:"storage"`
+}
+
+// Route publishes one target behind one site.
+type Route struct {
+	Name string `yaml:"name"`
+	// Type is "http" (matched by Hostname) or "tcp" (its own Listen port).
+	Type     string `yaml:"type"`
+	Hostname string `yaml:"hostname"`
+	Listen   string `yaml:"listen"`
+	// Site is the connector group that can reach Target.
+	Site   string `yaml:"site"`
+	Target string `yaml:"target"`
+	// Scheme is how the edge talks HTTP to the target: "http" or "https".
+	// With https, TLS runs inside the tunnel stream end to end to the target.
+	Scheme             string `yaml:"scheme"`
+	ServerName         string `yaml:"server_name"`
+	InsecureSkipVerify bool   `yaml:"insecure_skip_verify"`
+}
+
+// LoadConfig reads and validates a YAML config file.
+func LoadConfig(path string) (Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	var c Config
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(&c); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return c, c.Validate()
+}
+
+// Validate checks the config and fills in defaults.
+func (c *Config) Validate() error {
+	if c.Listen.HTTPS == "" {
+		c.Listen.HTTPS = ":443"
+	}
+	switch c.TLS.Mode {
+	case "files":
+		if c.TLS.CertFile == "" || c.TLS.KeyFile == "" {
+			return errors.New("tls.mode files needs cert_file and key_file")
+		}
+	case "acme":
+		if c.TLS.ACME.Email == "" {
+			return errors.New("tls.acme.email is required")
+		}
+		if c.TLS.ACME.Storage == "" {
+			c.TLS.ACME.Storage = "data/certs"
+		}
+	default:
+		return fmt.Errorf("tls.mode %q: want acme or files", c.TLS.Mode)
+	}
+	if c.ConnectorCA == "" {
+		return errors.New("connector_ca is required")
+	}
+	names := map[string]bool{}
+	hosts := map[string]bool{}
+	for i := range c.Routes {
+		r := &c.Routes[i]
+		if r.Name == "" {
+			return fmt.Errorf("route %d: name is required", i)
+		}
+		if names[r.Name] {
+			return fmt.Errorf("route %s: duplicate name", r.Name)
+		}
+		names[r.Name] = true
+		if !pki.ValidName(r.Site) {
+			return fmt.Errorf("route %s: site %q is not a valid name", r.Name, r.Site)
+		}
+		if _, _, err := net.SplitHostPort(r.Target); err != nil {
+			return fmt.Errorf("route %s: target %q: %w", r.Name, r.Target, err)
+		}
+		switch r.Type {
+		case "", "http":
+			r.Type = "http"
+			r.Hostname = strings.ToLower(r.Hostname)
+			if r.Hostname == "" {
+				return fmt.Errorf("route %s: hostname is required", r.Name)
+			}
+			if hosts[r.Hostname] {
+				return fmt.Errorf("route %s: hostname %s already used", r.Name, r.Hostname)
+			}
+			hosts[r.Hostname] = true
+			switch r.Scheme {
+			case "":
+				r.Scheme = "http"
+			case "http", "https":
+			default:
+				return fmt.Errorf("route %s: scheme %q: want http or https", r.Name, r.Scheme)
+			}
+		case "tcp":
+			if r.Listen == "" {
+				return fmt.Errorf("route %s: listen is required for tcp routes", r.Name)
+			}
+		default:
+			return fmt.Errorf("route %s: type %q: want http or tcp", r.Name, r.Type)
+		}
+	}
+	return nil
+}

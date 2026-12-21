@@ -1,0 +1,20 @@
+# Connector inside the private network. It only dials out.
+edge: edge.example.com:443
+
+# Certificate issued with: st pki connector -dir pki -site home -name nas
+cert_file: pki/connector-home-nas.crt
+key_file: pki/connector-home-nas.key
+
+# Leave ca_file empty when the edge has a public (ACME) certificate.
+# Set it to pki/ca.crt when the edge uses a development certificate.
+# ca_file: pki/ca.crt
+
+transport: auto      # QUIC first, then TLS over TCP 443
+quic_timeout: 3s
+connections: 2
+
+# The only targets this connector will ever dial, whatever the edge asks.
+allow:
+  - 127.0.0.1:3000
+  - 192.168.1.20:443
+  - 192.168.1.10:22

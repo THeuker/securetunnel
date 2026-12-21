@@ -1,0 +1,100 @@
+package edge
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"time"
+)
+
+type httpRoute struct {
+	Route
+	proxy *httputil.ReverseProxy
+}
+
+func (e *Edge) newHTTPRoute(r Route) *httpRoute {
+	target := &url.URL{Scheme: r.Scheme, Host: r.Target}
+	serverName := r.ServerName
+	if serverName == "" {
+		serverName = hostOnly(r.Target)
+	}
+	tr := &http.Transport{
+		// Every upstream connection is a stream through a connector of the
+		// route's site; the address net/http asks for is ignored.
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return e.reg.dial(ctx, r.Site, r.Name, r.Target)
+		},
+		TLSClientConfig:       &tls.Config{ServerName: serverName, InsecureSkipVerify: r.InsecureSkipVerify},
+		ForceAttemptHTTP2:     r.Scheme == "https",
+		MaxIdleConnsPerHost:   32,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	}
+	rp := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.Host = pr.In.Host // apps see the public hostname
+			pr.SetXForwarded()
+			// Identity headers are only ever set by the edge.
+			for k := range pr.Out.Header {
+				if strings.HasPrefix(strings.ToLower(k), "x-st-") {
+					pr.Out.Header.Del(k)
+				}
+			}
+		},
+		Transport: tr,
+		ErrorHandler: func(w http.ResponseWriter, req *http.Request, err error) {
+			status := http.StatusBadGateway
+			switch {
+			case errors.Is(err, ErrNoConnector):
+				status = http.StatusServiceUnavailable
+			case errors.Is(err, context.Canceled):
+				return // client went away
+			}
+			e.log.Warn("proxy error", "route", r.Name, "host", req.Host, "err", err)
+			http.Error(w, http.StatusText(status), status)
+		},
+	}
+	return &httpRoute{Route: r, proxy: rp}
+}
+
+// ServeHTTP routes a browser request by hostname.
+func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	rt := e.routes[strings.ToLower(hostOnly(req.Host))]
+	if rt == nil {
+		http.Error(w, "unknown host", http.StatusNotFound)
+		return
+	}
+	rt.proxy.ServeHTTP(w, req)
+}
+
+// accessLog logs one line per request. The recorder unwraps, so WebSocket
+// upgrades can still hijack the connection.
+func (e *Edge) accessLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, req)
+		e.log.Info("http", "host", req.Host, "method", req.Method, "path", req.URL.Path,
+			"status", rec.status, "proto", req.Proto, "client", req.RemoteAddr,
+			"duration", time.Since(start).Round(time.Millisecond))
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }

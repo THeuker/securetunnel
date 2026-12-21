@@ -1,0 +1,40 @@
+# Edge on a public VPS with Let's Encrypt certificates.
+# DNS: point edge.example.com and every route hostname at this server.
+hostname: edge.example.com
+
+listen:
+  https: ":443"   # browsers, plus the connector fallback (TLS over TCP)
+  # quic: ""      # connector tunnels over UDP; empty = same port as https, "off" disables
+  http: ":80"     # redirects to https and answers ACME HTTP-01 challenges
+
+tls:
+  mode: acme
+  acme:
+    email: admin@example.com
+    # Use the staging directory while testing to avoid rate limits:
+    # ca: https://acme-staging-v02.api.letsencrypt.org/directory
+    storage: data/certs
+
+# CA that signs connector certificates (st pki init).
+connector_ca: pki/ca.crt
+
+routes:
+  - name: grafana
+    type: http
+    hostname: grafana.example.com
+    site: home
+    target: 127.0.0.1:3000
+
+  - name: nas
+    type: http
+    hostname: nas.example.com
+    site: home
+    target: 192.168.1.20:443
+    scheme: https                # TLS inside the tunnel, end to end to the NAS
+    insecure_skip_verify: true   # the NAS has a self-signed certificate
+
+  - name: ssh
+    type: tcp
+    listen: ":2222"
+    site: home
+    target: 192.168.1.10:22
