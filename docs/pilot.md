@@ -1,0 +1,161 @@
+# Pilot guide
+
+This puts SecureTunnel on one Linux server: the control plane with an embedded edge, in Docker. Connectors run on machines in your customers' networks and only dial out to it. The steps below use `example.com`; use your own domain throughout.
+
+## What you need
+
+- A Linux VPS with a public IPv4 address (IPv6 is optional), Docker Engine 24 or later, and the Compose plugin. 1 vCPU and 1 GB of memory are plenty for a pilot.
+- A domain whose DNS you control.
+- An OIDC application for your own staff, such as Microsoft Entra ID, Google Workspace or Keycloak. You can add it after the first start.
+- Access to the image: `ghcr.io/theuker/securetunnel`. GitHub makes a new package private. Either make it public under the repository's Packages settings, or run `docker login ghcr.io` on the VPS with a token that can read packages.
+
+## 1. DNS
+
+Point these at the VPS (A records, plus AAAA records if it has IPv6):
+
+| Name | What it is |
+| --- | --- |
+| `edge.example.com` | The edge that connectors dial (`edge_address`) |
+| `cp.example.com` | The API, where connectors and edges enroll and fetch their config |
+| `auth.example.com` | Where users sign in to resources (`auth_url`) |
+| `console.example.com` | The web console (`console_url`) |
+| `*.tunnel.example.com` | Resource hostnames under `default_domain`, such as `app.acme.tunnel.example.com` |
+
+One wildcard record covers every organization: `*.tunnel.example.com` also matches `app.acme.tunnel.example.com`. Customers who bring their own domain later add a CNAME to `edge.example.com` and a TXT record to verify it. Check each name with `dig +short` before you go on, because Let's Encrypt needs them.
+
+## 2. Firewall
+
+Open these to the internet, on the VPS and at your provider:
+
+| Port | For |
+| --- | --- |
+| 443/tcp | Browsers, TLS tunnels from connectors, and `st access` |
+| 443/udp | QUIC tunnels from connectors (they fall back to TCP without it) |
+| 80/tcp | Redirects to HTTPS, and Let's Encrypt's HTTP-01 challenges |
+| 9443/tcp | The API: connectors and edges reach it all the time for config |
+
+Public TCP resources (`"access":"public"`) listen on their own port; open each one, and add it to `ports` in the Compose file. TCP resources behind sign-in use 443 and need nothing extra.
+
+## 3. Configure
+
+```bash
+sudo mkdir -p /opt/securetunnel && cd /opt/securetunnel
+# copy deploy/docker-compose.yml and deploy/server.yaml from the repository here
+sudo install -d -o 65532 -g 65532 -m 700 backups
+```
+
+In `server.yaml`, replace `example.com` everywhere and set `acme.email` to an address that should get Let's Encrypt's expiry warnings. Leave the staging `ca:` line in for the first start.
+
+## 4. First start
+
+```bash
+docker compose up -d
+docker compose logs -f
+```
+
+Look for these lines:
+
+- `Admin API token written to /data/admin-token`, and the `ca_sha256` pin next to it. The server logs the pin again on every start, as `control plane CA`. Note it down.
+- `embedded edge listening`.
+- certificates obtained for `edge.example.com`, `auth.example.com` and `console.example.com`. With the staging CA, browsers warn about them; that is expected.
+
+Check health from the VPS:
+
+```bash
+docker compose ps                  # STATUS shows (healthy) after about 30 seconds
+curl -k https://cp.example.com:9443/v1/health
+curl -k https://edge.example.com/.st/health
+```
+
+Once all three certificates come through, switch to real ones: remove the `ca:` line from `server.yaml`, then run:
+
+```bash
+docker compose restart securetunnel
+```
+
+Certificates are stored per CA, so the real ones are requested fresh. If browsers still show a staging certificate after a few minutes, look for ACME errors in the logs.
+
+## 5. The first admin
+
+The bootstrap token is a provider-wide admin token. Use it once, inside the container, to set up staff sign-in. Replace `<pin>` with the `ca_sha256` from the logs:
+
+```bash
+sta() { docker compose exec -T -e ST_SERVER=https://127.0.0.1:9443 -e ST_TOKEN_FILE=/data/admin-token -e ST_CA_SHA256=<pin> securetunnel st admin "$@"; }
+sta GET /v1/me
+```
+
+1. Register an OIDC application for your staff with the redirect URI `https://console.example.com/callback`, then save it:
+
+   ```bash
+   sta PUT /v1/provider/identity-provider '{"issuer":"https://login.microsoftonline.com/<tenant>/v2.0","client_id":"<id>","client_secret":"<secret>"}'
+   ```
+
+2. Add yourself as a staff admin:
+
+   ```bash
+   sta POST /v1/admins '{"email":"you@example.com","role":"admin"}'
+   ```
+
+3. Sign in at `https://console.example.com/login`. Then go to Provider, API tokens, and delete `bootstrap-admin`. From then on, use the console, or `st admin login -console https://console.example.com` from your own machine.
+
+## 6. A first customer
+
+In the console:
+
+1. Create an organization, such as `acme`. It may use hostnames under `acme.tunnel.example.com` without verifying a domain.
+2. Under Sites, add a site such as `office`, then create an enrollment token for a connector. The console shows the full enroll command.
+3. On a Linux machine in that network, install the `st` binary from the GitHub release (check it against `SHA256SUMS`), enroll it, and run it as a service with `deploy/systemd/securetunnel-connector.service`. On Windows or a Mac, enroll it the same way and run `st connector -state-dir DIR`.
+4. Under Resources, add an HTTP resource such as `app.acme.tunnel.example.com` with a target the connector can reach. Set up the organization's identity provider before you choose sign-in.
+5. On the Edges page and the site's connector list, the Config column should say Up to date. Behind means an edge or connector has not picked up the latest change; Rejected the latest shows why it refused it.
+
+## 7. Backups
+
+The database holds everything, including the CA and signing keys. A backup is a consistent copy, taken while the server runs:
+
+```bash
+docker compose exec -T securetunnel st server backup -config /etc/securetunnel/server.yaml -out /backups/securetunnel-$(date +%F).db
+```
+
+Run it daily from cron (write `\%` for each `%` in a crontab), delete old copies with `find /opt/securetunnel/backups -name '*.db' -mtime +14 -delete`, and copy them off the VPS encrypted, for example with restic or age. Whoever holds a backup can impersonate the control plane and issue certificates, so store it like a private key.
+
+To restore one, stop the server first:
+
+```bash
+docker compose stop securetunnel
+docker compose run --rm securetunnel server restore -config /etc/securetunnel/server.yaml -from /backups/securetunnel-2026-01-31.db
+docker compose up -d
+```
+
+`restore` checks the backup and moves the current database aside (`securetunnel.db.before-restore-...`) instead of deleting it. ACME certificates are not in the backup; the edge requests them again.
+
+## 8. Upgrades
+
+1. Read the release notes, and take a backup.
+2. Set the new version, for example `ST_VERSION=0.2` in a `.env` file next to `docker-compose.yml`, then run `docker compose pull && docker compose up -d`.
+3. Check `docker compose logs` for the new version, `/v1/health`, and the Config column in the console.
+
+The database schema only migrates forward. To go back to an older release, restore the backup you took before upgrading. Connectors and remote edges keep working across a control plane upgrade; upgrade them afterwards by replacing the binary and restarting the service. Ones too old to report their config show Not reported.
+
+## 9. When something is wrong
+
+| Symptom | Where to look |
+| --- | --- |
+| The container is unhealthy | `docker compose logs`: the database, or the API port |
+| No certificate | Port 80 is closed, DNS points elsewhere, or Let's Encrypt's rate limit (use the staging CA while you test) |
+| A connector does not connect | Its logs; port 9443 for config, 443 for tunnels; the clock on its machine |
+| A connector is Behind | It cannot reach `cp.example.com:9443`, or it is stopped |
+| A connector Rejected the latest | The reason is in the console; usually a target outside its allowlist or a bad address |
+| Sign-in loops or fails | The redirect URI at the identity provider, and `auth_url` / `console_url` matching DNS |
+
+Run with `-debug` for more detail: add it to `command` in `docker-compose.yml`.
+
+## Pilot checklist
+
+- [ ] DNS for the edge, API, auth, console and wildcard names points at the VPS
+- [ ] 443/tcp, 443/udp, 80/tcp and 9443/tcp are open
+- [ ] Real Let's Encrypt certificates (staging `ca:` removed)
+- [ ] Staff sign in through your identity provider; `bootstrap-admin` token deleted
+- [ ] At least one organization, site, connector and resource working end to end
+- [ ] Every edge and connector shows Up to date
+- [ ] Daily backups, copied off the VPS encrypted; one restore tried
+- [ ] The release version is pinned in `.env`, and the upgrade steps were read

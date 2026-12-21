@@ -1,0 +1,27 @@
+# Pilot control plane with an embedded edge: one server, one database.
+# Replace example.com with your domain everywhere, then see docs/pilot.md.
+data_dir: /data                # database (CA, keys, everything) and admin-token
+listen: ":9443"                # admin and machine API: HTTPS from the internal CA
+hostnames: [cp.example.com, localhost, 127.0.0.1]   # on the API's certificate
+edge_address: "edge.example.com:443"   # what connectors dial
+auth_url: https://auth.example.com         # where users sign in to resources
+console_url: https://console.example.com   # the web console and admin sign-in
+default_domain: tunnel.example.com   # organization acme gets *.acme.tunnel.example.com
+session_lifetime: 12h
+cert_lifetime: 24h
+token_lifetime: 1h
+
+edge:
+  hostname: edge.example.com
+  listen:
+    https: ":443"              # TCP for HTTPS and TLS tunnels, UDP for QUIC
+    http: ":80"                # redirects, and Let's Encrypt HTTP-01 challenges
+  tls:
+    mode: acme
+    acme:
+      email: admin@example.com
+      storage: /data/certs
+      # First try against Let's Encrypt's staging CA, to stay clear of its
+      # rate limits while DNS settles; remove the line (and /data/certs)
+      # once everything works.
+      ca: https://acme-staging-v02.api.letsencrypt.org/directory

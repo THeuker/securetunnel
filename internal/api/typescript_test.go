@@ -55,12 +55,8 @@ func typeScript() []byte {
 	for _, v := range tsTypes {
 		t := reflect.TypeOf(v)
 		fmt.Fprintf(&b, "\nexport interface %s {\n", t.Name())
-		for i := range t.NumField() {
-			f := t.Field(i)
+		for _, f := range jsonFields(t) {
 			tag := f.Tag.Get("json")
-			if !f.IsExported() || tag == "-" {
-				continue
-			}
 			name, opts, _ := strings.Cut(tag, ",")
 			if name == "" {
 				name = f.Name
@@ -75,6 +71,25 @@ func typeScript() []byte {
 		b.WriteString("}\n")
 	}
 	return b.Bytes()
+}
+
+// jsonFields lists a struct's fields as encoding/json sees them: embedded
+// structs without a tag are flattened into their parent.
+func jsonFields(t reflect.Type) []reflect.StructField {
+	var out []reflect.StructField
+	for i := range t.NumField() {
+		f := t.Field(i)
+		tag := f.Tag.Get("json")
+		if f.Anonymous && tag == "" && f.Type.Kind() == reflect.Struct {
+			out = append(out, jsonFields(f.Type)...)
+			continue
+		}
+		if !f.IsExported() || tag == "-" {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 func tsType(t reflect.Type) string {

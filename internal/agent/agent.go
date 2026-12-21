@@ -24,12 +24,15 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/pki"
+	"github.com/THeuker/securetunnel/internal/version"
 )
 
 // File names in the state directory.
@@ -61,6 +64,16 @@ type Agent struct {
 	signKey ed25519.PublicKey
 	cert    atomic.Pointer[tls.Certificate]
 	client  *http.Client
+
+	mu     sync.Mutex
+	report map[string]configReport // by watched path
+}
+
+// configReport is what Watch tells the control plane on each poll: the
+// config version it applied, and why it rejected a newer one.
+type configReport struct {
+	applied int64
+	err     string
 }
 
 // CAPin is the pin printed with enrollment tokens: hex SHA-256 of the CA
@@ -332,7 +345,17 @@ func (a *Agent) Renew(ctx context.Context) error {
 // Poll long-polls path for a version newer than after. It returns false when
 // nothing changed within the wait.
 func (a *Agent) Poll(ctx context.Context, path string, after int64, wait time.Duration) ([]byte, bool, error) {
-	u := fmt.Sprintf("%s%s?after=%d&wait=%d", a.state.Server, path, after, int(wait/time.Second))
+	q := url.Values{"after": {strconv.FormatInt(after, 10)}, "wait": {strconv.Itoa(int(wait / time.Second))}, "version": {version.Get()}}
+	a.mu.Lock()
+	rep, ok := a.report[path]
+	a.mu.Unlock()
+	if ok {
+		q.Set("applied", strconv.FormatInt(rep.applied, 10))
+		if rep.err != "" {
+			q.Set("error", rep.err)
+		}
+	}
+	u := a.state.Server + path + "?" + q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, false, err
@@ -361,15 +384,33 @@ func (a *Agent) Poll(ctx context.Context, path string, after int64, wait time.Du
 // version moves.
 func (a *Agent) Watch(ctx context.Context, path, cacheName string, apply func([]byte) (int64, error)) {
 	after := int64(-1)
+	setReport := func(applied int64, err error) {
+		r := configReport{applied: applied}
+		if err != nil {
+			r.err = err.Error()
+			if len(r.err) > 500 {
+				r.err = r.err[:500]
+			}
+		}
+		a.mu.Lock()
+		if a.report == nil {
+			a.report = map[string]configReport{}
+		}
+		a.report[path] = r
+		a.mu.Unlock()
+	}
+	setReport(-1, nil)
 	cache := filepath.Join(a.dir, cacheName)
 	if b, err := os.ReadFile(cache); err == nil {
 		if v, err := apply(b); err == nil {
 			after = v
+			setReport(v, nil)
 			a.log.Info("applied cached config", "path", path, "version", v)
 		} else {
 			a.log.Warn("cached config rejected", "path", path, "err", err)
 		}
 	}
+	applied := after
 	backoff := time.Second
 	for ctx.Err() == nil {
 		b, changed, err := a.Poll(ctx, path, after, 50*time.Second)
@@ -394,6 +435,7 @@ func (a *Agent) Watch(ctx context.Context, path, cacheName string, apply func([]
 		v, err := apply(b)
 		if err != nil {
 			a.log.Error("config from control plane rejected", "path", path, "err", err)
+			setReport(applied, err)
 			// Wait for the next change rather than spinning on this one.
 			var probe struct {
 				Version int64 `json:"version"`
@@ -403,7 +445,8 @@ func (a *Agent) Watch(ctx context.Context, path, cacheName string, apply func([]
 			}
 			continue
 		}
-		after = v
+		after, applied = v, v
+		setReport(v, nil)
 		if err := writeAtomic(cache, b, 0o600); err != nil {
 			a.log.Warn("cache config", "err", err)
 		}

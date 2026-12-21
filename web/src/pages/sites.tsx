@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Plus } from 'lucide-react'
 import type { Connector, EnrollmentToken, Site } from '@/api/types.gen'
 import type { Scope } from '@/App'
-import { Ago, Confirm, EmptyState, FormPanel, Loadable, NAME_HELP, NAME_PATTERN, PageHeader, SecretPanel, TextField, When } from '@/components/common'
+import { Ago, ConfigState, Confirm, EmptyState, FormPanel, Loadable, NAME_HELP, NAME_PATTERN, PageHeader, SecretPanel, TextField, When } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api, can, enc, useChange, useGet } from '@/lib/api'
@@ -125,7 +125,7 @@ function SiteBlock({ scope, site }: { scope: Scope; site: Site }) {
           onDone={() => setToken(null)}
         />
       )}
-      <Loadable query={conns} cols={4}>
+      <Loadable query={conns} cols={5}>
         {(cs) =>
           !cs?.length ? (
             <EmptyState title="No connectors yet">Enroll one on a machine in this site that can reach your services.</EmptyState>
@@ -135,6 +135,7 @@ function SiteBlock({ scope, site }: { scope: Scope; site: Site }) {
                 <TableRow>
                   <TableHead>Connector</TableHead>
                   <TableHead>Status</TableHead>
+                  <TableHead>Config</TableHead>
                   <TableHead>Last contact</TableHead>
                   <TableHead>Certificate until</TableHead>
                   {edit && (
@@ -149,6 +150,9 @@ function SiteBlock({ scope, site }: { scope: Scope; site: Site }) {
                   <TableRow key={c.name}>
                     <TableCell className="font-medium">{c.name}</TableCell>
                     <TableCell className={c.status === 'active' ? '' : 'text-destructive'}>{c.status === 'active' ? 'Active' : 'Revoked'}</TableCell>
+                    <TableCell>
+                      <ConfigState a={c} />
+                    </TableCell>
                     <TableCell>
                       <Ago t={c.last_seen} />
                     </TableCell>

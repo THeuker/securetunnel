@@ -37,6 +37,7 @@ type Connector struct {
 	CertNotAfter time.Time  `json:"cert_not_after,omitzero"`
 	LastSeen     *time.Time `json:"last_seen,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
+	AgentStatus
 }
 
 type Edge struct {
@@ -45,6 +46,18 @@ type Edge struct {
 	Status    string     `json:"status"`
 	LastSeen  *time.Time `json:"last_seen,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
+	AgentStatus
+}
+
+// AgentStatus is what an edge or connector last reported about its config.
+// ConfigVersion is the version it applied; ConfigCurrent says whether that
+// is the control plane's latest. ConfigError is why it rejected a newer
+// config. Agents from before reports existed leave all of it empty.
+type AgentStatus struct {
+	Version       string `json:"version,omitempty"`
+	ConfigVersion *int64 `json:"config_version,omitempty"`
+	ConfigCurrent bool   `json:"config_current"`
+	ConfigError   string `json:"config_error,omitempty"`
 }
 
 // Resource is a published service: an HTTP hostname or a TCP port on the

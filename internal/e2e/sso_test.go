@@ -438,6 +438,24 @@ func TestSSOThroughRemoteEdge(t *testing.T) {
 	}()
 	t.Cleanup(func() { cancel(); <-done; e.Close() })
 	cp.enrollConnector("acme", "home", "c1", e)
+	// Health checks: the control plane's API, and any hostname on an edge.
+	var health map[string]string
+	cp.mustCall("GET", "/v1/health", nil, &health, 200)
+	if health["status"] != "ok" || health["version"] == "" {
+		t.Fatalf("health: %v", health)
+	}
+	if resp, body := fetch(t, ssoBrowser(t, cp, s.idp, e.Addrs().HTTPS, false), s.app("anything.test")+edge.HealthPath); resp.StatusCode != 200 || body != "ok\n" {
+		t.Fatalf("edge health: %d %q", resp.StatusCode, body)
+	}
+	// The edge and the connector report the config they applied.
+	eventually(t, "edge and connector report a current config", func() bool {
+		var edges []api.Edge
+		cp.mustCall("GET", "/v1/edges", nil, &edges, 200)
+		var conns []api.Connector
+		cp.mustCall("GET", "/v1/orgs/acme/sites/home/connectors", nil, &conns, 200)
+		return len(edges) == 1 && edges[0].ConfigCurrent && edges[0].ConfigVersion != nil && edges[0].Version != "" && edges[0].ConfigError == "" &&
+			len(conns) == 1 && conns[0].ConfigCurrent && conns[0].Version != ""
+	})
 
 	b := ssoBrowser(t, cp, s.idp, e.Addrs().HTTPS, true)
 	eventually(t, "sign-in through the remote edge", func() bool {

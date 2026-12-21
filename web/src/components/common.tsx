@@ -22,6 +22,33 @@ import { ApiError } from '@/lib/api'
 import { absolute, never, relative } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+// ConfigState shows what an edge or connector last reported about its config.
+export function ConfigState({ a }: { a: { version?: string; config_version?: number; config_current: boolean; config_error?: string } }) {
+  const ver = a.version ? <Sub>st {a.version}</Sub> : null
+  if (a.config_error)
+    return (
+      <>
+        <span className="text-destructive">Rejected the latest</span>
+        <Sub className="max-w-80 truncate" title={a.config_error}>
+          {a.config_error}
+        </Sub>
+      </>
+    )
+  if (a.config_version === undefined)
+    return (
+      <>
+        <span className="text-muted-foreground">Not reported</span>
+        {ver ?? <Sub>Older version, or not connected yet</Sub>}
+      </>
+    )
+  return (
+    <>
+      {a.config_current ? 'Up to date' : <span className="text-destructive">Behind</span>}
+      {ver}
+    </>
+  )
+}
+
 export function Ago({ t, none = 'Never' }: { t?: string | null; none?: string }) {
   if (never(t)) return <span className="text-muted-foreground">{none}</span>
   return (
@@ -44,8 +71,10 @@ export const Mono = ({ children, className }: { children: ReactNode; className?:
   <span className={cn('font-mono text-[0.8125rem] break-all', className)}>{children}</span>
 )
 
-export const Sub = ({ children, className }: { children: ReactNode; className?: string }) => (
-  <span className={cn('block text-xs text-muted-foreground', className)}>{children}</span>
+export const Sub = ({ children, className, title }: { children: ReactNode; className?: string; title?: string }) => (
+  <span className={cn('block text-xs text-muted-foreground', className)} title={title}>
+    {children}
+  </span>
 )
 
 export function PageHeader({ title, description, children }: { title: string; description?: ReactNode; children?: ReactNode }) {

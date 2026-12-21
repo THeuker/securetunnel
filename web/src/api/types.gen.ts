@@ -26,6 +26,10 @@ export interface Connector {
   cert_not_after?: string
   last_seen?: string
   created_at: string
+  version?: string
+  config_version?: number
+  config_current: boolean
+  config_error?: string
 }
 
 export interface Edge {
@@ -34,6 +38,10 @@ export interface Edge {
   status: string
   last_seen?: string
   created_at: string
+  version?: string
+  config_version?: number
+  config_current: boolean
+  config_error?: string
 }
 
 export interface Resource {

@@ -1,0 +1,38 @@
+# The control plane (and embedded edge) from a release binary.
+#   sudo useradd --system --home-dir /var/lib/securetunnel --shell /usr/sbin/nologin securetunnel
+#   sudo install -m 755 st /usr/local/bin/st
+#   sudo install -d -m 750 -g securetunnel /etc/securetunnel && sudo cp server.yaml /etc/securetunnel/
+#   (in server.yaml, set data_dir: /var/lib/securetunnel and acme storage:
+#    /var/lib/securetunnel/certs)
+#   sudo cp securetunnel-server.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now securetunnel-server
+#   journalctl -u securetunnel-server -f
+[Unit]
+Description=SecureTunnel control plane
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/st server -config /etc/securetunnel/server.yaml
+WorkingDirectory=/var/lib/securetunnel
+User=securetunnel
+Group=securetunnel
+StateDirectory=securetunnel
+StateDirectoryMode=0700
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitNOFILE=65536
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

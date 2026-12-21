@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -73,8 +74,17 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 	return &httpRoute{Route: r, proxy: rp}
 }
 
+// HealthPath answers on every hostname, for load balancers in front of
+// edges.
+const HealthPath = "/.st/health"
+
 // ServeHTTP routes a browser request by hostname.
 func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.URL.Path == HealthPath {
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = io.WriteString(w, "ok\n")
+		return
+	}
 	host := strings.ToLower(hostOnly(req.Host))
 	e.mu.RLock()
 	rt := e.routes[host]

@@ -1,0 +1,10 @@
+.git
+.github
+.hallmark
+data
+pki
+web
+*.exe
+/st
+**/test-results
+**/node_modules

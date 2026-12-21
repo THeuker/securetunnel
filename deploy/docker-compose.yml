@@ -1,0 +1,32 @@
+# Pilot: the control plane with an embedded edge on one Linux host.
+#   1. Copy server.yaml next to this file and edit it (see docs/pilot.md).
+#   2. sudo install -d -o 65532 -g 65532 -m 700 backups
+#   3. docker compose up -d && docker compose logs -f
+services:
+  securetunnel:
+    image: ghcr.io/theuker/securetunnel:${ST_VERSION:-0.1}
+    restart: unless-stopped
+    command: ["server", "-config", "/etc/securetunnel/server.yaml"]
+    ports:
+      - "443:443/tcp"
+      - "443:443/udp"          # QUIC from connectors
+      - "80:80/tcp"
+      - "9443:9443/tcp"        # API: connectors and edges enroll here
+      # Public TCP resources (access: public) listen on their own port:
+      # add each one here, e.g. "2222:2222/tcp".
+    volumes:
+      - data:/data
+      - ./server.yaml:/etc/securetunnel/server.yaml:ro
+      - ./backups:/backups
+    # The image's health check polls https://127.0.0.1:9443/v1/health.
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+volumes:
+  data:

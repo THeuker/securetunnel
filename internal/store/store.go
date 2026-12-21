@@ -14,6 +14,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -44,8 +46,11 @@ var schemaV6 string
 //go:embed schema_v7.sql
 var schemaV7 string
 
+//go:embed schema_v8.sql
+var schemaV8 string
+
 // migrations[i] takes the schema from version i to i+1.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8}
 
 var (
 	ErrNotFound = errors.New("not found")
@@ -73,6 +78,119 @@ func Open(path string) (*Store, error) {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// Restore replaces the database at dbPath with the backup at from. The
+// server must be stopped. The current database, with its -wal and -shm
+// files, is renamed aside with the suffix it returns, never deleted.
+func Restore(ctx context.Context, from, dbPath string) (aside string, err error) {
+	v, err := checkCopy(ctx, from)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", from, err)
+	}
+	if v > len(migrations) {
+		return "", fmt.Errorf("%s has schema version %d; this build knows up to %d: use the release it came from", from, v, len(migrations))
+	}
+	src, err := os.Open(from)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+	tmp := dbPath + ".restoring"
+	dst, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", err
+	}
+	_, err = io.Copy(dst, src)
+	if err == nil {
+		err = dst.Sync()
+	}
+	if cerr := dst.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return "", err
+	}
+	suffix := ".before-restore-" + time.Now().UTC().Format("20060102-150405")
+	for _, ext := range []string{"", "-wal", "-shm"} {
+		if _, err := os.Stat(dbPath + ext); err == nil {
+			if err := os.Rename(dbPath+ext, dbPath+ext+suffix); err != nil {
+				os.Remove(tmp)
+				return "", err
+			}
+			aside = dbPath + suffix
+		}
+	}
+	if err := os.Rename(tmp, dbPath); err != nil {
+		return "", err
+	}
+	return aside, nil
+}
+
+// checkCopy runs SQLite's integrity check on a database file, read-only,
+// and returns its schema version.
+func checkCopy(ctx context.Context, path string) (int, error) {
+	if _, err := os.Stat(path); err != nil {
+		return 0, err
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	var check string
+	if err := db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&check); err != nil {
+		return 0, fmt.Errorf("not a readable database: %w", err)
+	}
+	if check != "ok" {
+		return 0, fmt.Errorf("failed its integrity check: %s", check)
+	}
+	var v int
+	err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v)
+	return v, err
+}
+
+// Ping checks that the database answers a query.
+func (s *Store) Ping(ctx context.Context) error {
+	var one int
+	return s.db.QueryRowContext(ctx, "SELECT 1").Scan(&one)
+}
+
+// Backup writes a consistent copy of the database at dbPath to out, which
+// must not exist, while a server may be using it. The copy holds every
+// secret the control plane has: the CA and signing keys, token hashes and
+// identity provider secrets. It returns the copy's schema version.
+func Backup(ctx context.Context, dbPath, out string) (int, error) {
+	if _, err := os.Stat(dbPath); err != nil {
+		return 0, err
+	}
+	// VACUUM INTO wants a new or empty file; create it owner-only first.
+	f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	f.Close()
+	ok := false
+	defer func() {
+		if !ok {
+			os.Remove(out)
+		}
+	}()
+	src, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(10000)")
+	if err != nil {
+		return 0, err
+	}
+	defer src.Close()
+	if _, err := src.ExecContext(ctx, "VACUUM INTO ?", out); err != nil {
+		return 0, fmt.Errorf("copy: %w", err)
+	}
+	v, err := checkCopy(ctx, out)
+	if err != nil {
+		return 0, fmt.Errorf("the copy: %w", err)
+	}
+	ok = true
+	return v, nil
+}
 
 func (s *Store) migrate() error {
 	var v int
@@ -350,7 +468,7 @@ func (s *Store) GetConnector(ctx context.Context, orgSlug, site, name string) (C
 
 func (s *Store) ListConnectors(ctx context.Context, org api.Organization, site api.Site) ([]api.Connector, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, status, cert_not_after, last_seen, created_at FROM connectors
+		SELECT id, name, status, cert_not_after, last_seen, created_at, config_version, config_error, software_version FROM connectors
 		WHERE org_id = ? AND site_id = ? ORDER BY name`, org.ID, site.ID)
 	if err != nil {
 		return nil, err
@@ -359,10 +477,13 @@ func (s *Store) ListConnectors(ctx context.Context, org api.Organization, site a
 	out := []api.Connector{}
 	for rows.Next() {
 		c := api.Connector{Org: org.Slug, Site: site.Name}
-		var notAfter, seen sql.NullInt64
+		var notAfter, seen, cv sql.NullInt64
 		var created int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.Status, &notAfter, &seen, &created); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.Status, &notAfter, &seen, &created, &cv, &c.ConfigError, &c.Version); err != nil {
 			return nil, err
+		}
+		if cv.Valid {
+			c.ConfigVersion = &cv.Int64
 		}
 		if notAfter.Valid {
 			c.CertNotAfter = unix(notAfter.Int64)
@@ -400,8 +521,29 @@ func (s *Store) revoke(ctx context.Context, statusSQL, kind, id string) error {
 	return tx.Commit()
 }
 
-func (s *Store) TouchConnector(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, "UPDATE connectors SET last_seen = ? WHERE id = ?", now(), id)
+// AgentReport is what an edge or connector says about itself when it polls
+// for config. Agents older than the report send none.
+type AgentReport struct {
+	ConfigVersion int64  // applied; -1 for none yet
+	ConfigError   string // why the newest config was rejected, if it was
+	Version       string // software version
+}
+
+func (s *Store) TouchConnector(ctx context.Context, id string, rep *AgentReport) error {
+	return s.touch(ctx, "connectors", id, rep)
+}
+
+func (s *Store) touch(ctx context.Context, table, id string, rep *AgentReport) error {
+	if rep == nil {
+		_, err := s.db.ExecContext(ctx, "UPDATE "+table+" SET last_seen = ? WHERE id = ?", now(), id)
+		return err
+	}
+	var v sql.NullInt64
+	if rep.ConfigVersion >= 0 {
+		v = sql.NullInt64{Int64: rep.ConfigVersion, Valid: true}
+	}
+	_, err := s.db.ExecContext(ctx, "UPDATE "+table+" SET last_seen = ?, config_version = ?, config_error = ?, software_version = ? WHERE id = ?",
+		now(), v, rep.ConfigError, rep.Version, id)
 	return err
 }
 
@@ -420,7 +562,7 @@ func (s *Store) GetEdge(ctx context.Context, name string) (id, status string, er
 }
 
 func (s *Store) ListEdges(ctx context.Context) ([]api.Edge, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, name, status, last_seen, created_at FROM edges ORDER BY name")
+	rows, err := s.db.QueryContext(ctx, "SELECT id, name, status, last_seen, created_at, config_version, config_error, software_version FROM edges ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -428,10 +570,13 @@ func (s *Store) ListEdges(ctx context.Context) ([]api.Edge, error) {
 	out := []api.Edge{}
 	for rows.Next() {
 		var e api.Edge
-		var seen sql.NullInt64
+		var seen, cv sql.NullInt64
 		var created int64
-		if err := rows.Scan(&e.ID, &e.Name, &e.Status, &seen, &created); err != nil {
+		if err := rows.Scan(&e.ID, &e.Name, &e.Status, &seen, &created, &cv, &e.ConfigError, &e.Version); err != nil {
 			return nil, err
+		}
+		if cv.Valid {
+			e.ConfigVersion = &cv.Int64
 		}
 		e.LastSeen, e.CreatedAt = nullTime(seen), unix(created)
 		out = append(out, e)
@@ -447,9 +592,8 @@ func (s *Store) RevokeEdge(ctx context.Context, name string) error {
 	return s.revoke(ctx, "UPDATE edges SET status = 'revoked' WHERE id = ?", "edge", id)
 }
 
-func (s *Store) TouchEdge(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, "UPDATE edges SET last_seen = ? WHERE id = ?", now(), id)
-	return err
+func (s *Store) TouchEdge(ctx context.Context, id string, rep *AgentReport) error {
+	return s.touch(ctx, "edges", id, rep)
 }
 
 // RecordCertificate remembers an issued client certificate.

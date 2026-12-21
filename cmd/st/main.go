@@ -33,6 +33,7 @@ import (
 	"github.com/THeuker/securetunnel/internal/controlplane"
 	"github.com/THeuker/securetunnel/internal/edge"
 	"github.com/THeuker/securetunnel/internal/pki"
+	"github.com/THeuker/securetunnel/internal/version"
 )
 
 const usage = `SecureTunnel
@@ -42,6 +43,12 @@ Usage:
   st edge      -config edge.yaml          run a public edge
   st connector -config connector.yaml     run a connector inside a private network
   st connector -state-dir DIR             run an enrolled connector without a config file
+
+  st server backup -config server.yaml -out FILE
+      copy the database (with the CA and all keys) while the server runs
+  st server restore -config server.yaml -from FILE
+      with the server stopped: put a backup in place, setting the current database aside
+  st health URL                   check a /v1/health or /.st/health URL; for container health checks
 
   st edge enroll      -server URL -token TOKEN -ca-sha256 PIN -dir DIR
   st connector enroll -server URL -token TOKEN -ca-sha256 PIN -dir DIR
@@ -63,6 +70,8 @@ Usage:
       HOST may have :PORT when the edge is not on 443; -ca-file FILE (ST_CA_FILE)
       trusts a private CA
 
+  st version                      print the version
+
   st pki init      -dir pki                         create a development CA (static configs)
   st pki connector -dir pki -site home -name nas    issue a connector certificate
   st pki server    -dir pki -host edge.example.com  issue an edge server certificate
@@ -79,7 +88,15 @@ func main() {
 	args := os.Args[2:]
 	switch os.Args[1] {
 	case "server":
-		err = runServer(args)
+		if len(args) > 0 && args[0] == "backup" {
+			err = runBackup(args[1:])
+		} else if len(args) > 0 && args[0] == "restore" {
+			err = runRestore(args[1:])
+		} else {
+			err = runServer(args)
+		}
+	case "health":
+		err = runHealth(args)
 	case "edge":
 		if len(args) > 0 && args[0] == "enroll" {
 			err = runEnroll("edge", args[1:])
@@ -98,6 +115,8 @@ func main() {
 		err = runAccess(args)
 	case "pki":
 		err = runPKI(args)
+	case "version", "-version", "--version":
+		fmt.Println(version.Full())
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
@@ -115,7 +134,9 @@ func logger(debug bool) *slog.Logger {
 	if debug {
 		level = slog.LevelDebug
 	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	l := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	l.Info("securetunnel", "version", version.Get())
+	return l
 }
 
 func signalContext() (context.Context, context.CancelFunc) {
@@ -160,6 +181,7 @@ func runServer(args []string) error {
 	if srv.AdminTokenFile != "" {
 		fmt.Fprintf(os.Stderr, "\nAdmin API token written to %s\nControl plane CA pin (ca-sha256): %s\n\n", srv.AdminTokenFile, srv.CAPin())
 	}
+	log.Info("control plane CA", "ca_sha256", srv.CAPin())
 	if err := srv.Start(); err != nil {
 		return err
 	}

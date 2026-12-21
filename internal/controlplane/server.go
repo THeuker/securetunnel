@@ -534,6 +534,13 @@ type notifier struct {
 
 func newNotifier(v int64) *notifier { return &notifier{version: v, ch: make(chan struct{})} }
 
+// current is the latest config version.
+func (n *notifier) current() int64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.version
+}
+
 func (n *notifier) publish(v int64) {
 	n.mu.Lock()
 	defer n.mu.Unlock()

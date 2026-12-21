@@ -20,12 +20,22 @@ import (
 	"github.com/THeuker/securetunnel/internal/pki"
 	"github.com/THeuker/securetunnel/internal/policy"
 	"github.com/THeuker/securetunnel/internal/store"
+	"github.com/THeuker/securetunnel/internal/version"
 )
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
+	// For Docker, systemd and load balancers: no authentication, and only
+	// whether the database answers.
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		if err := s.store.Ping(ctx); err != nil {
+			s.log.Error("health check: database", "err", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "database unavailable", "version": version.Get()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version.Get()})
 	})
 
 	s.adminRoutes(mux)
@@ -315,6 +325,10 @@ func (s *Server) listConnectors(w http.ResponseWriter, r *http.Request, _ string
 		storeErr(w, err, "connector")
 		return
 	}
+	cur := s.notify.current()
+	for i := range list {
+		markCurrent(&list[i].AgentStatus, cur)
+	}
 	writeJSON(w, http.StatusOK, list)
 }
 
@@ -342,6 +356,10 @@ func (s *Server) listEdges(w http.ResponseWriter, r *http.Request, _ string) {
 	if err != nil {
 		storeErr(w, err, "edge")
 		return
+	}
+	cur := s.notify.current()
+	for i := range list {
+		markCurrent(&list[i].AgentStatus, cur)
 	}
 	writeJSON(w, http.StatusOK, list)
 }
@@ -705,6 +723,33 @@ func (s *Server) renew(w http.ResponseWriter, r *http.Request, m machine) {
 	writeJSON(w, http.StatusOK, api.RenewResponse{Certificate: string(issued.PEM), NotAfter: issued.NotAfter})
 }
 
+func markCurrent(a *api.AgentStatus, current int64) {
+	a.ConfigCurrent = a.ConfigVersion != nil && *a.ConfigVersion >= current
+}
+
+// agentReport reads what an edge or connector says about itself on a
+// config poll: ?applied=<version>&error=<why the newest was rejected>&version=<software>.
+// Agents from before reports existed send none: nil.
+func agentReport(r *http.Request) *store.AgentReport {
+	q := r.URL.Query()
+	if !q.Has("applied") {
+		return nil
+	}
+	v, err := strconv.ParseInt(q.Get("applied"), 10, 64)
+	if err != nil || v < -1 {
+		v = -1
+	}
+	return &store.AgentReport{ConfigVersion: v, ConfigError: clip(q.Get("error"), 500), Version: clip(q.Get("version"), 64)}
+}
+
+func clip(s string, n int) string {
+	s = strings.ToValidUTF8(s, "")
+	if len(s) > n {
+		s = strings.ToValidUTF8(s[:n], "")
+	}
+	return s
+}
+
 // longPoll waits until the config version is newer than ?after= or the wait
 // ends. It returns false (after answering 204) when nothing changed.
 func (s *Server) longPoll(w http.ResponseWriter, r *http.Request) bool {
@@ -728,7 +773,7 @@ func (s *Server) edgeConfig(w http.ResponseWriter, r *http.Request, m machine) {
 		writeErr(w, http.StatusForbidden, "edges only")
 		return
 	}
-	_ = s.store.TouchEdge(r.Context(), m.subjectID)
+	_ = s.store.TouchEdge(r.Context(), m.subjectID, agentReport(r))
 	if !s.longPoll(w, r) {
 		return
 	}
@@ -745,7 +790,7 @@ func (s *Server) connectorAllowlist(w http.ResponseWriter, r *http.Request, m ma
 		writeErr(w, http.StatusForbidden, "connectors only")
 		return
 	}
-	_ = s.store.TouchConnector(r.Context(), m.subjectID)
+	_ = s.store.TouchConnector(r.Context(), m.subjectID, agentReport(r))
 	if !s.longPoll(w, r) {
 		return
 	}

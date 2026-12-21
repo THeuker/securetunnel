@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Plus } from 'lucide-react'
 import type { Edge, EnrollmentToken } from '@/api/types.gen'
-import { Ago, Confirm, EmptyState, FormPanel, Loadable, NAME_HELP, NAME_PATTERN, PageHeader, SecretPanel, TextField } from '@/components/common'
+import { Ago, ConfigState, Confirm, EmptyState, FormPanel, Loadable, NAME_HELP, NAME_PATTERN, PageHeader, SecretPanel, TextField } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api, can, enc, useChange, useGet } from '@/lib/api'
@@ -56,7 +56,7 @@ export function EdgesPage() {
           onDone={() => setToken(null)}
         />
       )}
-      <Loadable query={edges} cols={4}>
+      <Loadable query={edges} cols={5}>
         {(list) =>
           !list?.length ? (
             <EmptyState title="No enrolled edges">The control plane’s own edge does not appear here. Enroll more to add regions or capacity.</EmptyState>
@@ -66,6 +66,7 @@ export function EdgesPage() {
                 <TableRow>
                   <TableHead>Edge</TableHead>
                   <TableHead>Status</TableHead>
+                  <TableHead>Config</TableHead>
                   <TableHead>Last contact</TableHead>
                   <TableHead>Enrolled</TableHead>
                   {admin && (
@@ -80,6 +81,9 @@ export function EdgesPage() {
                   <TableRow key={e.name}>
                     <TableCell className="font-medium">{e.name}</TableCell>
                     <TableCell className={e.status === 'active' ? '' : 'text-destructive'}>{e.status === 'active' ? 'Active' : 'Revoked'}</TableCell>
+                    <TableCell>
+                      <ConfigState a={e} />
+                    </TableCell>
                     <TableCell>
                       <Ago t={e.last_seen} />
                     </TableCell>

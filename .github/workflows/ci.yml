@@ -46,3 +46,16 @@ jobs:
       - run: npm run e2e
         env:
           ST_E2E_BROWSER: chrome
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      # Builds the image without pushing it, and checks that it starts.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: securetunnel:ci
+      - run: docker run --rm securetunnel:ci version

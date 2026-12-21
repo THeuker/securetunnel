@@ -143,3 +143,10 @@ test('TCP resources sit behind sign-in unless made public', async ({ page }) => 
   await page.getByRole('button', { name: 'Delete resource' }).click()
   await expect(page.getByRole('row').filter({ hasText: 'e2e-db' })).toHaveCount(0)
 })
+
+test('connectors show the config they applied', async ({ page }) => {
+  await page.goto(`${as.admin}/#/orgs/acme/sites`)
+  const row = page.getByRole('row', { name: /nuc-1/ })
+  await expect(row).toContainText('Up to date')
+  await expect(row).toContainText(/st dev/)
+})

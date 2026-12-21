@@ -40,6 +40,7 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 - **Access policies (Cedar):** each organization can add [Cedar](https://www.cedarpolicy.com) policies on top of the resources' allow lists, using the user, their groups, the resource, its site, and the request's method, path, client address and time. Edges evaluate them on every request, without asking the control plane.
 - **TCP behind sign-in:** SSH, RDP and databases get a hostname instead of an open port. Users run `st access tcp <hostname>`, which signs them in through the browser once and carries each connection over the edges' HTTPS port; it works as an SSH `ProxyCommand` or as a local port. Policies and service tokens apply as for HTTP, and open connections close within a second when access is withdrawn. Public TCP ports remain, as an explicit choice, and can be limited to client addresses.
 - **Service tokens:** scripts, monitoring and other machines use SSO resources with a per-organization token instead of a browser sign-in. Edges check tokens offline against hashes, a token gets in only where a resource or a policy allows it, and deleting one takes effect within a second. The console shows when each was last used.
+- **Pilot operations:** edges and connectors report the config version they applied, why they rejected a newer one, and their software version; the console shows which are up to date, behind or failing. `/v1/health` (API) and `/.st/health` (any edge hostname) answer health checks, and `st server backup` and `st server restore` copy and restore the database while keeping the replaced one. Releases are tagged builds for Linux, Windows and macOS with checksums, plus a multi-platform image on ghcr.io. See the [pilot guide](docs/pilot.md).
 - **Identity for apps:** every proxied request carries `X-St-Identity`, an ES256 JWT (60 s) signed with a per-organization key, published at `<auth_url>/o/<org>/jwks.json`. Apps that verify it can trust who the user is without their own login.
 
 **Not yet** (rest of the MVP and later, see the design doc): PIN and email code, policy templates shared across organizations, UDP resources, Postgres, a gRPC/Connect API, HTTP/3 to browsers, SAML, admin MFA enforcement and group-based admin roles.
@@ -61,6 +62,8 @@ Requires Go 1.26 or newer.
 ```powershell
 go build -o st.exe ./cmd/st
 ```
+
+`st version` prints `dev` with the commit for such builds. Release builds set the version with `-ldflags "-X github.com/THeuker/securetunnel/internal/version.Version=v0.1.0"`, and so does the Dockerfile from its `VERSION` build argument. Pushing a `v*` tag runs `.github/workflows/release.yml`, which tests, publishes the binaries and `SHA256SUMS` as a GitHub release, and pushes the image to `ghcr.io/<owner>/securetunnel`.
 
 ```powershell
 go test ./...
@@ -164,7 +167,7 @@ edge:
    .\st.exe admin DELETE /v1/orgs/acme/sites/office/connectors/nuc
    ```
 
-The JSON quoting above is for PowerShell 7; in Git Bash, set `MSYS_NO_PATHCONV=1` first, or it rewrites `/v1/...` into a Windows path. For production, see `examples/server.yaml` (control plane with an ACME edge) and `examples/edge-enrolled.yaml` (an extra edge).
+The JSON quoting above is for PowerShell 7; in Git Bash, set `MSYS_NO_PATHCONV=1` first, or it rewrites `/v1/...` into a Windows path. For production, see the [pilot guide](docs/pilot.md), `examples/server.yaml` (control plane with an ACME edge) and `examples/edge-enrolled.yaml` (an extra edge).
 
 ### Admin API
 
@@ -428,7 +431,10 @@ For a real deployment, see `examples/edge.yaml` (ACME on a public VPS) and `exam
 | `internal/api` | JSON types shared by the API, CLI and agents; allowlist signing |
 | `internal/pki` | CA, identities, certificate requests |
 | `internal/e2e` | End-to-end tests |
+| `internal/version` | The build's version |
 | `examples` | Example configs |
+| `deploy` | Docker Compose, a pilot `server.yaml` and systemd units |
+| `docs` | The [pilot guide](docs/pilot.md) |
 
 ## License
 

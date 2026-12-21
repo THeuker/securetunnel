@@ -1,0 +1,33 @@
+# A connector on a machine inside a customer's network. It only dials out.
+#   sudo useradd --system --home-dir /var/lib/securetunnel-connector --shell /usr/sbin/nologin securetunnel
+#   sudo install -m 755 st /usr/local/bin/st
+#   sudo install -d -m 700 -o securetunnel -g securetunnel /var/lib/securetunnel-connector
+#   sudo -u securetunnel st connector enroll -server https://cp.example.com:9443 \
+#     -token ste_... -ca-sha256 ... -dir /var/lib/securetunnel-connector
+#   sudo cp securetunnel-connector.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now securetunnel-connector
+[Unit]
+Description=SecureTunnel connector
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/st connector -state-dir /var/lib/securetunnel-connector
+StateDirectory=securetunnel-connector
+StateDirectoryMode=0700
+User=securetunnel
+Group=securetunnel
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
