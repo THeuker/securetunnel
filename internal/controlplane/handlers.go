@@ -6,8 +6,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/oidc"
 	"github.com/THeuker/securetunnel/internal/pki"
+	"github.com/THeuker/securetunnel/internal/policy"
 	"github.com/THeuker/securetunnel/internal/store"
 )
 
@@ -45,6 +48,12 @@ func (s *Server) routes() http.Handler {
 	a("PUT /v1/orgs/{org}/identity-provider", s.putIdP)
 	a("DELETE /v1/orgs/{org}/identity-provider", s.deleteIdP)
 	a("GET /v1/orgs/{org}/users", s.listUsers)
+	a("GET /v1/policy-schema", s.policySchema)
+	a("GET /v1/orgs/{org}/policies", s.listPolicies)
+	a("POST /v1/orgs/{org}/policies/test", s.testPolicy)
+	a("GET /v1/orgs/{org}/policies/{name}", s.getPolicy)
+	a("PUT /v1/orgs/{org}/policies/{name}", s.putPolicy)
+	a("DELETE /v1/orgs/{org}/policies/{name}", s.deletePolicy)
 	a("DELETE /v1/orgs/{org}/users/{id}/sessions", s.revokeUserSessions)
 	a("GET /v1/audit", s.listAudit)
 	a("GET /v1/edges", s.listEdges)
@@ -394,8 +403,11 @@ func validateResource(in *api.Resource) error {
 	default:
 		return errors.New("type must be http or tcp")
 	}
-	if in.Access != "sso" && len(in.AllowEmails)+len(in.AllowDomains)+len(in.AllowGroups) > 0 {
-		return errors.New("allow_emails, allow_domains and allow_groups need access sso")
+	if in.Access != "sso" && (len(in.AllowEmails)+len(in.AllowDomains)+len(in.AllowGroups) > 0 || in.PolicyOnly) {
+		return errors.New("allow_emails, allow_domains, allow_groups and policy_only need access sso")
+	}
+	if in.PolicyOnly && len(in.AllowEmails)+len(in.AllowDomains)+len(in.AllowGroups) > 0 {
+		return errors.New("policy_only resources ignore allow lists; leave them out")
 	}
 	for i, e := range in.AllowEmails {
 		in.AllowEmails[i] = strings.ToLower(strings.TrimSpace(e))
@@ -797,4 +809,169 @@ func (s *Server) signOutHandler(w http.ResponseWriter, r *http.Request, m machin
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- policies ---
+
+func (s *Server) policySchema(w http.ResponseWriter, _ *http.Request, _ string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = io.WriteString(w, policy.Schema)
+}
+
+func (s *Server) listPolicies(w http.ResponseWriter, r *http.Request, _ string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	list, err := s.store.ListPolicies(r.Context(), o)
+	if err != nil {
+		storeErr(w, err, "policy")
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) getPolicy(w http.ResponseWriter, r *http.Request, _ string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	p, err := s.store.GetPolicy(r.Context(), o, r.PathValue("name"))
+	if err != nil {
+		storeErr(w, err, "policy")
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) putPolicy(w http.ResponseWriter, r *http.Request, actor string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	var in api.Policy
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	name := r.PathValue("name")
+	if in.Name != "" && in.Name != name {
+		writeErr(w, http.StatusBadRequest, "name in the body does not match the URL")
+		return
+	}
+	in.Name = name
+	if !pki.ValidName(name) {
+		writeErr(w, http.StatusBadRequest, "name must be lowercase letters, digits and dashes")
+		return
+	}
+	if _, err := policy.Parse(name, in.Text); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid policy: "+err.Error())
+		return
+	}
+	// The organization's whole set must still compile with it.
+	if _, err := s.orgEngine(r.Context(), o, []api.Policy{in}); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	created, err := s.store.PutPolicy(r.Context(), o, in)
+	if err != nil {
+		storeErr(w, err, "policy")
+		return
+	}
+	action, status := "policy.update", http.StatusOK
+	if created {
+		action, status = "policy.create", http.StatusCreated
+	}
+	detail := ""
+	if in.Disabled {
+		detail = "disabled"
+	}
+	s.audit(r.Context(), actor, o.ID, action, name, detail)
+	s.changed(r.Context())
+	p, err := s.store.GetPolicy(r.Context(), o, name)
+	if err != nil {
+		storeErr(w, err, "policy")
+		return
+	}
+	writeJSON(w, status, p)
+}
+
+func (s *Server) deletePolicy(w http.ResponseWriter, r *http.Request, actor string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	if err := s.store.DeletePolicy(r.Context(), o, r.PathValue("name")); err != nil {
+		storeErr(w, err, "policy")
+		return
+	}
+	s.audit(r.Context(), actor, o.ID, "policy.delete", r.PathValue("name"), "")
+	s.changed(r.Context())
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// testPolicy answers "would this user get in?" without anyone signing in,
+// optionally with draft policies that are not saved.
+func (s *Server) testPolicy(w http.ResponseWriter, r *http.Request, _ string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	var in api.PolicyTest
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	req := policy.Request{Method: in.Method, Path: in.Path, Time: time.Now()}
+	if req.Method == "" {
+		req.Method = http.MethodGet
+	}
+	if req.Path == "" {
+		req.Path = "/"
+	}
+	if in.IP != "" {
+		a, err := netip.ParseAddr(in.IP)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "ip: "+err.Error())
+			return
+		}
+		req.IP = a
+	}
+	if in.Time != "" {
+		t, err := time.Parse(time.RFC3339, in.Time)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "time: "+err.Error())
+			return
+		}
+		req.Time = t
+	}
+	for _, d := range in.WithPolicies {
+		if !pki.ValidName(d.Name) {
+			writeErr(w, http.StatusBadRequest, "with_policies: name must be lowercase letters, digits and dashes")
+			return
+		}
+	}
+	eng, err := s.orgEngine(r.Context(), o, in.WithPolicies)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := s.store.ListResources(r.Context(), o)
+	if err != nil {
+		storeErr(w, err, "resource")
+		return
+	}
+	found := false
+	for _, x := range res {
+		found = found || (x.Name == in.Resource && x.Access == "sso")
+	}
+	if !found {
+		writeErr(w, http.StatusNotFound, "no sso resource named "+in.Resource)
+		return
+	}
+	dec := eng.Authorize(policy.Principal{ID: "policy-test", Email: in.Email, Name: in.Name, Groups: in.Groups}, in.Resource, req)
+	if dec.Policies == nil {
+		dec.Policies = []string{}
+	}
+	writeJSON(w, http.StatusOK, api.PolicyTestResult{Allowed: dec.Allowed, Policies: dec.Policies, Errors: dec.Errors})
 }

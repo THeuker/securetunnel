@@ -58,30 +58,3 @@ func TestSessionToken(t *testing.T) {
 		t.Fatal("allowlist signature accepted as a session")
 	}
 }
-
-func TestResourceAllows(t *testing.T) {
-	open := Resource{}
-	if !open.Allows("", nil) {
-		t.Fatal("empty rules should allow any signed-in user")
-	}
-	r := Resource{AllowEmails: []string{"bob@x.test"}, AllowDomains: []string{"acme.test"}, AllowGroups: []string{"ops"}}
-	for _, c := range []struct {
-		email  string
-		groups []string
-		want   bool
-	}{
-		{"bob@x.test", nil, true},
-		{"BOB@X.TEST", nil, true},
-		{"eve@x.test", nil, false},
-		{"alice@acme.test", nil, true},
-		{"alice@evilacme.test", nil, false},
-		{"alice@acme.test.evil", nil, false},
-		{"", []string{"ops"}, true},
-		{"", []string{"staff"}, false},
-		{"", nil, false},
-	} {
-		if got := r.Allows(c.email, c.groups); got != c.want {
-			t.Errorf("Allows(%q, %v) = %v", c.email, c.groups, got)
-		}
-	}
-}

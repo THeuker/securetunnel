@@ -1,0 +1,274 @@
+// Package policy decides who may use which resource, with Cedar.
+//
+// Every organization has its own policy set, built from two sources:
+//
+//   - Built-in rules: each SSO resource gets a generated permit policy
+//     ("resource/<name>") from its allow_emails, allow_domains and
+//     allow_groups lists, or for every signed-in user when they are empty.
+//     A resource with policy_only set gets none.
+//   - Organization policies written by admins, validated against Schema.
+//
+// Cedar's rules then apply: access needs at least one matching permit and
+// no matching forbid. So admins can narrow access with forbid policies
+// (office IPs only, no writes for contractors) or replace the built-in rule
+// entirely with policy_only and their own permits.
+package policy
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"strings"
+	"time"
+
+	cedar "github.com/cedar-policy/cedar-go"
+	"github.com/cedar-policy/cedar-go/ast"
+	"github.com/cedar-policy/cedar-go/types"
+	xast "github.com/cedar-policy/cedar-go/x/exp/ast"
+	"github.com/cedar-policy/cedar-go/x/exp/schema"
+	"github.com/cedar-policy/cedar-go/x/exp/schema/validate"
+
+	"github.com/THeuker/securetunnel/internal/api"
+)
+
+// Schema is what policies can refer to. It is published in the README and
+// returned by the API.
+const Schema = `// SecureTunnel policy schema.
+entity Group;
+entity Site;
+entity User in [Group] {
+  email: String,         // verified email, lowercase; "" if none
+  email_domain: String,  // the part after @; "" if none
+  name: String,
+  subject: String,       // the identity provider's subject
+};
+entity Resource in [Site] {
+  name: String,
+  hostname: String,
+  site: String,
+};
+action access appliesTo {
+  principal: [User],
+  resource: [Resource],
+  context: {
+    method: String,      // HTTP method, uppercase
+    path: String,        // URL path, without the query
+    ip: ipaddr,          // client address as the edge sees it
+    now: datetime,       // request time
+  }
+};
+`
+
+var (
+	typeUser     = types.EntityType("User")
+	typeGroup    = types.EntityType("Group")
+	typeSite     = types.EntityType("Site")
+	typeResource = types.EntityType("Resource")
+	actionAccess = types.NewEntityUID("Action", "access")
+)
+
+var validator = func() *validate.Validator {
+	var s schema.Schema
+	if err := s.UnmarshalCedar([]byte(Schema)); err != nil {
+		panic(err)
+	}
+	r, err := s.Resolve()
+	if err != nil {
+		panic(err)
+	}
+	return validate.New(r)
+}()
+
+// Parse parses and validates one organization policy document, which may
+// hold several statements. Policy IDs are name, or name/0, name/1, ...
+func Parse(name, text string) ([]Named, error) {
+	list, err := cedar.NewPolicyListFromBytes(name, []byte(text))
+	if err != nil {
+		return nil, err
+	}
+	if len(list) == 0 {
+		return nil, errors.New("no policy statements")
+	}
+	out := make([]Named, 0, len(list))
+	for i, p := range list {
+		id := name
+		if len(list) > 1 {
+			id = fmt.Sprintf("%s/%d", name, i)
+		}
+		if err := validator.Policy(id, (*xast.Policy)(p.AST())); err != nil {
+			return nil, fmt.Errorf("%s: %w", id, err)
+		}
+		out = append(out, Named{ID: id, Policy: p})
+	}
+	return out, nil
+}
+
+// Named is a policy with its ID in the set.
+type Named struct {
+	ID     string
+	Policy *cedar.Policy
+}
+
+// BuiltIn returns the generated permit policy for a resource, or nil.
+func BuiltIn(r api.Resource) *cedar.Policy {
+	if r.Access != "sso" || r.PolicyOnly {
+		return nil
+	}
+	p := ast.Permit().
+		ActionEq(actionAccess).
+		ResourceEq(types.NewEntityUID(typeResource, types.String(r.Name)))
+	var conds []ast.Node
+	if len(r.AllowEmails) > 0 {
+		conds = append(conds, stringSet(r.AllowEmails).Contains(ast.Principal().Access("email")))
+	}
+	if len(r.AllowDomains) > 0 {
+		conds = append(conds, stringSet(r.AllowDomains).Contains(ast.Principal().Access("email_domain")))
+	}
+	if len(r.AllowGroups) > 0 {
+		groups := make([]ast.Node, len(r.AllowGroups))
+		for i, g := range r.AllowGroups {
+			groups[i] = ast.EntityUID("Group", types.String(g))
+		}
+		conds = append(conds, ast.Principal().In(ast.Set(groups...)))
+	}
+	if len(conds) > 0 {
+		c := conds[0]
+		for _, n := range conds[1:] {
+			c = c.Or(n)
+		}
+		p = p.When(c)
+	}
+	return cedar.NewPolicyFromAST(p)
+}
+
+func stringSet(v []string) ast.Node {
+	n := make([]ast.Node, len(v))
+	for i, s := range v {
+		n[i] = ast.String(s)
+	}
+	return ast.Set(n...)
+}
+
+// Engine is one organization's compiled policy set.
+type Engine struct {
+	set       *cedar.PolicySet
+	resources map[string]api.Resource // by name
+}
+
+// Build compiles an organization's resources and policies. Disabled
+// policies are skipped. An invalid stored policy fails the whole build:
+// callers deny everything for the organization rather than guess.
+func Build(resources []api.Resource, policies []api.Policy) (*Engine, error) {
+	e := &Engine{set: cedar.NewPolicySet(), resources: map[string]api.Resource{}}
+	for _, r := range resources {
+		if r.Type != "http" {
+			continue
+		}
+		e.resources[r.Name] = r
+		if p := BuiltIn(r); p != nil {
+			e.set.Add(types.PolicyID("resource/"+r.Name), p)
+		}
+	}
+	for _, pol := range policies {
+		if pol.Disabled {
+			continue
+		}
+		named, err := Parse(pol.Name, pol.Text)
+		if err != nil {
+			return nil, fmt.Errorf("policy %s: %w", pol.Name, err)
+		}
+		for _, n := range named {
+			e.set.Add(types.PolicyID(n.ID), n.Policy)
+		}
+	}
+	return e, nil
+}
+
+// Principal is the signed-in user a decision is about.
+type Principal struct {
+	ID      string
+	Email   string
+	Name    string
+	Subject string
+	Groups  []string
+}
+
+// Request is the HTTP request a decision is about.
+type Request struct {
+	Method string
+	Path   string
+	IP     netip.Addr
+	Time   time.Time
+}
+
+// Decision is the outcome with the policies that determined it.
+type Decision struct {
+	Allowed bool
+	// Policies are the IDs of the permits that allowed, or the forbids
+	// that denied; empty for a denial because nothing permitted.
+	Policies []string
+	Errors   []string
+}
+
+// Authorize decides whether p may use the named resource for req.
+func (e *Engine) Authorize(p Principal, resource string, req Request) Decision {
+	r, ok := e.resources[resource]
+	if !ok {
+		return Decision{Errors: []string{"unknown resource " + resource}}
+	}
+	groups := make([]types.EntityUID, 0, len(p.Groups))
+	entities := types.EntityMap{}
+	for _, g := range p.Groups {
+		uid := types.NewEntityUID(typeGroup, types.String(g))
+		groups = append(groups, uid)
+		entities[uid] = types.Entity{UID: uid}
+	}
+	email := strings.ToLower(p.Email)
+	_, domain, _ := strings.Cut(email, "@")
+	user := types.NewEntityUID(typeUser, types.String(p.ID))
+	entities[user] = types.Entity{
+		UID:     user,
+		Parents: types.NewEntityUIDSet(groups...),
+		Attributes: types.NewRecord(types.RecordMap{
+			"email": types.String(email), "email_domain": types.String(domain),
+			"name": types.String(p.Name), "subject": types.String(p.Subject),
+		}),
+	}
+	site := types.NewEntityUID(typeSite, types.String(r.Site))
+	entities[site] = types.Entity{UID: site}
+	res := types.NewEntityUID(typeResource, types.String(r.Name))
+	entities[res] = types.Entity{
+		UID:     res,
+		Parents: types.NewEntityUIDSet(site),
+		Attributes: types.NewRecord(types.RecordMap{
+			"name": types.String(r.Name), "hostname": types.String(r.Hostname), "site": types.String(r.Site),
+		}),
+	}
+	ip := req.IP
+	if !ip.IsValid() {
+		ip = netip.IPv4Unspecified()
+	}
+	now := req.Time
+	if now.IsZero() {
+		now = time.Now()
+	}
+	dec, diag := e.set.IsAuthorized(entities, types.Request{
+		Principal: user,
+		Action:    actionAccess,
+		Resource:  res,
+		Context: types.NewRecord(types.RecordMap{
+			"method": types.String(strings.ToUpper(req.Method)),
+			"path":   types.String(req.Path),
+			"ip":     types.IPAddr(netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen())),
+			"now":    types.NewDatetime(now),
+		}),
+	})
+	out := Decision{Allowed: dec == types.Allow}
+	for _, r := range diag.Reasons {
+		out.Policies = append(out.Policies, string(r.PolicyID))
+	}
+	for _, e := range diag.Errors {
+		out.Errors = append(out.Errors, e.String())
+	}
+	return out
+}

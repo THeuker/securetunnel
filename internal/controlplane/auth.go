@@ -7,6 +7,7 @@ import (
 	"html"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/oidc"
+	"github.com/THeuker/securetunnel/internal/pki"
+	"github.com/THeuker/securetunnel/internal/policy"
 	"github.com/THeuker/securetunnel/internal/store"
 )
 
@@ -176,8 +179,14 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, ss store.Se
 		page(w, http.StatusForbidden, "No access", "This application belongs to another organization.")
 		return
 	}
-	if !res.Allows(ss.User.Email, ss.User.Groups) {
-		s.audit(r.Context(), "user:"+userLabel(ss.User), ss.OrgID, "access.denied", res.Name, res.Hostname)
+	dec, err := s.decide(r.Context(), ss, res, policy.Request{Method: http.MethodGet, Path: rd.Path, IP: s.clientIP(r), Time: time.Now()})
+	if err != nil {
+		s.log.Error("policy evaluation", "org", ss.OrgSlug, "err", err)
+		page(w, http.StatusServiceUnavailable, "Access check failed", "Access rules for this organization could not be evaluated.")
+		return
+	}
+	if !dec.Allowed {
+		s.audit(r.Context(), "user:"+userLabel(ss.User), ss.OrgID, "access.denied", res.Name, res.Hostname+" "+strings.Join(dec.Policies, ","))
 		page(w, http.StatusForbidden, "No access", "You are signed in as "+userLabel(ss.User)+", but you do not have access to "+res.Hostname+".")
 		return
 	}
@@ -215,6 +224,69 @@ func (s *Server) redirectTarget(ctx context.Context, w http.ResponseWriter, raw 
 	return u, res, true
 }
 
+// decide evaluates the organization's policies for a signed-in user.
+func (s *Server) decide(ctx context.Context, ss store.Session, res api.Resource, req policy.Request) (policy.Decision, error) {
+	org, err := s.store.GetOrg(ctx, res.Org)
+	if err != nil {
+		return policy.Decision{}, err
+	}
+	eng, err := s.orgEngine(ctx, org, nil)
+	if err != nil {
+		return policy.Decision{}, err
+	}
+	return eng.Authorize(principalOf(ss.User), res.Name, req), nil
+}
+
+func principalOf(u api.User) policy.Principal {
+	return policy.Principal{ID: u.ID, Email: u.Email, Name: u.Name, Subject: u.Subject, Groups: u.Groups}
+}
+
+// orgEngine compiles an organization's resources and policies; drafts
+// replace saved policies of the same name.
+func (s *Server) orgEngine(ctx context.Context, org api.Organization, drafts []api.Policy) (*policy.Engine, error) {
+	resources, err := s.store.ListResources(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	saved, err := s.store.ListPolicies(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	byName := map[string]int{}
+	for i, p := range saved {
+		byName[p.Name] = i
+	}
+	for _, d := range drafts {
+		if i, ok := byName[d.Name]; ok {
+			saved[i] = d
+		} else {
+			saved = append(saved, d)
+		}
+	}
+	return policy.Build(resources, saved)
+}
+
+// clientIP is the browser's address. Behind a remote edge it is the last
+// X-Forwarded-For hop, trusted only on connections authenticated with an
+// edge certificate.
+func (s *Server) clientIP(r *http.Request) netip.Addr {
+	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 {
+		if id, err := pki.ParseIdentity(r.TLS.VerifiedChains[0][0]); err == nil && id.Kind == pki.KindEdge {
+			if v := r.Header.Values("X-Forwarded-For"); len(v) > 0 {
+				hops := strings.Split(v[len(v)-1], ",")
+				if a, err := netip.ParseAddr(strings.TrimSpace(hops[len(hops)-1])); err == nil {
+					return a
+				}
+			}
+		}
+	}
+	ap, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return netip.Addr{}
+	}
+	return ap.Addr()
+}
+
 // Redeem trades a one-time code for an app session token on host.
 func (s *Server) Redeem(ctx context.Context, code, host string) (api.RedeemResponse, error) {
 	host = strings.ToLower(hostOnly(host))
@@ -227,7 +299,9 @@ func (s *Server) Redeem(ctx context.Context, code, host string) (api.RedeemRespo
 		return api.RedeemResponse{}, ErrInvalidCode
 	}
 	res, err := s.store.ResourceByHostname(ctx, host)
-	if err != nil || res.Access != "sso" || res.Org != ss.OrgSlug || !res.Allows(ss.User.Email, ss.User.Groups) {
+	// Access itself is decided by the edge on every request, with the
+	// request's own path, method and address.
+	if err != nil || res.Access != "sso" || res.Org != ss.OrgSlug {
 		return api.RedeemResponse{}, ErrInvalidCode
 	}
 	tok := api.SignSession(s.signKey, api.SessionClaims{SID: ss.ID, Kind: api.SessionApp, Org: ss.OrgSlug, Host: host,

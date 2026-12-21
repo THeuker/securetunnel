@@ -389,8 +389,12 @@ func (s *Server) EdgeConfig(ctx context.Context) (api.EdgeConfig, error) {
 	if err != nil {
 		return api.EdgeConfig{}, err
 	}
+	policies, err := s.store.AllPolicies(ctx)
+	if err != nil {
+		return api.EdgeConfig{}, err
+	}
 	return api.EdgeConfig{Version: v, Routes: routes, RevokedSerials: revoked, AuthURL: s.cfg.AuthURL,
-		RevokedSessions: sessions, IdentityKeys: keys}, nil
+		RevokedSessions: sessions, IdentityKeys: keys, Policies: policies}, nil
 }
 
 // WatchEdgeConfig calls apply with the current edge config and again after

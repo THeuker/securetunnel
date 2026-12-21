@@ -33,9 +33,10 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 - **Revocation:** revoking a connector or edge refuses its renewal and pushes its certificate serials to edges, which drop its tunnels at once.
 - **Remote edges:** `st edge enroll` and `state_dir` run more edges against one control plane.
 - **Single sign-on (OIDC):** HTTP resources default to `access: sso`. Each organization brings its own OpenID Connect provider (Entra ID, Google, Okta, Keycloak, authentik, ...). Users sign in once on a central login host and are let into every app of that organization they are allowed to use; rules are any of `allow_emails`, `allow_domains` and `allow_groups` (empty means every signed-in user of the organization).
+- **Access policies (Cedar):** each organization can add [Cedar](https://www.cedarpolicy.com) policies on top of the resources' allow lists, using the user, their groups, the resource, its site, and the request's method, path, client address and time. Edges evaluate them on every request, without asking the control plane.
 - **Identity for apps:** every proxied request carries `X-St-Identity`, an ES256 JWT (60 s) signed with a per-organization key, published at `<auth_url>/o/<org>/jwks.json`. Apps that verify it can trust who the user is without their own login.
 
-**Not yet** (rest of the MVP and later, see the design doc): the web UI, PIN and email code, Cedar policies, UDP resources, Postgres, a gRPC/Connect API, HTTP/3 to browsers, SAML, and per-organization admins (the admin token is instance-wide today).
+**Not yet** (rest of the MVP and later, see the design doc): the web UI, PIN and email code, policy templates shared across organizations, UDP resources, Postgres, a gRPC/Connect API, HTTP/3 to browsers, SAML, and per-organization admins (the admin token is instance-wide today).
 
 ### How sign-in works
 
@@ -59,7 +60,7 @@ go build -o st.exe ./cmd/st
 go test ./...
 ```
 
-The end-to-end tests in `internal/e2e` run a real edge and connectors over loopback: HTTP over both transports, QUIC-to-TCP fallback, HTTPS upstreams, WebSocket-style upgrades, TCP routes, allowlist refusal, rejected rogue connectors and multi-connector routing. The control plane tests cover enrollment (single-use tokens, CA pinning), live resource changes, organization isolation, renewal, revocation, audit events and an enrolled remote edge. The sign-in tests run the whole flow against a fake OIDC provider, on an embedded and a remote edge: single sign-on across apps, group and domain rules, the identity header checked against the published JWKS, host-bound and single-use codes, login CSRF, open-redirect attempts, cookies replayed on other hosts or across organizations, sign-out and admin revocation.
+The end-to-end tests in `internal/e2e` run a real edge and connectors over loopback: HTTP over both transports, QUIC-to-TCP fallback, HTTPS upstreams, WebSocket-style upgrades, TCP routes, allowlist refusal, rejected rogue connectors and multi-connector routing. The control plane tests cover enrollment (single-use tokens, CA pinning), live resource changes, organization isolation, renewal, revocation, audit events and an enrolled remote edge. The sign-in tests run the whole flow against a fake OIDC provider, on an embedded and a remote edge: single sign-on across apps, group and domain rules, the identity header checked against the published JWKS, host-bound and single-use codes, login CSRF, open-redirect attempts, cookies replayed on other hosts or across organizations, sign-out and admin revocation. The policy tests cover forbids, method, path, address and time conditions, `policy_only`, schema validation, quoting of names in generated rules, dry runs with drafts, per-organization isolation, and failing closed.
 
 ## Try the control plane locally
 
@@ -143,8 +144,11 @@ The JSON quoting above is for PowerShell 7; in Git Bash, set `MSYS_NO_PATHCONV=1
 | `GET/PUT/DELETE /v1/orgs/{org}/identity-provider` | The organization's OIDC provider (`issuer`, `client_id`, `client_secret`, optional `scopes`, `groups_claim`); reads return the `redirect_uri` to register and never the secret |
 | `GET /v1/orgs/{org}/users` | Users who have signed in |
 | `DELETE /v1/orgs/{org}/users/{id}/sessions` | Sign a user out everywhere |
+| `GET /v1/policy-schema` | The Cedar schema policies are checked against |
+| `GET /v1/orgs/{org}/policies`, `GET/PUT/DELETE .../policies/{name}` | Cedar policies (`text`, optional `description`, `disabled`) |
+| `POST /v1/orgs/{org}/policies/test` | Dry run: would this user get in? (`resource`, `email`, `groups`, `method`, `path`, `ip`, `time`, optional draft `with_policies`) |
 
-Resources take `access` (`sso`, the default for HTTP, or `public`; TCP is always `public`) and, for `sso`, the optional lists `allow_emails`, `allow_domains` and `allow_groups`.
+Resources take `access` (`sso`, the default for HTTP, or `public`; TCP is always `public`) and, for `sso`, the optional lists `allow_emails`, `allow_domains` and `allow_groups`, or `policy_only`.
 
 ### Adding single sign-on
 
@@ -156,6 +160,31 @@ Resources take `access` (`sso`, the default for HTTP, or `public`; TCP is always
    ```
 
 3. Create HTTP resources without `"access":"public"`, optionally limited, for example `"allow_groups":["engineering"]` (with Entra ID, group claims are object IDs unless you configure otherwise).
+
+### Access policies
+
+Access to an SSO resource is decided by Cedar, from two sources:
+
+- **The resource's built-in rule.** Its `allow_emails`, `allow_domains` and `allow_groups` become a generated `permit` named `resource/<name>`; with all three empty it permits every signed-in user of the organization. Set `"policy_only": true` to have no built-in rule.
+- **The organization's policies,** written in Cedar and checked against the schema (`GET /v1/policy-schema`) when saved, so a typo such as `principal.emial` is refused rather than silently never matching.
+
+Cedar's rule applies: a request needs at least one matching `permit` and no matching `forbid`. In policies, `principal` is a `User` (with `email`, `email_domain`, `name`, `subject`) that is `in` its `Group`s, `resource` is a `Resource` (with `name`, `hostname`, `site`) that is `in` its `Site`, the action is `Action::"access"`, and `context` has `method`, `path`, `ip` and `now`. Some examples:
+
+```cedar
+// Only from the office network.
+forbid (principal, action, resource == Resource::"payroll")
+unless { context.ip.isInRange(ip("192.0.2.0/24")) };
+
+// Contractors may read, not write, anywhere.
+forbid (principal in Group::"contractors", action, resource)
+when { context.method != "GET" && context.method != "HEAD" };
+
+// A policy_only admin panel: staff, and only under /admin/.
+permit (principal in Group::"staff", action == Action::"access", resource == Resource::"admin")
+when { context.path like "/admin/*" };
+```
+
+Save one with `PUT /v1/orgs/acme/policies/office-only` and `{"text": "..."}`. Edges apply changes within a second. Before saving, `POST /v1/orgs/acme/policies/test` shows how a request would be decided and which policies decided it, with your drafts in `with_policies`. A denial is logged at the edge with the deciding policies and audited at sign-in. If an organization's policies ever fail to compile on an edge, its SSO resources are refused rather than opened.
 
 To trust `X-St-Identity` in an app, verify it against `https://auth.example.com/o/acme/jwks.json` and check `iss` (`https://auth.example.com/o/acme`), `aud` (the app's hostname) and `exp`. Signed-in users can sign out at `/.st/auth/logout` on any app.
 
@@ -241,6 +270,7 @@ For a real deployment, see `examples/edge.yaml` (ACME on a public VPS) and `exam
 | `internal/controlplane` | Control plane: admin and machine API, enrollment, config snapshots |
 | `internal/store` | SQLite schema and queries |
 | `internal/agent` | Control plane client for edges and connectors: enroll, renew, long-poll, sign-in proxy |
+| `internal/policy` | Cedar schema, built-in resource rules and the policy engine |
 | `internal/oidc` | OIDC relying party, JWT signing and verification, and a fake provider for tests |
 | `internal/api` | JSON types shared by the API, CLI and agents; allowlist signing |
 | `internal/pki` | CA, identities, certificate requests |

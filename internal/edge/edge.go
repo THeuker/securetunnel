@@ -26,6 +26,7 @@ import (
 
 	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/pki"
+	"github.com/THeuker/securetunnel/internal/policy"
 	"github.com/THeuker/securetunnel/internal/tunnel"
 )
 
@@ -59,8 +60,9 @@ type Edge struct {
 	managed     map[string]bool       // hostnames handed to ACME
 	authURL     string                // login host base URL, from the control plane
 	authHost    string
-	sessRevoked map[string]bool        // revoked session IDs
-	idKeys      map[string]identityKey // by org
+	sessRevoked map[string]bool           // revoked session IDs
+	idKeys      map[string]identityKey    // by org
+	engines     map[string]*policy.Engine // by org; nil means its policies failed to compile
 	addrs       Addrs
 	closers     []func() error
 	wg          sync.WaitGroup
@@ -201,7 +203,7 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 		if r.Type == "tcp" {
 			rt.Listen = net.JoinHostPort(e.cfg.Listen.TCPHost, fmt.Sprint(r.ListenPort))
 		}
-		rt.Access, rt.AllowEmails, rt.AllowDomains, rt.AllowGroups = r.Access, r.AllowEmails, r.AllowDomains, r.AllowGroups
+		rt.Access, rt.AllowEmails, rt.AllowDomains, rt.AllowGroups, rt.PolicyOnly = r.Access, r.AllowEmails, r.AllowDomains, r.AllowGroups, r.PolicyOnly
 		routes = append(routes, rt)
 	}
 	if err := validateRoutes(routes); err != nil {
@@ -231,10 +233,12 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 		}
 		authHost = strings.ToLower(u.Hostname())
 	}
+	engines := e.buildEngines(cfg.Routes, cfg.Policies)
 	e.mu.Lock()
 	e.version = cfg.Version
 	e.revoked = revoked
 	e.sessRevoked = sessRevoked
+	e.engines = engines
 	e.idKeys = idKeys
 	e.authURL, e.authHost = cfg.AuthURL, authHost
 	var manageAuth bool
@@ -257,6 +261,29 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 	}
 	e.log.Info("applied config", "version", cfg.Version, "routes", len(routes), "revoked_certificates", len(revoked))
 	return nil
+}
+
+// buildEngines compiles each organization's policies with its resources.
+// An organization whose set does not compile gets a nil engine, and its SSO
+// resources refuse everyone until a good config arrives.
+func (e *Edge) buildEngines(resources []api.Resource, policies []api.Policy) map[string]*policy.Engine {
+	byOrg := map[string][]api.Resource{}
+	for _, r := range resources {
+		byOrg[r.Org] = append(byOrg[r.Org], r)
+	}
+	polByOrg := map[string][]api.Policy{}
+	for _, p := range policies {
+		polByOrg[p.Org] = append(polByOrg[p.Org], p)
+	}
+	out := map[string]*policy.Engine{}
+	for org, rs := range byOrg {
+		eng, err := policy.Build(rs, polByOrg[org])
+		if err != nil {
+			e.log.Error("policies do not compile; denying the organization's sso resources", "org", org, "err", err)
+		}
+		out[org] = eng
+	}
+	return out
 }
 
 // ConfigVersion is the last control plane config version applied, or -1.

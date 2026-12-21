@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"html"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/oidc"
+	"github.com/THeuker/securetunnel/internal/policy"
 )
 
 const (
@@ -37,6 +39,7 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 	e.mu.RLock()
 	authURL, sessRevoked := e.authURL, e.sessRevoked
 	key, hasKey := e.idKeys[rt.Org]
+	eng := e.engines[rt.Org]
 	e.mu.RUnlock()
 	if e.cfg.Auth == nil || e.cfg.SessionKey == nil || authURL == "" || !hasKey {
 		authPage(w, http.StatusServiceUnavailable, "Sign-in unavailable", "This edge has no sign-in service configured.")
@@ -74,13 +77,24 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 		http.Redirect(w, req, authURL+"/auth/start?rd="+url.QueryEscape(rd), http.StatusFound)
 		return nil, false
 	}
-	res := api.Resource{AllowEmails: rt.AllowEmails, AllowDomains: rt.AllowDomains, AllowGroups: rt.AllowGroups}
-	if !res.Allows(claims.Email, claims.Groups) {
-		authPage(w, http.StatusForbidden, "No access", "You are signed in as "+firstNonEmpty(claims.Email, claims.Name, claims.Subject)+", but you do not have access to "+host+".")
+	now := time.Now()
+	if eng == nil {
+		authPage(w, http.StatusServiceUnavailable, "Access check failed", "Access rules for this organization could not be loaded.")
+		return nil, false
+	}
+	var ip netip.Addr
+	if ap, err := netip.ParseAddrPort(req.RemoteAddr); err == nil {
+		ip = ap.Addr()
+	}
+	dec := eng.Authorize(policy.Principal{ID: claims.User, Email: claims.Email, Name: claims.Name, Subject: claims.Subject, Groups: claims.Groups},
+		rt.Name, policy.Request{Method: req.Method, Path: req.URL.Path, IP: ip, Time: now})
+	if !dec.Allowed {
+		e.log.Info("access denied", "org", rt.Org, "resource", rt.Name, "user", firstNonEmpty(claims.Email, claims.Subject),
+			"method", req.Method, "path", req.URL.Path, "client", ip.String(), "policies", dec.Policies, "errors", dec.Errors)
+		authPage(w, http.StatusForbidden, "No access", "You are signed in as "+firstNonEmpty(claims.Email, claims.Name, claims.Subject)+", but you do not have access to this page on "+host+".")
 		return nil, false
 	}
 
-	now := time.Now()
 	tok, err := oidc.SignES256(key.key, key.kid, map[string]any{
 		"iss": authURL + "/o/" + rt.Org, "aud": host, "sub": claims.User, "org": rt.Org,
 		"email": claims.Email, "name": claims.Name, "groups": claims.Groups, "idp_sub": claims.Subject,

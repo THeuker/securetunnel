@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 )
@@ -65,34 +64,49 @@ type Resource struct {
 	// Access is "sso" (sign in with the organization's identity provider;
 	// the default for HTTP) or "public" (the only choice for TCP).
 	Access string `json:"access,omitempty"`
-	// With sso, a user is let in if any list matches; all empty lets in
-	// every signed-in user of the organization.
-	AllowEmails  []string  `json:"allow_emails,omitempty"`
-	AllowDomains []string  `json:"allow_domains,omitempty"`
-	AllowGroups  []string  `json:"allow_groups,omitempty"`
-	CreatedAt    time.Time `json:"created_at,omitzero"`
+	// With sso, these lists become the resource's built-in Cedar permit:
+	// a user is let in if any list matches; all empty lets in every
+	// signed-in user of the organization. See internal/policy.
+	AllowEmails  []string `json:"allow_emails,omitempty"`
+	AllowDomains []string `json:"allow_domains,omitempty"`
+	AllowGroups  []string `json:"allow_groups,omitempty"`
+	// PolicyOnly drops the built-in rule made from the allow lists: only
+	// the organization's Cedar policies can let anyone in.
+	PolicyOnly bool      `json:"policy_only,omitempty"`
+	CreatedAt  time.Time `json:"created_at,omitzero"`
 }
 
-// Allows reports whether a signed-in user may use the resource.
-func (r Resource) Allows(email string, groups []string) bool {
-	if len(r.AllowEmails) == 0 && len(r.AllowDomains) == 0 && len(r.AllowGroups) == 0 {
-		return true
-	}
-	email = strings.ToLower(email)
-	if email != "" {
-		if slices.Contains(r.AllowEmails, email) {
-			return true
-		}
-		if _, domain, ok := strings.Cut(email, "@"); ok && slices.Contains(r.AllowDomains, domain) {
-			return true
-		}
-	}
-	for _, g := range groups {
-		if slices.Contains(r.AllowGroups, g) {
-			return true
-		}
-	}
-	return false
+// Policy is an organization's Cedar policy document (one or more
+// statements).
+type Policy struct {
+	Name        string    `json:"name"`
+	Org         string    `json:"org,omitempty"`
+	Description string    `json:"description,omitempty"`
+	Text        string    `json:"text"`
+	Disabled    bool      `json:"disabled,omitempty"`
+	CreatedAt   time.Time `json:"created_at,omitzero"`
+	UpdatedAt   time.Time `json:"updated_at,omitzero"`
+}
+
+// PolicyTest asks how a request would be decided, without making it.
+type PolicyTest struct {
+	Resource string   `json:"resource"`
+	Email    string   `json:"email"`
+	Groups   []string `json:"groups,omitempty"`
+	Name     string   `json:"name,omitempty"`
+	Method   string   `json:"method,omitempty"`
+	Path     string   `json:"path,omitempty"`
+	IP       string   `json:"ip,omitempty"`
+	Time     string   `json:"time,omitempty"` // RFC 3339; default now
+	// WithPolicies are drafts evaluated as if saved, replacing saved
+	// policies of the same name.
+	WithPolicies []Policy `json:"with_policies,omitempty"`
+}
+
+type PolicyTestResult struct {
+	Allowed  bool     `json:"allowed"`
+	Policies []string `json:"policies"`
+	Errors   []string `json:"errors,omitempty"`
 }
 
 // IdentityProvider is an organization's OIDC provider. ClientSecret is
@@ -196,6 +210,8 @@ type EdgeConfig struct {
 	RevokedSessions []string `json:"revoked_sessions"`
 	// IdentityKeys sign X-ST-Identity tokens, one per organization.
 	IdentityKeys []IdentityKey `json:"identity_keys"`
+	// Policies are every organization's enabled Cedar policies.
+	Policies []Policy `json:"policies"`
 }
 
 // IdentityKey is an organization's ES256 signing key (PKCS#8 PEM).

@@ -105,6 +105,7 @@ type Route struct {
 	AllowEmails  []string `yaml:"allow_emails"`
 	AllowDomains []string `yaml:"allow_domains"`
 	AllowGroups  []string `yaml:"allow_groups"`
+	PolicyOnly   bool     `yaml:"policy_only"`
 }
 
 // AuthBackend is the control plane's sign-in service as an edge sees it.

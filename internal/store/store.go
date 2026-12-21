@@ -29,8 +29,11 @@ var schemaV1 string
 //go:embed schema_v2.sql
 var schemaV2 string
 
+//go:embed schema_v3.sql
+var schemaV3 string
+
 // migrations[i] takes the schema from version i to i+1.
-var migrations = []string{schemaV1, schemaV2}
+var migrations = []string{schemaV1, schemaV2, schemaV3}
 
 var (
 	ErrNotFound = errors.New("not found")
@@ -494,10 +497,10 @@ func (s *Store) CreateResource(ctx context.Context, org api.Organization, site a
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO resources (id, org_id, site_id, name, type, hostname, listen_port, target, scheme, server_name, insecure_skip_verify,
-			access, allow_emails, allow_domains, allow_groups, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			access, allow_emails, allow_domains, allow_groups, policy_only, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, org.ID, site.ID, r.Name, r.Type, host, port, r.Target, r.Scheme, r.ServerName, r.InsecureSkipVerify,
-		r.Access, jsonList(r.AllowEmails), jsonList(r.AllowDomains), jsonList(r.AllowGroups), r.CreatedAt.Unix())
+		r.Access, jsonList(r.AllowEmails), jsonList(r.AllowDomains), jsonList(r.AllowGroups), r.PolicyOnly, r.CreatedAt.Unix())
 	return r, mapErr(err)
 }
 
@@ -519,7 +522,7 @@ func parseList(s string) []string {
 }
 
 const resourceCols = `r.id, o.slug, s.name, r.name, r.type, r.hostname, r.listen_port, r.target, r.scheme, r.server_name, r.insecure_skip_verify,
-	r.access, r.allow_emails, r.allow_domains, r.allow_groups, r.created_at`
+	r.access, r.allow_emails, r.allow_domains, r.allow_groups, r.policy_only, r.created_at`
 
 const resourceFrom = `FROM resources r JOIN organizations o ON o.id = r.org_id JOIN sites s ON s.id = r.site_id`
 
@@ -533,7 +536,7 @@ func scanResources(rows *sql.Rows) ([]api.Resource, error) {
 		var created int64
 		var emails, domains, groups string
 		if err := rows.Scan(&r.ID, &r.Org, &r.Site, &r.Name, &r.Type, &host, &port, &r.Target, &r.Scheme, &r.ServerName, &r.InsecureSkipVerify,
-			&r.Access, &emails, &domains, &groups, &created); err != nil {
+			&r.Access, &emails, &domains, &groups, &r.PolicyOnly, &created); err != nil {
 			return nil, err
 		}
 		r.Hostname, r.ListenPort, r.CreatedAt = host.String, int(port.Int64), unix(created)
