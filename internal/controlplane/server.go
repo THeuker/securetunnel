@@ -1,0 +1,429 @@
+// Package controlplane owns SecureTunnel's state and hands out identity and
+// config. It serves an admin API (bearer tokens) and a machine API (one-time
+// enrollment tokens, then mutual TLS) on one HTTPS port. Edges and connectors
+// long-poll it for config; it is never on the request path.
+package controlplane
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/THeuker/securetunnel/internal/api"
+	"github.com/THeuker/securetunnel/internal/pki"
+	"github.com/THeuker/securetunnel/internal/store"
+)
+
+// Config is the control plane's configuration.
+type Config struct {
+	// DataDir holds the database and the bootstrap admin token.
+	DataDir string `yaml:"data_dir"`
+	// Listen is the HTTPS address of the API.
+	Listen string `yaml:"listen"`
+	// Hostnames go on the API's server certificate, signed by the internal CA.
+	Hostnames []string `yaml:"hostnames"`
+	// EdgeAddress is the host:port connectors are told to dial.
+	EdgeAddress string `yaml:"edge_address"`
+	// CertLifetime is the lifetime of connector and edge client certificates.
+	CertLifetime time.Duration `yaml:"cert_lifetime"`
+	// TokenLifetime is how long an enrollment token stays valid.
+	TokenLifetime time.Duration `yaml:"token_lifetime"`
+}
+
+func (c *Config) setDefaults() error {
+	if c.DataDir == "" {
+		c.DataDir = "data"
+	}
+	if c.Listen == "" {
+		c.Listen = ":9443"
+	}
+	if len(c.Hostnames) == 0 {
+		c.Hostnames = []string{"localhost", "127.0.0.1"}
+	}
+	if c.EdgeAddress == "" {
+		return errors.New("edge_address is required: the host:port connectors dial")
+	}
+	if c.CertLifetime <= 0 {
+		c.CertLifetime = 24 * time.Hour
+	}
+	if c.TokenLifetime <= 0 {
+		c.TokenLifetime = time.Hour
+	}
+	return nil
+}
+
+// Server is a running control plane.
+type Server struct {
+	cfg     Config
+	log     *slog.Logger
+	store   *store.Store
+	ca      *pki.CA
+	signKey ed25519.PrivateKey
+	caPool  *x509.CertPool
+	notify  *notifier
+
+	httpSrv *http.Server
+	mu      sync.Mutex
+	addr    string
+	// AdminTokenFile is where the bootstrap admin token was written, if it
+	// was created on this start.
+	AdminTokenFile string
+}
+
+// Open loads or initializes state in cfg.DataDir.
+func Open(cfg Config, log *slog.Logger) (*Server, error) {
+	if err := cfg.setDefaults(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return nil, err
+	}
+	st, err := store.Open(filepath.Join(cfg.DataDir, "securetunnel.db"))
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	s := &Server{cfg: cfg, log: log, store: st}
+	ctx := context.Background()
+	if err := s.loadOrCreateKeys(ctx); err != nil {
+		st.Close()
+		return nil, err
+	}
+	if err := s.bootstrapAdminToken(ctx); err != nil {
+		st.Close()
+		return nil, err
+	}
+	v, err := st.ConfigVersion(ctx)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	s.notify = newNotifier(v)
+	return s, nil
+}
+
+// loadOrCreateKeys loads the CA and the config signing key, creating them on
+// first start. They are stored in the database; a KMS or HSM is phase 2.
+func (s *Server) loadOrCreateKeys(ctx context.Context) error {
+	caCert, err := s.store.GetMeta(ctx, "ca_cert")
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		ca, err := pki.NewCA("SecureTunnel CA")
+		if err != nil {
+			return err
+		}
+		keyPEM, err := ca.KeyPEM()
+		if err != nil {
+			return err
+		}
+		if err := s.store.SetMeta(ctx, "ca_cert", string(ca.CertPEM)); err != nil {
+			return err
+		}
+		if err := s.store.SetMeta(ctx, "ca_key", string(keyPEM)); err != nil {
+			return err
+		}
+		s.ca = ca
+		s.log.Info("created certificate authority")
+	case err != nil:
+		return err
+	default:
+		caKey, err := s.store.GetMeta(ctx, "ca_key")
+		if err != nil {
+			return err
+		}
+		if s.ca, err = pki.ParseCA([]byte(caCert), []byte(caKey)); err != nil {
+			return err
+		}
+	}
+	s.caPool = x509.NewCertPool()
+	s.caPool.AddCert(s.ca.Cert)
+
+	seed, err := s.store.GetMeta(ctx, "signing_seed")
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		b := make([]byte, ed25519.SeedSize)
+		if _, err := rand.Read(b); err != nil {
+			return err
+		}
+		if err := s.store.SetMeta(ctx, "signing_seed", base64.StdEncoding.EncodeToString(b)); err != nil {
+			return err
+		}
+		s.signKey = ed25519.NewKeyFromSeed(b)
+	case err != nil:
+		return err
+	default:
+		b, err := base64.StdEncoding.DecodeString(seed)
+		if err != nil || len(b) != ed25519.SeedSize {
+			return errors.New("stored signing key is corrupt")
+		}
+		s.signKey = ed25519.NewKeyFromSeed(b)
+	}
+	return nil
+}
+
+// bootstrapAdminToken creates the first admin API token on first start and
+// writes it to a file only the owner can read.
+func (s *Server) bootstrapAdminToken(ctx context.Context) error {
+	done, err := s.store.GetMeta(ctx, "bootstrapped")
+	if err == nil && done == "1" {
+		return nil
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	tok, err := s.store.CreateAPIToken(ctx, "bootstrap-admin")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.cfg.DataDir, "admin-token")
+	if err := os.WriteFile(path, []byte(tok+"\n"), 0o600); err != nil {
+		return err
+	}
+	s.AdminTokenFile = path
+	s.log.Info("created bootstrap admin API token", "file", path)
+	return s.store.SetMeta(ctx, "bootstrapped", "1")
+}
+
+// CAPEM is the CA certificate that signs connector and edge certificates and
+// the API's own server certificate.
+func (s *Server) CAPEM() []byte { return s.ca.CertPEM }
+
+// CAPin is the SHA-256 of the CA certificate, given to enrolling agents.
+func (s *Server) CAPin() string {
+	h := sha256.Sum256(s.ca.Cert.Raw)
+	return hex.EncodeToString(h[:])
+}
+
+// CAPool trusts the control plane's CA.
+func (s *Server) CAPool() *x509.CertPool { return s.caPool }
+
+// InternalCertificates returns a GetCertificate function that issues server
+// certificates from the internal CA on demand, by SNI name. It is for an
+// embedded edge in development and tests (tls.mode internal); browsers do
+// not trust these certificates.
+func (s *Server) InternalCertificates() func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	var mu sync.Mutex
+	cache := map[string]*tls.Certificate{}
+	return func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		name := strings.ToLower(h.ServerName)
+		if name == "" {
+			name = "localhost"
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if c := cache[name]; c != nil && time.Until(c.Leaf.NotAfter) > 24*time.Hour {
+			return c, nil
+		}
+		if len(cache) >= 1000 {
+			clear(cache)
+		}
+		certPEM, keyPEM, err := s.ca.IssueServer([]string{name}, 30*24*time.Hour)
+		if err != nil {
+			return nil, err
+		}
+		c, err := tls.X509KeyPair(certPEM, keyPEM)
+		if err != nil {
+			return nil, err
+		}
+		cache[name] = &c
+		return &c, nil
+	}
+}
+
+// SigningPublicKey verifies signed allowlists.
+func (s *Server) SigningPublicKey() ed25519.PublicKey { return s.signKey.Public().(ed25519.PublicKey) }
+
+// Addr is the bound API address after Start.
+func (s *Server) Addr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.addr
+}
+
+// Start binds the API port and serves in the background.
+func (s *Server) Start() error {
+	certPEM, keyPEM, err := s.ca.IssueServer(s.cfg.Hostnames, 30*24*time.Hour)
+	if err != nil {
+		return err
+	}
+	// Send the CA with the leaf: enrolling agents check it against the pin
+	// printed with their token.
+	cert, err := tls.X509KeyPair(append(certPEM, s.ca.CertPEM...), keyPEM)
+	if err != nil {
+		return err
+	}
+	tc := &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{cert},
+		// Machines present client certificates; admins use bearer tokens.
+		ClientAuth: tls.VerifyClientCertIfGiven,
+		ClientCAs:  s.caPool,
+	}
+	ln, err := net.Listen("tcp", s.cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("listen control plane: %w", err)
+	}
+	s.mu.Lock()
+	s.addr = ln.Addr().String()
+	s.mu.Unlock()
+	s.httpSrv = &http.Server{
+		Handler:           s.routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelDebug),
+	}
+	go func() {
+		if err := s.httpSrv.Serve(tls.NewListener(ln, tc)); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.log.Error("control plane API stopped", "err", err)
+		}
+	}()
+	s.log.Info("control plane listening", "addr", s.addr)
+	return nil
+}
+
+// Close stops the API and closes the database.
+func (s *Server) Close() error {
+	if s.httpSrv != nil {
+		s.httpSrv.Close()
+	}
+	return s.store.Close()
+}
+
+// changed records a config-affecting change and wakes long-polls.
+func (s *Server) changed(ctx context.Context) {
+	v, err := s.store.BumpConfigVersion(ctx)
+	if err != nil {
+		s.log.Error("bump config version", "err", err)
+		return
+	}
+	s.notify.publish(v)
+}
+
+// EdgeConfig builds the current edge config snapshot.
+func (s *Server) EdgeConfig(ctx context.Context) (api.EdgeConfig, error) {
+	v, err := s.store.ConfigVersion(ctx)
+	if err != nil {
+		return api.EdgeConfig{}, err
+	}
+	routes, err := s.store.AllResources(ctx)
+	if err != nil {
+		return api.EdgeConfig{}, err
+	}
+	revoked, err := s.store.RevokedSerials(ctx)
+	if err != nil {
+		return api.EdgeConfig{}, err
+	}
+	return api.EdgeConfig{Version: v, Routes: routes, RevokedSerials: revoked}, nil
+}
+
+// WatchEdgeConfig calls apply with the current edge config and again after
+// every change, until ctx ends. An edge embedded in the same process uses it
+// instead of the HTTP long-poll.
+func (s *Server) WatchEdgeConfig(ctx context.Context, apply func(api.EdgeConfig) error) {
+	var last int64 = -1
+	for ctx.Err() == nil {
+		cfg, err := s.EdgeConfig(ctx)
+		if err != nil {
+			s.log.Error("build edge config", "err", err)
+			time.Sleep(time.Second)
+			continue
+		}
+		if cfg.Version != last {
+			if err := apply(cfg); err != nil {
+				s.log.Error("embedded edge rejected config", "err", err)
+			}
+			last = cfg.Version
+		}
+		s.notify.wait(ctx, last, time.Hour)
+	}
+}
+
+// --- notifier ---
+
+// notifier wakes long-polls when the config version moves.
+type notifier struct {
+	mu      sync.Mutex
+	version int64
+	ch      chan struct{}
+}
+
+func newNotifier(v int64) *notifier { return &notifier{version: v, ch: make(chan struct{})} }
+
+func (n *notifier) publish(v int64) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if v > n.version {
+		n.version = v
+		close(n.ch)
+		n.ch = make(chan struct{})
+	}
+}
+
+// wait returns once the version is newer than after, ctx ends, or timeout.
+func (n *notifier) wait(ctx context.Context, after int64, timeout time.Duration) int64 {
+	n.mu.Lock()
+	if n.version > after {
+		v := n.version
+		n.mu.Unlock()
+		return v
+	}
+	ch := n.ch
+	n.mu.Unlock()
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case <-ch:
+	case <-ctx.Done():
+	case <-t.C:
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.version
+}
+
+// --- JSON helpers ---
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, api.Error{Error: msg})
+}
+
+func readJSON(r *http.Request, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("invalid JSON body: %w", err)
+	}
+	return nil
+}
+
+// storeErr maps store errors to HTTP status codes.
+func storeErr(w http.ResponseWriter, err error, what string) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeErr(w, http.StatusNotFound, what+" not found")
+	case errors.Is(err, store.ErrConflict):
+		writeErr(w, http.StatusConflict, what+" already exists or conflicts with an existing one")
+	default:
+		writeErr(w, http.StatusInternalServerError, "internal error")
+	}
+}

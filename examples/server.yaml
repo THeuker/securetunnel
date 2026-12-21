@@ -1,0 +1,19 @@
+# Control plane with an embedded edge, for a single-server install or local
+# development. Start with: st server -config server.yaml
+data_dir: data                 # database, CA and the bootstrap admin token
+listen: ":9443"                # admin and machine API (HTTPS, internal CA)
+hostnames: [localhost, 127.0.0.1, cp.example.com]
+edge_address: "edge.example.com:443"   # what enrolled connectors dial
+cert_lifetime: 24h             # connector and edge certificates
+token_lifetime: 1h             # one-time enrollment tokens
+
+# Optional. Leave out to run edges separately ("st edge enroll").
+edge:
+  hostname: edge.example.com
+  listen:
+    https: ":443"
+    http: ":80"
+  tls:
+    mode: acme                 # acme, files, or internal (development only)
+    acme:
+      email: admin@example.com

@@ -20,6 +20,7 @@ import (
 	"github.com/caddyserver/certmagic"
 	"github.com/quic-go/quic-go"
 
+	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/pki"
 	"github.com/THeuker/securetunnel/internal/tunnel"
 )
@@ -29,7 +30,7 @@ type Addrs struct {
 	HTTPS string
 	QUIC  string // empty when QUIC is off
 	HTTP  string
-	TCP   map[string]string // route name -> address
+	TCP   map[string]string // route name ("org/name" outside the default org) -> address
 }
 
 // Edge serves browsers and connectors.
@@ -43,13 +44,24 @@ type Edge struct {
 	tunnelTLS    *tls.Config
 	magic        *certmagic.Config
 
-	routes map[string]*httpRoute // by hostname
-
-	mu        sync.Mutex
+	mu        sync.RWMutex
+	started   bool
+	ctx       context.Context       // from Start, for TCP routes and ACME
+	routes    map[string]*httpRoute // by hostname
+	tcp       map[string]*tcpRoute  // by route key
+	pending   []Route               // routes to apply when Start runs
+	revoked   map[string]bool       // hex serials
+	version   int64                 // last applied control plane config
+	managed   map[string]bool       // hostnames handed to ACME
 	addrs     Addrs
 	closers   []func() error
 	wg        sync.WaitGroup
 	closeOnce sync.Once
+}
+
+type tcpRoute struct {
+	route Route
+	ln    net.Listener
 }
 
 // New validates cfg and prepares TLS. It does not bind any ports.
@@ -57,19 +69,35 @@ func New(cfg Config, log *slog.Logger) (*Edge, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	e := &Edge{cfg: cfg, log: log, reg: newRegistry(), routes: map[string]*httpRoute{}}
-
-	caPEM, err := os.ReadFile(cfg.ConnectorCA)
-	if err != nil {
-		return nil, fmt.Errorf("connector_ca: %w", err)
+	e := &Edge{
+		cfg: cfg, log: log, reg: newRegistry(),
+		routes: map[string]*httpRoute{}, tcp: map[string]*tcpRoute{},
+		revoked: map[string]bool{}, managed: map[string]bool{}, version: -1,
+		pending: cfg.Routes,
 	}
-	e.connectorCAs = x509.NewCertPool()
-	if !e.connectorCAs.AppendCertsFromPEM(caPEM) {
-		return nil, fmt.Errorf("connector_ca %s: no certificates", cfg.ConnectorCA)
+
+	if cfg.ConnectorCAPool != nil {
+		e.connectorCAs = cfg.ConnectorCAPool
+	} else {
+		caPEM, err := os.ReadFile(cfg.ConnectorCA)
+		if err != nil {
+			return nil, fmt.Errorf("connector_ca: %w", err)
+		}
+		e.connectorCAs = x509.NewCertPool()
+		if !e.connectorCAs.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("connector_ca %s: no certificates", cfg.ConnectorCA)
+		}
 	}
 
 	var getCert func(*tls.ClientHelloInfo) (*tls.Certificate, error)
 	switch cfg.TLS.Mode {
+	case "internal":
+		getCert = cfg.GetCertificate
+		e.browserTLS = &tls.Config{
+			MinVersion:     tls.VersionTLS12,
+			GetCertificate: getCert,
+			NextProtos:     []string{"h2", "http/1.1"},
+		}
 	case "files":
 		cert, err := tls.LoadX509KeyPair(cfg.TLS.CertFile, cfg.TLS.KeyFile)
 		if err != nil {
@@ -101,26 +129,16 @@ func New(cfg Config, log *slog.Logger) (*Edge, error) {
 		ClientCAs:      e.connectorCAs,
 		NextProtos:     []string{tunnel.ALPN},
 	}
-
-	for _, r := range cfg.Routes {
-		if r.Type == "http" {
-			e.routes[r.Hostname] = e.newHTTPRoute(r)
-		}
-	}
 	return e, nil
 }
 
 // Start binds all listeners and serves in the background.
 func (e *Edge) Start(ctx context.Context) error {
-	if e.magic != nil {
-		names := []string{}
-		if e.cfg.Hostname != "" {
-			names = append(names, e.cfg.Hostname)
-		}
-		for h := range e.routes {
-			names = append(names, h)
-		}
-		if err := e.magic.ManageAsync(ctx, names); err != nil {
+	e.mu.Lock()
+	e.ctx = ctx
+	e.mu.Unlock()
+	if e.magic != nil && e.cfg.Hostname != "" {
+		if err := e.magic.ManageAsync(ctx, []string{e.cfg.Hostname}); err != nil {
 			return fmt.Errorf("acme: %w", err)
 		}
 	}
@@ -136,13 +154,132 @@ func (e *Edge) Start(ctx context.Context) error {
 		e.Close()
 		return err
 	}
-	for _, r := range e.cfg.Routes {
-		if r.Type == "tcp" {
-			if err := e.startTCPRoute(ctx, r); err != nil {
-				e.Close()
-				return err
-			}
+	e.mu.Lock()
+	e.started = true
+	pending := e.pending
+	e.mu.Unlock()
+	// Static routes must all come up; pushed routes are applied best effort.
+	if err := e.setRoutes(pending, true); err != nil {
+		e.Close()
+		return err
+	}
+	return nil
+}
+
+// Apply installs a config snapshot from the control plane: routes, TCP
+// listeners and revoked certificates. Older or repeated versions are ignored.
+// A TCP route whose port cannot be bound is logged and skipped. An invalid
+// snapshot is rejected whole and the edge keeps serving the previous one.
+func (e *Edge) Apply(cfg api.EdgeConfig) error {
+	e.mu.Lock()
+	if cfg.Version <= e.version {
+		e.mu.Unlock()
+		return nil
+	}
+	e.mu.Unlock()
+
+	routes := make([]Route, 0, len(cfg.Routes))
+	for _, r := range cfg.Routes {
+		rt := Route{
+			Name: r.Name, Org: r.Org, Type: r.Type, Hostname: r.Hostname, Site: r.Site, Target: r.Target,
+			Scheme: r.Scheme, ServerName: r.ServerName, InsecureSkipVerify: r.InsecureSkipVerify,
 		}
+		if r.Type == "tcp" {
+			rt.Listen = net.JoinHostPort(e.cfg.Listen.TCPHost, fmt.Sprint(r.ListenPort))
+		}
+		routes = append(routes, rt)
+	}
+	if err := validateRoutes(routes); err != nil {
+		return fmt.Errorf("config version %d: %w", cfg.Version, err)
+	}
+	revoked := make(map[string]bool, len(cfg.RevokedSerials))
+	for _, s := range cfg.RevokedSerials {
+		revoked[s] = true
+	}
+	e.mu.Lock()
+	e.version = cfg.Version
+	e.revoked = revoked
+	e.mu.Unlock()
+	if err := e.setRoutes(routes, false); err != nil {
+		e.log.Error("apply routes", "err", err)
+	}
+	if n := e.reg.closeWhere(func(en *entry) bool { return revoked[en.serial] }); n > 0 {
+		e.log.Warn("dropped tunnels of revoked connectors", "tunnels", n)
+	}
+	e.log.Info("applied config", "version", cfg.Version, "routes", len(routes), "revoked_certificates", len(revoked))
+	return nil
+}
+
+// ConfigVersion is the last control plane config version applied, or -1.
+func (e *Edge) ConfigVersion() int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.version
+}
+
+// setRoutes swaps in a new route set. Unchanged routes keep their proxy (and
+// its idle upstream streams) and their TCP listener.
+func (e *Edge) setRoutes(routes []Route, strict bool) error {
+	e.mu.Lock()
+	if !e.started {
+		e.pending = routes
+		e.mu.Unlock()
+		return nil
+	}
+	ctx := e.ctx
+	httpRoutes := make(map[string]*httpRoute, len(routes))
+	want := map[string]Route{}
+	var newHosts []string
+	for _, r := range routes {
+		switch r.Type {
+		case "http":
+			if old := e.routes[r.Hostname]; old != nil && old.Route == r {
+				httpRoutes[r.Hostname] = old
+			} else {
+				httpRoutes[r.Hostname] = e.newHTTPRoute(r)
+			}
+			if e.magic != nil && !e.managed[r.Hostname] {
+				e.managed[r.Hostname] = true
+				newHosts = append(newHosts, r.Hostname)
+			}
+		case "tcp":
+			want[r.key()] = r
+		}
+	}
+	e.routes = httpRoutes
+	var stop []*tcpRoute
+	var start []Route
+	for k, tr := range e.tcp {
+		if r, ok := want[k]; !ok || r != tr.route {
+			stop = append(stop, tr)
+			delete(e.tcp, k)
+			delete(e.addrs.TCP, tr.route.displayName())
+		}
+	}
+	for k, r := range want {
+		if _, ok := e.tcp[k]; !ok {
+			start = append(start, r)
+		}
+	}
+	e.mu.Unlock()
+
+	for _, tr := range stop {
+		tr.ln.Close()
+	}
+	var errs []error
+	for _, r := range start {
+		if err := e.startTCPRoute(ctx, r); err != nil {
+			e.log.Error("tcp route not started", "route", r.displayName(), "err", err)
+			errs = append(errs, err)
+		}
+	}
+	if len(newHosts) > 0 {
+		if err := e.magic.ManageAsync(ctx, newHosts); err != nil {
+			e.log.Error("acme", "hosts", newHosts, "err", err)
+		}
+	}
+	if strict {
+		return errors.Join(errs...)
 	}
 	return nil
 }
@@ -153,7 +290,7 @@ func (e *Edge) Run(ctx context.Context) error {
 		return err
 	}
 	a := e.Addrs()
-	e.log.Info("edge listening", "https", a.HTTPS, "quic", a.QUIC, "http", a.HTTP, "routes", len(e.cfg.Routes))
+	e.log.Info("edge listening", "https", a.HTTPS, "quic", a.QUIC, "http", a.HTTP)
 	<-ctx.Done()
 	e.Close()
 	return nil
@@ -171,8 +308,8 @@ func (e *Edge) Addrs() Addrs {
 	return a
 }
 
-// Connectors lists the live tunnels for site.
-func (e *Edge) Connectors(site string) []ConnectorInfo { return e.reg.list(site) }
+// Connectors lists the live tunnels for an organization's site.
+func (e *Edge) Connectors(org, site string) []ConnectorInfo { return e.reg.list(siteKey(org, site)) }
 
 // Close stops all listeners and tunnels.
 func (e *Edge) Close() {
@@ -313,7 +450,8 @@ func (e *Edge) startTCPRoute(ctx context.Context, r Route) error {
 	if e.addrs.TCP == nil {
 		e.addrs.TCP = map[string]string{}
 	}
-	e.addrs.TCP[r.Name] = ln.Addr().String()
+	e.addrs.TCP[r.displayName()] = ln.Addr().String()
+	e.tcp[r.key()] = &tcpRoute{route: r, ln: ln}
 	e.mu.Unlock()
 	e.addCloser(ln.Close)
 	e.wg.Add(1)
@@ -326,16 +464,16 @@ func (e *Edge) startTCPRoute(ctx context.Context, r Route) error {
 			}
 			go func() {
 				dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-				st, err := e.reg.dial(dctx, r.Site, r.Name, r.Target)
+				st, err := e.reg.dial(dctx, siteKey(r.Org, r.Site), r.Name, r.Target)
 				cancel()
 				if err != nil {
-					e.log.Warn("tcp route dial failed", "route", r.Name, "client", c.RemoteAddr().String(), "err", err)
+					e.log.Warn("tcp route dial failed", "route", r.displayName(), "client", c.RemoteAddr().String(), "err", err)
 					c.Close()
 					return
 				}
 				start := time.Now()
 				tunnel.Pipe(c, st)
-				e.log.Info("tcp", "route", r.Name, "client", c.RemoteAddr().String(), "duration", time.Since(start).Round(time.Millisecond))
+				e.log.Info("tcp", "route", r.displayName(), "client", c.RemoteAddr().String(), "duration", time.Since(start).Round(time.Millisecond))
 			}()
 		}
 	}()
@@ -360,21 +498,54 @@ func (e *Edge) serveTunnel(sess tunnel.Session, state tls.ConnectionState) {
 		sess.Close()
 		return
 	}
-	site, name, err := pki.ConnectorIdentity(state.VerifiedChains[0][0])
+	cert := state.VerifiedChains[0][0]
+	id, err := pki.ParseIdentity(cert)
+	if err == nil && id.Kind != pki.KindConnector {
+		err = fmt.Errorf("certificate is for an %s, not a connector", id.Kind)
+	}
 	if err != nil {
 		e.log.Warn("tunnel rejected", "remote", sess.RemoteAddr().String(), "err", err)
 		sess.Close()
 		return
 	}
+	serial := pki.SerialHex(cert)
+	e.mu.Lock()
+	revoked := e.revoked[serial]
+	e.mu.Unlock()
+	if revoked {
+		e.log.Warn("tunnel rejected: certificate revoked", "connector", id.String(), "remote", sess.RemoteAddr().String())
+		sess.Close()
+		return
+	}
+	key := siteKey(id.Org, id.Site)
 	en := &entry{
-		info: ConnectorInfo{Site: site, Name: name, Transport: sess.Transport(), Remote: sess.RemoteAddr().String(), Since: time.Now()},
-		sess: sess,
+		info:   ConnectorInfo{Org: id.Org, Site: id.Site, Name: id.Name, Transport: sess.Transport(), Remote: sess.RemoteAddr().String(), Since: time.Now()},
+		sess:   sess,
+		key:    key,
+		serial: serial,
 	}
 	e.reg.add(en)
-	e.log.Info("connector online", "site", site, "connector", name, "transport", sess.Transport(), "remote", en.info.Remote, "tunnels", len(e.reg.list(site)))
+	// A revocation may have landed between the check and add.
+	e.mu.Lock()
+	revoked = e.revoked[serial]
+	e.mu.Unlock()
+	if revoked {
+		sess.Close()
+	}
+	e.log.Info("connector online", "connector", id.String(), "transport", sess.Transport(), "remote", en.info.Remote, "tunnels", len(e.reg.list(key)))
 	<-sess.Done()
 	e.reg.remove(en)
-	e.log.Info("connector offline", "site", site, "connector", name, "transport", sess.Transport(), "uptime", time.Since(en.info.Since).Round(time.Second))
+	e.log.Info("connector offline", "connector", id.String(), "transport", sess.Transport(), "uptime", time.Since(en.info.Since).Round(time.Second))
+}
+
+func siteKey(org, site string) string { return org + "/" + site }
+
+// displayName is the route's name in logs and Addrs: bare in the default org.
+func (r Route) displayName() string {
+	if r.Org == "" || r.Org == pki.DefaultOrg {
+		return r.Name
+	}
+	return r.Org + "/" + r.Name
 }
 
 func hostOnly(hostport string) string {

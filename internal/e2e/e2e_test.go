@@ -108,7 +108,7 @@ func (v *env) startConnector(o connOpts, wantOnline bool) {
 	if signer == nil {
 		signer = v.ca
 	}
-	crt, key, err := signer.IssueConnector(o.site, o.name, time.Hour)
+	crt, key, err := signer.IssueConnector(pki.DefaultOrg, o.site, o.name, time.Hour)
 	if err != nil {
 		v.t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func (v *env) startConnector(o connOpts, wantOnline bool) {
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		for _, ci := range v.edge.Connectors(o.site) {
+		for _, ci := range v.edge.Connectors(pki.DefaultOrg, o.site) {
 			if ci.Name == o.name {
 				return
 			}
@@ -190,7 +190,7 @@ func TestHTTPOverEachTransport(t *testing.T) {
 			v := newEnv(t, []edge.Route{{Name: "app", Hostname: "app.test", Site: "home", Target: target}}, true)
 			v.startConnector(connOpts{site: "home", name: "c1", transport: transport, allow: []string{target}}, true)
 
-			if got := v.edge.Connectors("home")[0].Transport; got != transport {
+			if got := v.edge.Connectors(pki.DefaultOrg, "home")[0].Transport; got != transport {
 				t.Fatalf("tunnel transport = %s, want %s", got, transport)
 			}
 			for _, h2 := range []bool{false, true} {
@@ -227,7 +227,7 @@ func TestAutoFallsBackToTCPWhenQUICIsBlocked(t *testing.T) {
 	_, target := origin(t)
 	v := newEnv(t, []edge.Route{{Name: "app", Hostname: "app.test", Site: "home", Target: target}}, false)
 	v.startConnector(connOpts{site: "home", name: "c1", transport: "auto", allow: []string{target}}, true)
-	if got := v.edge.Connectors("home")[0].Transport; got != tunnel.TransportTCP {
+	if got := v.edge.Connectors(pki.DefaultOrg, "home")[0].Transport; got != tunnel.TransportTCP {
 		t.Fatalf("transport = %s, want tcp", got)
 	}
 	if code, _, _ := get(t, v.client(false), "https://app.test/"); code != 200 {
@@ -358,7 +358,7 @@ func TestConnectorFromForeignCAIsRejected(t *testing.T) {
 		v.startConnector(connOpts{site: "home", name: "rogue-" + tr, transport: tr, allow: []string{"127.0.0.1:1"}, ca: rogue}, false)
 	}
 	time.Sleep(1500 * time.Millisecond)
-	if n := len(v.edge.Connectors("home")); n != 0 {
+	if n := len(v.edge.Connectors(pki.DefaultOrg, "home")); n != 0 {
 		t.Fatalf("%d rogue connectors registered", n)
 	}
 }
@@ -368,7 +368,7 @@ func TestFailoverBetweenConnectors(t *testing.T) {
 	v := newEnv(t, []edge.Route{{Name: "app", Hostname: "app.test", Site: "home", Target: target}}, true)
 	v.startConnector(connOpts{site: "home", name: "c1", allow: []string{target}}, true)
 	v.startConnector(connOpts{site: "home", name: "c2", allow: []string{target}}, true)
-	if n := len(v.edge.Connectors("home")); n != 2 {
+	if n := len(v.edge.Connectors(pki.DefaultOrg, "home")); n != 2 {
 		t.Fatalf("%d tunnels, want 2", n)
 	}
 	c := v.client(false)

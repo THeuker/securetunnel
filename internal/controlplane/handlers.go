@@ -1,0 +1,614 @@
+package controlplane
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/base64"
+	"errors"
+	"net"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/THeuker/securetunnel/internal/api"
+	"github.com/THeuker/securetunnel/internal/pki"
+	"github.com/THeuker/securetunnel/internal/store"
+)
+
+func (s *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+
+	// Admin API: bearer token.
+	a := func(pattern string, h func(http.ResponseWriter, *http.Request, string)) {
+		mux.HandleFunc(pattern, s.adminAuth(h))
+	}
+	a("GET /v1/orgs", s.listOrgs)
+	a("POST /v1/orgs", s.createOrg)
+	a("GET /v1/orgs/{org}", s.getOrg)
+	a("GET /v1/orgs/{org}/sites", s.listSites)
+	a("POST /v1/orgs/{org}/sites", s.createSite)
+	a("POST /v1/orgs/{org}/sites/{site}/enrollment-tokens", s.createConnectorToken)
+	a("GET /v1/orgs/{org}/sites/{site}/connectors", s.listConnectors)
+	a("DELETE /v1/orgs/{org}/sites/{site}/connectors/{name}", s.revokeConnector)
+	a("GET /v1/orgs/{org}/resources", s.listResources)
+	a("POST /v1/orgs/{org}/resources", s.createResource)
+	a("DELETE /v1/orgs/{org}/resources/{name}", s.deleteResource)
+	a("GET /v1/orgs/{org}/audit", s.listOrgAudit)
+	a("GET /v1/audit", s.listAudit)
+	a("GET /v1/edges", s.listEdges)
+	a("POST /v1/edges/enrollment-tokens", s.createEdgeToken)
+	a("DELETE /v1/edges/{name}", s.revokeEdge)
+
+	// Machine API.
+	mux.HandleFunc("POST /v1/enroll", s.enroll)
+	mux.HandleFunc("POST /v1/renew", s.machineAuth(s.renew))
+	mux.HandleFunc("GET /v1/edge/config", s.machineAuth(s.edgeConfig))
+	mux.HandleFunc("GET /v1/connector/allowlist", s.machineAuth(s.connectorAllowlist))
+	return mux
+}
+
+// --- authentication ---
+
+func (s *Server) adminAuth(h func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || tok == "" {
+			writeErr(w, http.StatusUnauthorized, "missing bearer token")
+			return
+		}
+		name, err := s.store.CheckAPIToken(r.Context(), tok)
+		if err != nil {
+			writeErr(w, http.StatusUnauthorized, "invalid token")
+			return
+		}
+		h(w, r, "api:"+name)
+	}
+}
+
+// machine is an authenticated edge or connector.
+type machine struct {
+	id        pki.Identity
+	subjectID string // database ID of the connector or edge
+	orgID     string
+	siteID    string
+	cert      *x509.Certificate
+}
+
+// machineAuth requires a client certificate from the CA whose subject is
+// still active.
+func (s *Server) machineAuth(h func(http.ResponseWriter, *http.Request, machine)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+			writeErr(w, http.StatusUnauthorized, "client certificate required")
+			return
+		}
+		cert := r.TLS.VerifiedChains[0][0]
+		id, err := pki.ParseIdentity(cert)
+		if err != nil {
+			writeErr(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+		m := machine{id: id, cert: cert}
+		switch id.Kind {
+		case pki.KindConnector:
+			ref, err := s.store.GetConnector(r.Context(), id.Org, id.Site, id.Name)
+			if err != nil || ref.Status != "active" {
+				writeErr(w, http.StatusForbidden, "connector is not active")
+				return
+			}
+			m.subjectID, m.orgID, m.siteID = ref.ID, ref.OrgID, ref.SiteID
+		case pki.KindEdge:
+			eid, status, err := s.store.GetEdge(r.Context(), id.Name)
+			if err != nil || status != "active" {
+				writeErr(w, http.StatusForbidden, "edge is not active")
+				return
+			}
+			m.subjectID = eid
+		}
+		// The subject may be active again after re-enrolling; certificates
+		// from before a revocation stay refused.
+		if ok, err := s.store.CertificateUsable(r.Context(), pki.SerialHex(cert), id.Kind, m.subjectID); err != nil || !ok {
+			writeErr(w, http.StatusForbidden, "certificate is revoked or unknown")
+			return
+		}
+		h(w, r, m)
+	}
+}
+
+// --- organizations and sites ---
+
+func (s *Server) org(w http.ResponseWriter, r *http.Request) (api.Organization, bool) {
+	o, err := s.store.GetOrg(r.Context(), r.PathValue("org"))
+	if err != nil {
+		storeErr(w, err, "organization")
+		return o, false
+	}
+	return o, true
+}
+
+func (s *Server) site(w http.ResponseWriter, r *http.Request, o api.Organization) (api.Site, bool) {
+	st, err := s.store.GetSite(r.Context(), o, r.PathValue("site"))
+	if err != nil {
+		storeErr(w, err, "site")
+		return st, false
+	}
+	return st, true
+}
+
+func (s *Server) listOrgs(w http.ResponseWriter, r *http.Request, _ string) {
+	orgs, err := s.store.ListOrgs(r.Context())
+	if err != nil {
+		storeErr(w, err, "organization")
+		return
+	}
+	writeJSON(w, http.StatusOK, orgs)
+}
+
+func (s *Server) createOrg(w http.ResponseWriter, r *http.Request, actor string) {
+	var in api.Organization
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !pki.ValidName(in.Slug) {
+		writeErr(w, http.StatusBadRequest, "slug must be lowercase letters, digits and dashes, up to 63 characters")
+		return
+	}
+	if in.Name == "" {
+		in.Name = in.Slug
+	}
+	o, err := s.store.CreateOrg(r.Context(), in.Slug, in.Name)
+	if err != nil {
+		storeErr(w, err, "organization")
+		return
+	}
+	s.audit(r.Context(), actor, o.ID, "org.create", o.Slug, "")
+	writeJSON(w, http.StatusCreated, o)
+}
+
+func (s *Server) getOrg(w http.ResponseWriter, r *http.Request, _ string) {
+	if o, ok := s.org(w, r); ok {
+		writeJSON(w, http.StatusOK, o)
+	}
+}
+
+func (s *Server) listSites(w http.ResponseWriter, r *http.Request, _ string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	sites, err := s.store.ListSites(r.Context(), o)
+	if err != nil {
+		storeErr(w, err, "site")
+		return
+	}
+	writeJSON(w, http.StatusOK, sites)
+}
+
+func (s *Server) createSite(w http.ResponseWriter, r *http.Request, actor string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	var in api.Site
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !pki.ValidName(in.Name) {
+		writeErr(w, http.StatusBadRequest, "name must be lowercase letters, digits and dashes, up to 63 characters")
+		return
+	}
+	st, err := s.store.CreateSite(r.Context(), o, in.Name)
+	if err != nil {
+		storeErr(w, err, "site")
+		return
+	}
+	s.audit(r.Context(), actor, o.ID, "site.create", st.Name, "")
+	writeJSON(w, http.StatusCreated, st)
+}
+
+// --- connectors and edges ---
+
+func (s *Server) createConnectorToken(w http.ResponseWriter, r *http.Request, actor string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	st, ok := s.site(w, r, o)
+	if !ok {
+		return
+	}
+	var in api.CreateEnrollmentToken
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !pki.ValidName(in.Name) {
+		writeErr(w, http.StatusBadRequest, "connector name must be lowercase letters, digits and dashes")
+		return
+	}
+	tok, err := s.store.CreateEnrollmentToken(r.Context(), pki.KindConnector, &o, &st, in.Name, s.cfg.TokenLifetime)
+	if err != nil {
+		storeErr(w, err, "token")
+		return
+	}
+	tok.CAPin = s.CAPin()
+	s.audit(r.Context(), actor, o.ID, "connector.token.create", st.Name+"/"+in.Name, "expires "+tok.ExpiresAt.Format(time.RFC3339))
+	writeJSON(w, http.StatusCreated, tok)
+}
+
+func (s *Server) listConnectors(w http.ResponseWriter, r *http.Request, _ string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	st, ok := s.site(w, r, o)
+	if !ok {
+		return
+	}
+	list, err := s.store.ListConnectors(r.Context(), o, st)
+	if err != nil {
+		storeErr(w, err, "connector")
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) revokeConnector(w http.ResponseWriter, r *http.Request, actor string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	st, ok := s.site(w, r, o)
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+	if err := s.store.RevokeConnector(r.Context(), o, st, name); err != nil {
+		storeErr(w, err, "connector")
+		return
+	}
+	s.audit(r.Context(), actor, o.ID, "connector.revoke", st.Name+"/"+name, "")
+	s.changed(r.Context())
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) listEdges(w http.ResponseWriter, r *http.Request, _ string) {
+	list, err := s.store.ListEdges(r.Context())
+	if err != nil {
+		storeErr(w, err, "edge")
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) createEdgeToken(w http.ResponseWriter, r *http.Request, actor string) {
+	var in api.CreateEnrollmentToken
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !pki.ValidName(in.Name) {
+		writeErr(w, http.StatusBadRequest, "edge name must be lowercase letters, digits and dashes")
+		return
+	}
+	tok, err := s.store.CreateEnrollmentToken(r.Context(), pki.KindEdge, nil, nil, in.Name, s.cfg.TokenLifetime)
+	if err != nil {
+		storeErr(w, err, "token")
+		return
+	}
+	tok.CAPin = s.CAPin()
+	s.audit(r.Context(), actor, "", "edge.token.create", in.Name, "expires "+tok.ExpiresAt.Format(time.RFC3339))
+	writeJSON(w, http.StatusCreated, tok)
+}
+
+func (s *Server) revokeEdge(w http.ResponseWriter, r *http.Request, actor string) {
+	name := r.PathValue("name")
+	if err := s.store.RevokeEdge(r.Context(), name); err != nil {
+		storeErr(w, err, "edge")
+		return
+	}
+	s.audit(r.Context(), actor, "", "edge.revoke", name, "")
+	s.changed(r.Context())
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- resources ---
+
+var hostnamePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func validateResource(in *api.Resource) error {
+	if !pki.ValidName(in.Name) {
+		return errors.New("name must be lowercase letters, digits and dashes")
+	}
+	if !pki.ValidName(in.Site) {
+		return errors.New("site is required")
+	}
+	host, port, err := net.SplitHostPort(in.Target)
+	if err != nil || host == "" {
+		return errors.New("target must be host:port")
+	}
+	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
+		return errors.New("target port must be 1-65535")
+	}
+	switch in.Type {
+	case "", "http":
+		in.Type = "http"
+		in.Hostname = strings.ToLower(in.Hostname)
+		if !hostnamePattern.MatchString(in.Hostname) {
+			return errors.New("http resources need a valid hostname")
+		}
+		if in.ListenPort != 0 {
+			return errors.New("listen_port is only for tcp resources")
+		}
+		switch in.Scheme {
+		case "":
+			in.Scheme = "http"
+		case "http", "https":
+		default:
+			return errors.New("scheme must be http or https")
+		}
+	case "tcp":
+		if in.ListenPort < 1 || in.ListenPort > 65535 {
+			return errors.New("tcp resources need listen_port 1-65535")
+		}
+		if in.Hostname != "" {
+			return errors.New("hostname is only for http resources")
+		}
+		in.Scheme = "http" // unused for tcp
+	default:
+		return errors.New("type must be http or tcp")
+	}
+	return nil
+}
+
+func (s *Server) listResources(w http.ResponseWriter, r *http.Request, _ string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	list, err := s.store.ListResources(r.Context(), o)
+	if err != nil {
+		storeErr(w, err, "resource")
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) createResource(w http.ResponseWriter, r *http.Request, actor string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	var in api.Resource
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateResource(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	st, err := s.store.GetSite(r.Context(), o, in.Site)
+	if err != nil {
+		storeErr(w, err, "site")
+		return
+	}
+	res, err := s.store.CreateResource(r.Context(), o, st, in)
+	if err != nil {
+		storeErr(w, err, "resource (name, hostname or listen port)")
+		return
+	}
+	s.audit(r.Context(), actor, o.ID, "resource.create", res.Name, res.Type+" "+res.Hostname+" -> "+st.Name+" "+res.Target)
+	s.changed(r.Context())
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) deleteResource(w http.ResponseWriter, r *http.Request, actor string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+	if err := s.store.DeleteResource(r.Context(), o, name); err != nil {
+		storeErr(w, err, "resource")
+		return
+	}
+	s.audit(r.Context(), actor, o.ID, "resource.delete", name, "")
+	s.changed(r.Context())
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- audit ---
+
+func (s *Server) audit(ctx context.Context, actor, orgID, action, target, detail string) {
+	if err := s.store.Audit(ctx, actor, orgID, action, target, detail); err != nil {
+		s.log.Error("write audit event", "err", err)
+	}
+}
+
+func auditLimit(r *http.Request) int {
+	n, err := strconv.Atoi(r.URL.Query().Get("limit"))
+	if err != nil || n <= 0 || n > 1000 {
+		return 100
+	}
+	return n
+}
+
+func (s *Server) listOrgAudit(w http.ResponseWriter, r *http.Request, _ string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	ev, err := s.store.ListAudit(r.Context(), &o, auditLimit(r))
+	if err != nil {
+		storeErr(w, err, "audit")
+		return
+	}
+	writeJSON(w, http.StatusOK, ev)
+}
+
+func (s *Server) listAudit(w http.ResponseWriter, r *http.Request, _ string) {
+	ev, err := s.store.ListAudit(r.Context(), nil, auditLimit(r))
+	if err != nil {
+		storeErr(w, err, "audit")
+		return
+	}
+	writeJSON(w, http.StatusOK, ev)
+}
+
+// --- machine API ---
+
+func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
+	var in api.EnrollRequest
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	csr, err := pki.ParseCSR([]byte(in.CSR))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx := r.Context()
+	g, err := s.store.ConsumeEnrollmentToken(ctx, in.Token)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusUnauthorized, "enrollment token is invalid, expired or already used")
+			return
+		}
+		storeErr(w, err, "token")
+		return
+	}
+	resp := api.EnrollResponse{
+		CA:         string(s.ca.CertPEM),
+		SigningKey: base64.StdEncoding.EncodeToString(s.SigningPublicKey()),
+		Kind:       g.Kind,
+		Name:       g.Name,
+	}
+	var id pki.Identity
+	var subjectID, orgID string
+	switch g.Kind {
+	case pki.KindConnector:
+		id = pki.Identity{Kind: pki.KindConnector, Org: g.OrgSlug, Site: g.Site, Name: g.Name}
+		subjectID, err = s.store.UpsertConnector(ctx, g.OrgID, g.SiteID, g.Name)
+		orgID = g.OrgID
+		resp.Org, resp.Site, resp.EdgeAddress = g.OrgSlug, g.Site, s.cfg.EdgeAddress
+	case pki.KindEdge:
+		id = pki.Identity{Kind: pki.KindEdge, Name: g.Name}
+		subjectID, err = s.store.UpsertEdge(ctx, g.Name)
+	}
+	if err != nil {
+		storeErr(w, err, g.Kind)
+		return
+	}
+	issued, err := s.ca.SignClient(csr.PublicKey, id, s.cfg.CertLifetime)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "issue certificate")
+		return
+	}
+	if err := s.store.RecordCertificate(ctx, issued.Serial, g.Kind, subjectID, issued.NotAfter); err != nil {
+		writeErr(w, http.StatusInternalServerError, "record certificate")
+		return
+	}
+	resp.Certificate, resp.NotAfter = string(issued.PEM), issued.NotAfter
+	s.audit(ctx, g.Kind+":"+id.String(), orgID, g.Kind+".enroll", id.String(), "serial "+issued.Serial)
+	// Re-enrolling a revoked name reactivates it, which changes the
+	// revocation list edges hold.
+	s.changed(ctx)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) renew(w http.ResponseWriter, r *http.Request, m machine) {
+	var in api.RenewRequest
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	csr, err := pki.ParseCSR([]byte(in.CSR))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	issued, err := s.ca.SignClient(csr.PublicKey, m.id, s.cfg.CertLifetime)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "issue certificate")
+		return
+	}
+	if err := s.store.RecordCertificate(r.Context(), issued.Serial, m.id.Kind, m.subjectID, issued.NotAfter); err != nil {
+		writeErr(w, http.StatusInternalServerError, "record certificate")
+		return
+	}
+	s.audit(r.Context(), m.id.Kind+":"+m.id.String(), m.orgID, m.id.Kind+".renew", m.id.String(), "serial "+issued.Serial)
+	writeJSON(w, http.StatusOK, api.RenewResponse{Certificate: string(issued.PEM), NotAfter: issued.NotAfter})
+}
+
+// longPoll waits until the config version is newer than ?after= or the wait
+// ends. It returns false (after answering 204) when nothing changed.
+func (s *Server) longPoll(w http.ResponseWriter, r *http.Request) bool {
+	after, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	if err != nil {
+		after = -1
+	}
+	wait := 50 * time.Second
+	if v, err := strconv.Atoi(r.URL.Query().Get("wait")); err == nil && v >= 0 && v <= 60 {
+		wait = time.Duration(v) * time.Second
+	}
+	if s.notify.wait(r.Context(), after, wait) <= after {
+		w.WriteHeader(http.StatusNoContent)
+		return false
+	}
+	return true
+}
+
+func (s *Server) edgeConfig(w http.ResponseWriter, r *http.Request, m machine) {
+	if m.id.Kind != pki.KindEdge {
+		writeErr(w, http.StatusForbidden, "edges only")
+		return
+	}
+	_ = s.store.TouchEdge(r.Context(), m.subjectID)
+	if !s.longPoll(w, r) {
+		return
+	}
+	cfg, err := s.EdgeConfig(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "build config")
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) connectorAllowlist(w http.ResponseWriter, r *http.Request, m machine) {
+	if m.id.Kind != pki.KindConnector {
+		writeErr(w, http.StatusForbidden, "connectors only")
+		return
+	}
+	_ = s.store.TouchConnector(r.Context(), m.subjectID)
+	if !s.longPoll(w, r) {
+		return
+	}
+	v, err := s.store.ConfigVersion(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "config version")
+		return
+	}
+	targets, err := s.store.SiteTargets(r.Context(), m.orgID, m.siteID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "allowlist")
+		return
+	}
+	signed, err := api.SignAllowlist(s.signKey, api.Allowlist{
+		Version: v, Org: m.id.Org, Site: m.id.Site, Targets: targets, IssuedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "sign allowlist")
+		return
+	}
+	writeJSON(w, http.StatusOK, signed)
+}

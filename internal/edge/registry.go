@@ -27,6 +27,7 @@ func (e *StatusError) Error() string {
 
 // ConnectorInfo describes one live tunnel, for status and tests.
 type ConnectorInfo struct {
+	Org       string
 	Site      string
 	Name      string
 	Transport string
@@ -35,11 +36,13 @@ type ConnectorInfo struct {
 }
 
 type entry struct {
-	info ConnectorInfo
-	sess tunnel.Session
+	info   ConnectorInfo
+	sess   tunnel.Session
+	key    string // org/site
+	serial string // client certificate serial, hex
 }
 
-// registry tracks live tunnels per site.
+// registry tracks live tunnels per org/site key.
 type registry struct {
 	mu    sync.Mutex
 	sites map[string][]*entry
@@ -53,15 +56,15 @@ func newRegistry() *registry {
 func (r *registry) add(e *entry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.sites[e.info.Site] = append(r.sites[e.info.Site], e)
+	r.sites[e.key] = append(r.sites[e.key], e)
 }
 
 func (r *registry) remove(e *entry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	list := r.sites[e.info.Site]
+	list := r.sites[e.key]
 	if i := slices.Index(list, e); i >= 0 {
-		r.sites[e.info.Site] = slices.Delete(list, i, i+1)
+		r.sites[e.key] = slices.Delete(list, i, i+1)
 	}
 }
 
@@ -90,6 +93,24 @@ func (r *registry) list(site string) []ConnectorInfo {
 	return out
 }
 
+// closeWhere closes the tunnels matching f and returns how many.
+func (r *registry) closeWhere(f func(*entry) bool) int {
+	r.mu.Lock()
+	var hit []*entry
+	for _, l := range r.sites {
+		for _, e := range l {
+			if f(e) {
+				hit = append(hit, e)
+			}
+		}
+	}
+	r.mu.Unlock()
+	for _, e := range hit {
+		e.sess.Close()
+	}
+	return len(hit)
+}
+
 func (r *registry) closeAll() {
 	r.mu.Lock()
 	var all []*entry
@@ -102,7 +123,7 @@ func (r *registry) closeAll() {
 	}
 }
 
-// dial opens a stream to target through a connector of site. It tries each
+// dial opens a stream to target through a connector of site (an org/site key). It tries each
 // live tunnel once; a refusal from a connector is final.
 func (r *registry) dial(ctx context.Context, site, route, target string) (net.Conn, error) {
 	cands := r.candidates(site)

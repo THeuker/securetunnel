@@ -2,6 +2,8 @@ package edge
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -13,8 +15,8 @@ import (
 	"github.com/THeuker/securetunnel/internal/pki"
 )
 
-// Config is the edge's YAML configuration. In the PoC routes are static; the
-// control plane pushes them in the MVP.
+// Config is the edge's YAML configuration. Routes can be listed statically,
+// or pushed by the control plane with Edge.Apply.
 type Config struct {
 	// Hostname is the edge's own DNS name. Connectors dial it, and in ACME
 	// mode it gets a certificate alongside the route hostnames.
@@ -24,6 +26,18 @@ type Config struct {
 	// ConnectorCA is the PEM file of the CA that signs connector certificates.
 	ConnectorCA string  `yaml:"connector_ca"`
 	Routes      []Route `yaml:"routes"`
+
+	// ConnectorCAPool replaces ConnectorCA when the edge runs inside the
+	// control plane process.
+	ConnectorCAPool *x509.CertPool `yaml:"-"`
+	// GetCertificate serves certificates for tls.mode "internal", issued by
+	// the control plane's CA: for development and tests.
+	GetCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error) `yaml:"-"`
+
+	// StateDir, if set, is an enrolled edge's state directory: routes and
+	// revocations come from the control plane, and connector_ca is not
+	// needed. Written by "st edge enroll".
+	StateDir string `yaml:"state_dir"`
 }
 
 // Listen holds the edge's listen addresses.
@@ -35,11 +49,15 @@ type Listen struct {
 	QUIC string `yaml:"quic"`
 	// HTTP, if set, redirects to HTTPS and answers ACME HTTP-01 challenges.
 	HTTP string `yaml:"http"`
+	// TCPHost is the address TCP resources pushed by the control plane
+	// listen on, with their own port. Empty means all interfaces.
+	TCPHost string `yaml:"tcp_host"`
 }
 
 // TLS selects where the edge's server certificates come from.
 type TLS struct {
-	// Mode is "acme" or "files".
+	// Mode is "acme", "files" or "internal" (control plane CA; embedded
+	// edges only).
 	Mode     string `yaml:"mode"`
 	CertFile string `yaml:"cert_file"`
 	KeyFile  string `yaml:"key_file"`
@@ -58,6 +76,8 @@ type ACME struct {
 // Route publishes one target behind one site.
 type Route struct {
 	Name string `yaml:"name"`
+	// Org owns the route and its site. Static configs use "default".
+	Org string `yaml:"org"`
 	// Type is "http" (matched by Hostname) or "tcp" (its own Listen port).
 	Type     string `yaml:"type"`
 	Hostname string `yaml:"hostname"`
@@ -97,6 +117,10 @@ func (c *Config) Validate() error {
 		if c.TLS.CertFile == "" || c.TLS.KeyFile == "" {
 			return errors.New("tls.mode files needs cert_file and key_file")
 		}
+	case "internal":
+		if c.GetCertificate == nil {
+			return errors.New("tls.mode internal is only for an edge embedded in the control plane")
+		}
 	case "acme":
 		if c.TLS.ACME.Email == "" {
 			return errors.New("tls.acme.email is required")
@@ -107,20 +131,36 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("tls.mode %q: want acme or files", c.TLS.Mode)
 	}
-	if c.ConnectorCA == "" {
+	if c.StateDir != "" {
+		if len(c.Routes) > 0 || c.ConnectorCA != "" {
+			return errors.New("with state_dir, routes and the connector CA come from the control plane: remove routes and connector_ca")
+		}
+		return nil
+	}
+	if c.ConnectorCA == "" && c.ConnectorCAPool == nil {
 		return errors.New("connector_ca is required")
 	}
+	return validateRoutes(c.Routes)
+}
+
+func validateRoutes(routes []Route) error {
 	names := map[string]bool{}
 	hosts := map[string]bool{}
-	for i := range c.Routes {
-		r := &c.Routes[i]
+	for i := range routes {
+		r := &routes[i]
 		if r.Name == "" {
 			return fmt.Errorf("route %d: name is required", i)
 		}
-		if names[r.Name] {
+		if r.Org == "" {
+			r.Org = pki.DefaultOrg
+		}
+		if names[r.key()] {
 			return fmt.Errorf("route %s: duplicate name", r.Name)
 		}
-		names[r.Name] = true
+		names[r.key()] = true
+		if !pki.ValidName(r.Org) {
+			return fmt.Errorf("route %s: org %q is not a valid name", r.Name, r.Org)
+		}
 		if !pki.ValidName(r.Site) {
 			return fmt.Errorf("route %s: site %q is not a valid name", r.Name, r.Site)
 		}
@@ -155,3 +195,6 @@ func (c *Config) Validate() error {
 	}
 	return nil
 }
+
+// key identifies a route across config pushes.
+func (r Route) key() string { return r.Org + "/" + r.Name }

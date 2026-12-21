@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,16 +16,24 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
 	"gopkg.in/yaml.v3"
 
+	"github.com/THeuker/securetunnel/internal/agent"
+	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/tunnel"
 )
 
-// Config is the connector's YAML configuration.
+// Config is the connector's YAML configuration. A connector either runs
+// from an enrolled state directory (StateDir: identity, edge address and a
+// signed allowlist come from the control plane) or from static files
+// (CertFile, KeyFile, Allow), as in the proof of concept.
 type Config struct {
+	// StateDir is the directory written by "st connector enroll".
+	StateDir string `yaml:"state_dir"`
 	// Edge is the edge's host:port. QUIC uses UDP and the fallback uses TCP
 	// on the same port.
 	Edge string `yaml:"edge"`
@@ -68,6 +77,11 @@ func LoadConfig(path string) (Config, error) {
 }
 
 func (c *Config) setDefaults() error {
+	if c.StateDir != "" {
+		if c.CertFile != "" || c.KeyFile != "" || len(c.Allow) > 0 {
+			return errors.New("with state_dir, the certificate and allowlist come from the control plane: remove cert_file, key_file and allow")
+		}
+	}
 	if c.Edge == "" {
 		return errors.New("edge is required")
 	}
@@ -81,7 +95,7 @@ func (c *Config) setDefaults() error {
 	if c.EdgeQUIC == "" {
 		c.EdgeQUIC = c.Edge
 	}
-	if c.CertFile == "" || c.KeyFile == "" {
+	if c.StateDir == "" && (c.CertFile == "" || c.KeyFile == "") {
 		return errors.New("cert_file and key_file are required")
 	}
 	switch c.Transport {
@@ -100,7 +114,7 @@ func (c *Config) setDefaults() error {
 	if c.DialTimeout <= 0 {
 		c.DialTimeout = 10 * time.Second
 	}
-	if len(c.Allow) == 0 {
+	if c.StateDir == "" && len(c.Allow) == 0 {
 		return errors.New("allow must list at least one host:port target")
 	}
 	for _, a := range c.Allow {
@@ -116,24 +130,57 @@ type Connector struct {
 	cfg     Config
 	log     *slog.Logger
 	tlsConf *tls.Config
-	allow   map[string]bool
+	agent   *agent.Agent // nil for static configs
+	allow   atomic.Pointer[allowlist]
 	dialer  net.Dialer
+}
+
+type allowlist struct {
+	version int64
+	targets map[string]bool
 }
 
 // New validates cfg and loads the connector's certificate.
 func New(cfg Config, log *slog.Logger) (*Connector, error) {
+	var ag *agent.Agent
+	if cfg.StateDir != "" {
+		var err error
+		if ag, err = agent.Load(cfg.StateDir, log); err != nil {
+			return nil, err
+		}
+		if ag.State().Kind != "connector" {
+			return nil, fmt.Errorf("%s holds an %s identity, not a connector", cfg.StateDir, ag.State().Kind)
+		}
+		if cfg.Edge == "" {
+			cfg.Edge = ag.State().EdgeAddress
+		}
+	}
 	if err := cfg.setDefaults(); err != nil {
 		return nil, err
 	}
-	cert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("connector certificate: %w", err)
-	}
 	tc := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		ServerName:   cfg.ServerName,
-		MinVersion:   tls.VersionTLS13,
-		NextProtos:   []string{tunnel.ALPN},
+		ServerName: cfg.ServerName,
+		MinVersion: tls.VersionTLS13,
+		NextProtos: []string{tunnel.ALPN},
+	}
+	if ag != nil {
+		tc.GetClientCertificate = ag.GetClientCertificate
+		// Trust public roots (an ACME edge) and the control plane's CA (an
+		// edge using an internal certificate).
+		pool, err := x509.SystemCertPool()
+		if err != nil {
+			pool = x509.NewCertPool()
+		}
+		for _, c := range ag.CAPoolCerts() {
+			pool.AddCert(c)
+		}
+		tc.RootCAs = pool
+	} else {
+		cert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("connector certificate: %w", err)
+		}
+		tc.Certificates = []tls.Certificate{cert}
 	}
 	if cfg.CAFile != "" {
 		pem, err := os.ReadFile(cfg.CAFile)
@@ -146,22 +193,67 @@ func New(cfg Config, log *slog.Logger) (*Connector, error) {
 		}
 		tc.RootCAs = pool
 	}
-	allow := make(map[string]bool, len(cfg.Allow))
-	for _, a := range cfg.Allow {
-		allow[normalize(a)] = true
-	}
-	return &Connector{
+	c := &Connector{
 		cfg:     cfg,
 		log:     log,
 		tlsConf: tc,
-		allow:   allow,
+		agent:   ag,
 		dialer:  net.Dialer{Timeout: cfg.DialTimeout, KeepAlive: 30 * time.Second},
-	}, nil
+	}
+	al := &allowlist{version: -1, targets: map[string]bool{}}
+	for _, a := range cfg.Allow {
+		al.targets[normalize(a)] = true
+	}
+	c.allow.Store(al)
+	return c, nil
+}
+
+// AllowlistVersion is the version of the signed allowlist in force, or -1.
+func (c *Connector) AllowlistVersion() int64 { return c.allow.Load().version }
+
+// applyAllowlist verifies a signed allowlist from the control plane and
+// installs it. It must be signed by the control plane, name this
+// connector's org and site, and be newer than the one in force.
+func (c *Connector) applyAllowlist(b []byte) (int64, error) {
+	var signed api.SignedAllowlist
+	if err := json.Unmarshal(b, &signed); err != nil {
+		return 0, err
+	}
+	al, err := signed.Verify(c.agent.SigningKey())
+	if err != nil {
+		return 0, err
+	}
+	st := c.agent.State()
+	if al.Org != st.Org || al.Site != st.Site {
+		return 0, fmt.Errorf("allowlist is for %s/%s, not %s/%s", al.Org, al.Site, st.Org, st.Site)
+	}
+	cur := c.allow.Load()
+	if al.Version < cur.version {
+		return 0, fmt.Errorf("allowlist version %d is older than %d", al.Version, cur.version)
+	}
+	next := &allowlist{version: al.Version, targets: make(map[string]bool, len(al.Targets))}
+	for _, t := range al.Targets {
+		next.targets[normalize(t)] = true
+	}
+	c.allow.Store(next)
+	c.log.Info("applied allowlist", "version", al.Version, "targets", len(al.Targets))
+	return al.Version, nil
 }
 
 // Run keeps cfg.Connections tunnels up until ctx is cancelled.
 func (c *Connector) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
+	if c.agent != nil {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			c.agent.RunRenewal(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			c.agent.Watch(ctx, "/v1/connector/allowlist", "allowlist.json", c.applyAllowlist)
+		}()
+	}
 	for i := range c.cfg.Connections {
 		wg.Add(1)
 		go func() {
@@ -200,7 +292,17 @@ func (c *Connector) loop(ctx context.Context, slot int) {
 		}
 		if time.Since(start) > 30*time.Second {
 			backoff = time.Second
+			continue
 		}
+		// A tunnel that drops right away (a revoked certificate, an edge
+		// restarting) backs off like a failed dial instead of spinning.
+		wait := backoff/2 + rand.N(backoff/2+1)
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return
+		}
+		backoff = min(backoff*2, time.Minute)
 	}
 }
 
@@ -288,7 +390,7 @@ func (c *Connector) handle(ctx context.Context, st net.Conn) {
 		st.Close()
 		return
 	}
-	if !c.allow[normalize(h.Target)] {
+	if !c.allow.Load().targets[normalize(h.Target)] {
 		log.Warn("refused target not on allowlist")
 		_ = tunnel.WriteReply(st, tunnel.StatusDenied, "target not on connector allowlist")
 		st.Close()

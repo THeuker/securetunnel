@@ -1,0 +1,599 @@
+// Package store keeps the control plane's state in SQLite (pure Go, no cgo).
+// Tenant data is always read and written with an organization ID, so one
+// organization's queries cannot touch another's rows.
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	_ "embed"
+	"encoding/base32"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/THeuker/securetunnel/internal/api"
+)
+
+//go:embed schema.sql
+var schemaV1 string
+
+var (
+	ErrNotFound = errors.New("not found")
+	ErrConflict = errors.New("already exists")
+)
+
+// Store is the control plane database.
+type Store struct{ db *sql.DB }
+
+// Open opens (and if needed creates and migrates) the database at path.
+func Open(path string) (*Store, error) {
+	dsn := "file:" + path + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	// SQLite allows one writer; a single connection avoids SQLITE_BUSY churn.
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) migrate() error {
+	var v int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+		return err
+	}
+	if v >= 1 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(schemaV1); err != nil {
+		return fmt.Errorf("migrate to v1: %w", err)
+	}
+	if _, err := tx.Exec("INSERT INTO meta (key, value) VALUES ('config_version', '1')"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("PRAGMA user_version = 1"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// --- helpers ---
+
+func newID(prefix string) string {
+	b := make([]byte, 10)
+	_, _ = rand.Read(b)
+	return prefix + "_" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b))
+}
+
+// NewSecret returns a random token with a readable prefix.
+func NewSecret(prefix string) string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return prefix + "_" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b))
+}
+
+func hashSecret(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
+}
+
+func now() int64 { return time.Now().Unix() }
+
+func unix(v int64) time.Time { return time.Unix(v, 0).UTC() }
+
+func nullTime(v sql.NullInt64) *time.Time {
+	if !v.Valid {
+		return nil
+	}
+	t := unix(v.Int64)
+	return &t
+}
+
+func mapErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrNotFound
+	case strings.Contains(err.Error(), "UNIQUE constraint failed"):
+		return ErrConflict
+	}
+	return err
+}
+
+// --- meta and config version ---
+
+func (s *Store) GetMeta(ctx context.Context, key string) (string, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, "SELECT value FROM meta WHERE key = ?", key).Scan(&v)
+	return v, mapErr(err)
+}
+
+func (s *Store) SetMeta(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx, "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, value)
+	return err
+}
+
+// ConfigVersion is bumped by every change that affects edges or connectors.
+func (s *Store) ConfigVersion(ctx context.Context) (int64, error) {
+	v, err := s.GetMeta(ctx, "config_version")
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(v, 10, 64)
+}
+
+// BumpConfigVersion increments and returns the config version.
+func (s *Store) BumpConfigVersion(ctx context.Context) (int64, error) {
+	var v int64
+	err := s.db.QueryRowContext(ctx,
+		"UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'config_version' RETURNING CAST(value AS INTEGER)").Scan(&v)
+	return v, err
+}
+
+// --- organizations ---
+
+func (s *Store) CreateOrg(ctx context.Context, slug, name string) (api.Organization, error) {
+	o := api.Organization{ID: newID("org"), Slug: slug, Name: name, CreatedAt: unix(now())}
+	_, err := s.db.ExecContext(ctx, "INSERT INTO organizations (id, slug, name, created_at) VALUES (?, ?, ?, ?)",
+		o.ID, o.Slug, o.Name, o.CreatedAt.Unix())
+	return o, mapErr(err)
+}
+
+func (s *Store) ListOrgs(ctx context.Context) ([]api.Organization, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT id, slug, name, created_at FROM organizations ORDER BY slug")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []api.Organization{}
+	for rows.Next() {
+		var o api.Organization
+		var c int64
+		if err := rows.Scan(&o.ID, &o.Slug, &o.Name, &c); err != nil {
+			return nil, err
+		}
+		o.CreatedAt = unix(c)
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetOrg(ctx context.Context, slug string) (api.Organization, error) {
+	var o api.Organization
+	var c int64
+	err := s.db.QueryRowContext(ctx, "SELECT id, slug, name, created_at FROM organizations WHERE slug = ?", slug).
+		Scan(&o.ID, &o.Slug, &o.Name, &c)
+	o.CreatedAt = unix(c)
+	return o, mapErr(err)
+}
+
+// --- sites ---
+
+func (s *Store) CreateSite(ctx context.Context, org api.Organization, name string) (api.Site, error) {
+	st := api.Site{ID: newID("site"), Org: org.Slug, Name: name, CreatedAt: unix(now())}
+	_, err := s.db.ExecContext(ctx, "INSERT INTO sites (id, org_id, name, created_at) VALUES (?, ?, ?, ?)",
+		st.ID, org.ID, st.Name, st.CreatedAt.Unix())
+	return st, mapErr(err)
+}
+
+func (s *Store) ListSites(ctx context.Context, org api.Organization) ([]api.Site, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT id, name, created_at FROM sites WHERE org_id = ? ORDER BY name", org.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []api.Site{}
+	for rows.Next() {
+		st := api.Site{Org: org.Slug}
+		var c int64
+		if err := rows.Scan(&st.ID, &st.Name, &c); err != nil {
+			return nil, err
+		}
+		st.CreatedAt = unix(c)
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetSite(ctx context.Context, org api.Organization, name string) (api.Site, error) {
+	st := api.Site{Org: org.Slug}
+	var c int64
+	err := s.db.QueryRowContext(ctx, "SELECT id, name, created_at FROM sites WHERE org_id = ? AND name = ?", org.ID, name).
+		Scan(&st.ID, &st.Name, &c)
+	st.CreatedAt = unix(c)
+	return st, mapErr(err)
+}
+
+// --- enrollment tokens ---
+
+// TokenGrant is what a consumed enrollment token entitles its holder to.
+type TokenGrant struct {
+	Kind    string
+	OrgID   string
+	OrgSlug string
+	SiteID  string
+	Site    string
+	Name    string
+}
+
+// CreateEnrollmentToken stores a one-time token and returns it in clear.
+// org and site are empty for edge tokens.
+func (s *Store) CreateEnrollmentToken(ctx context.Context, kind string, org *api.Organization, site *api.Site, name string, ttl time.Duration) (api.EnrollmentToken, error) {
+	prefix := "ste"
+	if kind == "connector" {
+		prefix = "stc"
+	}
+	tok := api.EnrollmentToken{Token: NewSecret(prefix), Kind: kind, Name: name, ExpiresAt: unix(now()).Add(ttl)}
+	var orgID, siteID sql.NullString
+	if org != nil {
+		orgID = sql.NullString{String: org.ID, Valid: true}
+		tok.Org = org.Slug
+	}
+	if site != nil {
+		siteID = sql.NullString{String: site.ID, Valid: true}
+		tok.Site = site.Name
+	}
+	_, err := s.db.ExecContext(ctx,
+		"INSERT INTO enrollment_tokens (id, token_hash, kind, org_id, site_id, name, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+		newID("tok"), hashSecret(tok.Token), kind, orgID, siteID, name, tok.ExpiresAt.Unix(), now())
+	return tok, mapErr(err)
+}
+
+// ConsumeEnrollmentToken marks a valid, unused, unexpired token as used and
+// returns its grant. A token works exactly once.
+func (s *Store) ConsumeEnrollmentToken(ctx context.Context, token string) (TokenGrant, error) {
+	var g TokenGrant
+	var orgID, siteID sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+		UPDATE enrollment_tokens SET used_at = ?
+		WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
+		RETURNING kind, org_id, site_id, name`, now(), hashSecret(token), now()).
+		Scan(&g.Kind, &orgID, &siteID, &g.Name)
+	if err != nil {
+		return g, mapErr(err)
+	}
+	g.OrgID, g.SiteID = orgID.String, siteID.String
+	if g.Kind == "connector" {
+		err = s.db.QueryRowContext(ctx, "SELECT o.slug, s.name FROM sites s JOIN organizations o ON o.id = s.org_id WHERE s.id = ?", g.SiteID).
+			Scan(&g.OrgSlug, &g.Site)
+	}
+	return g, mapErr(err)
+}
+
+// --- connectors and edges ---
+
+// UpsertConnector creates the connector, or reactivates one with the same
+// name in the site, and returns its ID.
+func (s *Store) UpsertConnector(ctx context.Context, orgID, siteID, name string) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `
+		INSERT INTO connectors (id, org_id, site_id, name, status, created_at) VALUES (?, ?, ?, ?, 'active', ?)
+		ON CONFLICT (site_id, name) DO UPDATE SET status = 'active'
+		RETURNING id`, newID("con"), orgID, siteID, name, now()).Scan(&id)
+	return id, err
+}
+
+// ConnectorRef identifies an enrolled connector.
+type ConnectorRef struct {
+	ID, OrgID, SiteID, Status string
+}
+
+func (s *Store) GetConnector(ctx context.Context, orgSlug, site, name string) (ConnectorRef, error) {
+	var r ConnectorRef
+	err := s.db.QueryRowContext(ctx, `
+		SELECT c.id, c.org_id, c.site_id, c.status FROM connectors c
+		JOIN sites s ON s.id = c.site_id JOIN organizations o ON o.id = c.org_id
+		WHERE o.slug = ? AND s.name = ? AND c.name = ?`, orgSlug, site, name).Scan(&r.ID, &r.OrgID, &r.SiteID, &r.Status)
+	return r, mapErr(err)
+}
+
+func (s *Store) ListConnectors(ctx context.Context, org api.Organization, site api.Site) ([]api.Connector, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, status, cert_not_after, last_seen, created_at FROM connectors
+		WHERE org_id = ? AND site_id = ? ORDER BY name`, org.ID, site.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []api.Connector{}
+	for rows.Next() {
+		c := api.Connector{Org: org.Slug, Site: site.Name}
+		var notAfter, seen sql.NullInt64
+		var created int64
+		if err := rows.Scan(&c.ID, &c.Name, &c.Status, &notAfter, &seen, &created); err != nil {
+			return nil, err
+		}
+		if notAfter.Valid {
+			c.CertNotAfter = unix(notAfter.Int64)
+		}
+		c.LastSeen, c.CreatedAt = nullTime(seen), unix(created)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// RevokeConnector marks a connector and all its certificates revoked. Edges
+// drop its tunnels at the next config push; renewal and the machine API
+// refuse its certificates at once.
+func (s *Store) RevokeConnector(ctx context.Context, org api.Organization, site api.Site, name string) error {
+	var id string
+	err := s.db.QueryRowContext(ctx, "SELECT id FROM connectors WHERE org_id = ? AND site_id = ? AND name = ?", org.ID, site.ID, name).Scan(&id)
+	if err != nil {
+		return mapErr(err)
+	}
+	return s.revoke(ctx, "UPDATE connectors SET status = 'revoked' WHERE id = ?", "connector", id)
+}
+
+func (s *Store) revoke(ctx context.Context, statusSQL, kind, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, statusSQL, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE certificates SET revoked = 1 WHERE subject_kind = ? AND subject_id = ?", kind, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) TouchConnector(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE connectors SET last_seen = ? WHERE id = ?", now(), id)
+	return err
+}
+
+func (s *Store) UpsertEdge(ctx context.Context, name string) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `
+		INSERT INTO edges (id, name, status, created_at) VALUES (?, ?, 'active', ?)
+		ON CONFLICT (name) DO UPDATE SET status = 'active'
+		RETURNING id`, newID("edge"), name, now()).Scan(&id)
+	return id, err
+}
+
+func (s *Store) GetEdge(ctx context.Context, name string) (id, status string, err error) {
+	err = s.db.QueryRowContext(ctx, "SELECT id, status FROM edges WHERE name = ?", name).Scan(&id, &status)
+	return id, status, mapErr(err)
+}
+
+func (s *Store) ListEdges(ctx context.Context) ([]api.Edge, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT id, name, status, last_seen, created_at FROM edges ORDER BY name")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []api.Edge{}
+	for rows.Next() {
+		var e api.Edge
+		var seen sql.NullInt64
+		var created int64
+		if err := rows.Scan(&e.ID, &e.Name, &e.Status, &seen, &created); err != nil {
+			return nil, err
+		}
+		e.LastSeen, e.CreatedAt = nullTime(seen), unix(created)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) RevokeEdge(ctx context.Context, name string) error {
+	id, _, err := s.GetEdge(ctx, name)
+	if err != nil {
+		return err
+	}
+	return s.revoke(ctx, "UPDATE edges SET status = 'revoked' WHERE id = ?", "edge", id)
+}
+
+func (s *Store) TouchEdge(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE edges SET last_seen = ? WHERE id = ?", now(), id)
+	return err
+}
+
+// RecordCertificate remembers an issued client certificate.
+func (s *Store) RecordCertificate(ctx context.Context, serial, kind, subjectID string, notAfter time.Time) error {
+	if _, err := s.db.ExecContext(ctx, "INSERT INTO certificates (serial, subject_kind, subject_id, not_after) VALUES (?, ?, ?, ?)",
+		serial, kind, subjectID, notAfter.Unix()); err != nil {
+		return err
+	}
+	if kind == "connector" {
+		_, err := s.db.ExecContext(ctx, "UPDATE connectors SET cert_not_after = ? WHERE id = ?", notAfter.Unix(), subjectID)
+		return err
+	}
+	return nil
+}
+
+// RevokedSerials lists unexpired revoked certificates.
+func (s *Store) RevokedSerials(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT serial FROM certificates WHERE revoked = 1 AND not_after > ? ORDER BY serial", now())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// CertificateUsable reports whether serial was issued here to the given
+// subject and is not revoked.
+func (s *Store) CertificateUsable(ctx context.Context, serial, kind, subjectID string) (bool, error) {
+	var revoked int
+	err := s.db.QueryRowContext(ctx, "SELECT revoked FROM certificates WHERE serial = ? AND subject_kind = ? AND subject_id = ?",
+		serial, kind, subjectID).Scan(&revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && revoked == 0, err
+}
+
+// --- resources ---
+
+func (s *Store) CreateResource(ctx context.Context, org api.Organization, site api.Site, r api.Resource) (api.Resource, error) {
+	r.ID, r.Org, r.Site, r.CreatedAt = newID("res"), org.Slug, site.Name, unix(now())
+	var host sql.NullString
+	var port sql.NullInt64
+	if r.Hostname != "" {
+		host = sql.NullString{String: r.Hostname, Valid: true}
+	}
+	if r.ListenPort != 0 {
+		port = sql.NullInt64{Int64: int64(r.ListenPort), Valid: true}
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO resources (id, org_id, site_id, name, type, hostname, listen_port, target, scheme, server_name, insecure_skip_verify, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, org.ID, site.ID, r.Name, r.Type, host, port, r.Target, r.Scheme, r.ServerName, r.InsecureSkipVerify, r.CreatedAt.Unix())
+	return r, mapErr(err)
+}
+
+const resourceCols = `r.id, o.slug, s.name, r.name, r.type, r.hostname, r.listen_port, r.target, r.scheme, r.server_name, r.insecure_skip_verify, r.created_at`
+
+const resourceFrom = `FROM resources r JOIN organizations o ON o.id = r.org_id JOIN sites s ON s.id = r.site_id`
+
+func scanResources(rows *sql.Rows) ([]api.Resource, error) {
+	defer rows.Close()
+	out := []api.Resource{}
+	for rows.Next() {
+		var r api.Resource
+		var host sql.NullString
+		var port sql.NullInt64
+		var created int64
+		if err := rows.Scan(&r.ID, &r.Org, &r.Site, &r.Name, &r.Type, &host, &port, &r.Target, &r.Scheme, &r.ServerName, &r.InsecureSkipVerify, &created); err != nil {
+			return nil, err
+		}
+		r.Hostname, r.ListenPort, r.CreatedAt = host.String, int(port.Int64), unix(created)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListResources(ctx context.Context, org api.Organization) ([]api.Resource, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+resourceCols+" "+resourceFrom+" WHERE r.org_id = ? ORDER BY r.name", org.ID)
+	if err != nil {
+		return nil, err
+	}
+	return scanResources(rows)
+}
+
+// AllResources is every resource of every organization, for edge configs.
+func (s *Store) AllResources(ctx context.Context) ([]api.Resource, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+resourceCols+" "+resourceFrom+" ORDER BY o.slug, r.name")
+	if err != nil {
+		return nil, err
+	}
+	return scanResources(rows)
+}
+
+func (s *Store) DeleteResource(ctx context.Context, org api.Organization, name string) error {
+	res, err := s.db.ExecContext(ctx, "DELETE FROM resources WHERE org_id = ? AND name = ?", org.ID, name)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SiteTargets lists the distinct targets of a site's resources: the site's
+// connector allowlist.
+func (s *Store) SiteTargets(ctx context.Context, orgID, siteID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT target FROM resources WHERE org_id = ? AND site_id = ? ORDER BY target", orgID, siteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// --- API tokens ---
+
+func (s *Store) CreateAPIToken(ctx context.Context, name string) (string, error) {
+	tok := NewSecret("sta")
+	_, err := s.db.ExecContext(ctx, "INSERT INTO api_tokens (id, token_hash, name, created_at) VALUES (?, ?, ?, ?)",
+		newID("apitok"), hashSecret(tok), name, now())
+	return tok, err
+}
+
+// CheckAPIToken returns the token's name if it is valid.
+func (s *Store) CheckAPIToken(ctx context.Context, token string) (string, error) {
+	var name string
+	err := s.db.QueryRowContext(ctx, "UPDATE api_tokens SET last_used = ? WHERE token_hash = ? RETURNING name", now(), hashSecret(token)).Scan(&name)
+	return name, mapErr(err)
+}
+
+// --- audit ---
+
+func (s *Store) Audit(ctx context.Context, actor, orgID, action, target, detail string) error {
+	var org sql.NullString
+	if orgID != "" {
+		org = sql.NullString{String: orgID, Valid: true}
+	}
+	_, err := s.db.ExecContext(ctx, "INSERT INTO audit_events (time, actor, org_id, action, target, detail) VALUES (?, ?, ?, ?, ?, ?)",
+		now(), actor, org, action, target, detail)
+	return err
+}
+
+// ListAudit returns the newest events first; org nil means all organizations.
+func (s *Store) ListAudit(ctx context.Context, org *api.Organization, limit int) ([]api.AuditEvent, error) {
+	q := "SELECT a.id, a.time, a.actor, COALESCE(o.slug, ''), a.action, a.target, a.detail FROM audit_events a LEFT JOIN organizations o ON o.id = a.org_id"
+	args := []any{}
+	if org != nil {
+		q += " WHERE a.org_id = ?"
+		args = append(args, org.ID)
+	}
+	q += " ORDER BY a.id DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []api.AuditEvent{}
+	for rows.Next() {
+		var e api.AuditEvent
+		var t int64
+		if err := rows.Scan(&e.ID, &t, &e.Actor, &e.Org, &e.Action, &e.Target, &e.Detail); err != nil {
+			return nil, err
+		}
+		e.Time = unix(t)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}

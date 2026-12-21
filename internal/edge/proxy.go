@@ -27,7 +27,7 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 		// Every upstream connection is a stream through a connector of the
 		// route's site; the address net/http asks for is ignored.
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return e.reg.dial(ctx, r.Site, r.Name, r.Target)
+			return e.reg.dial(ctx, siteKey(r.Org, r.Site), r.Name, r.Target)
 		},
 		TLSClientConfig:       &tls.Config{ServerName: serverName, InsecureSkipVerify: r.InsecureSkipVerify},
 		ForceAttemptHTTP2:     r.Scheme == "https",
@@ -57,7 +57,7 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 			case errors.Is(err, context.Canceled):
 				return // client went away
 			}
-			e.log.Warn("proxy error", "route", r.Name, "host", req.Host, "err", err)
+			e.log.Warn("proxy error", "route", r.displayName(), "host", req.Host, "err", err)
 			http.Error(w, http.StatusText(status), status)
 		},
 	}
@@ -66,7 +66,9 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 
 // ServeHTTP routes a browser request by hostname.
 func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	e.mu.RLock()
 	rt := e.routes[strings.ToLower(hostOnly(req.Host))]
+	e.mu.RUnlock()
 	if rt == nil {
 		http.Error(w, "unknown host", http.StatusNotFound)
 		return
