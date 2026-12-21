@@ -457,3 +457,14 @@ func (s *Server) deleteProviderIdP(w http.ResponseWriter, r *http.Request, actor
 	s.audit(r.Context(), actor, "", "provider.idp.delete", "", "")
 	w.WriteHeader(http.StatusNoContent)
 }
+
+func (s *Server) settings(w http.ResponseWriter, _ *http.Request, _ string) {
+	out := api.Settings{AuthURL: s.cfg.AuthURL, ConsoleURL: s.cfg.ConsoleURL, Server: s.apiURL(), DefaultDomain: s.cfg.DefaultDomain}
+	if s.cfg.AuthURL != "" {
+		out.RedirectURI = s.callbackURL()
+	}
+	if s.cfg.ConsoleURL != "" {
+		out.ConsoleRedirectURI = s.consoleCallbackURL()
+	}
+	writeJSON(w, http.StatusOK, out)
+}

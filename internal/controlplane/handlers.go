@@ -54,6 +54,7 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	route("GET /v1/me", scopeAny, v, s.whoami)
 	route("POST /v1/me/tokens", scopeAny, v, s.createPersonalToken)
 	route("GET /v1/policy-schema", scopeAny, v, s.policySchema)
+	route("GET /v1/settings", scopeAny, v, s.settings)
 	route("GET /v1/orgs", scopeAny, v, s.listOrgs)
 
 	// Provider staff.
@@ -291,6 +292,7 @@ func (s *Server) createConnectorToken(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	tok.CAPin = s.CAPin()
+	tok.Server = s.apiURL()
 	s.audit(r.Context(), actor, o.ID, "connector.token.create", st.Name+"/"+in.Name, "expires "+tok.ExpiresAt.Format(time.RFC3339))
 	writeJSON(w, http.StatusCreated, tok)
 }
@@ -356,6 +358,7 @@ func (s *Server) createEdgeToken(w http.ResponseWriter, r *http.Request, actor s
 		return
 	}
 	tok.CAPin = s.CAPin()
+	tok.Server = s.apiURL()
 	s.audit(r.Context(), actor, "", "edge.token.create", in.Name, "expires "+tok.ExpiresAt.Format(time.RFC3339))
 	writeJSON(w, http.StatusCreated, tok)
 }

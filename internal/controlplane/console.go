@@ -3,13 +3,17 @@ package controlplane
 import (
 	"context"
 	"crypto/sha256"
+	"embed"
 	"encoding/base64"
 	"errors"
 	"html"
+	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/THeuker/securetunnel/internal/api"
@@ -45,6 +49,7 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /callback", s.consoleCallback)
 	mux.HandleFunc("POST /logout", s.consoleLogout)
 	mux.HandleFunc("POST /api/cli/token", s.cliToken)
+	mux.Handle("GET /assets/", consoleAssets())
 	apiMux := http.NewServeMux()
 	s.adminRoutes(apiMux)
 	mux.Handle("/api/", http.StripPrefix("/api", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -55,21 +60,18 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 
 func (s *Server) consoleCallbackURL() string { return s.cfg.ConsoleURL + "/callback" }
 
+// consoleHome serves the web console. The sign-in panel is in the page
+// itself, so it works without scripts; for a valid session it starts hidden
+// and the app takes over.
 func (s *Server) consoleHome(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithValue(r.Context(), consoleKey{}, true)
-	if act, err := s.authenticate(r.WithContext(ctx)); err == nil {
-		scope := "provider staff"
-		if act.OrgSlug != "" {
-			scope = "organization " + act.OrgSlug
-		}
-		consolePage(w, http.StatusOK, "SecureTunnel console",
-			"<p>Signed in as <b>"+html.EscapeString(act.Email)+"</b> ("+html.EscapeString(act.Role)+", "+html.EscapeString(scope)+").</p>"+
-				"<p>The web console is not built yet. The admin API is at <code>/api/v1</code> on this host; from a terminal, use <code>st admin login</code>.</p>"+
-				`<form method="post" action="/logout"><button>Sign out</button></form>`)
-		return
+	doc := consoleIndex
+	if _, err := s.authenticate(r.WithContext(ctx)); err == nil {
+		doc = strings.Replace(doc, `<section id="signin" class="signin">`, `<section id="signin" class="signin" hidden>`, 1)
 	}
-	consolePage(w, http.StatusOK, "SecureTunnel console",
-		`<p><a href="/login">Sign in as provider staff</a></p><p>Customer admins: open <code>/login?org=&lt;your organization&gt;</code>.</p>`)
+	consoleHeaders(w)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = io.WriteString(w, doc)
 }
 
 func (s *Server) consoleLogin(w http.ResponseWriter, r *http.Request) {
@@ -79,7 +81,7 @@ func (s *Server) consoleLogin(w http.ResponseWriter, r *http.Request) {
 	if slug := q.Get("org"); slug != "" {
 		org, err := s.store.GetOrg(ctx, slug)
 		if err != nil {
-			page(w, http.StatusNotFound, "Unknown organization", "There is no organization by that name.")
+			consolePage(w, http.StatusNotFound, "Unknown organization", "There is no organization by that name.")
 			return
 		}
 		l.OrgID = org.ID
@@ -87,7 +89,7 @@ func (s *Server) consoleLogin(w http.ResponseWriter, r *http.Request) {
 	if p := q.Get("cli_port"); p != "" {
 		port, err := strconv.Atoi(p)
 		if err != nil || port < 1024 || port > 65535 || !challengePattern.MatchString(q.Get("cli_challenge")) || len(q.Get("cli_state")) < 16 || len(q.Get("cli_state")) > 128 {
-			page(w, http.StatusBadRequest, "Bad request", "The sign-in request from the command line is malformed.")
+			consolePage(w, http.StatusBadRequest, "Bad request", "The sign-in request from the command line is malformed.")
 			return
 		}
 		l.CLIPort, l.CLIState, l.CLIChallenge = port, q.Get("cli_state"), q.Get("cli_challenge")
@@ -95,14 +97,14 @@ func (s *Server) consoleLogin(w http.ResponseWriter, r *http.Request) {
 	prov, err := s.provider(ctx, l.OrgID)
 	if err != nil {
 		s.log.Warn("console sign-in unavailable", "org", q.Get("org"), "err", err)
-		page(w, http.StatusServiceUnavailable, "Sign-in unavailable", "No identity provider is set up for this sign-in, or it cannot be reached.")
+		consolePage(w, http.StatusServiceUnavailable, "Sign-in unavailable", "No identity provider is set up for this sign-in, or it cannot be reached.")
 		return
 	}
 	state, browser := oidc.RandomString(24), oidc.RandomString(24)
 	verifier, challenge := oidc.NewPKCE()
 	l.Verifier = verifier
 	if err := s.store.SaveConsoleLogin(ctx, state, browser, l, stateLifetime); err != nil {
-		page(w, http.StatusInternalServerError, "Error", "Could not start sign-in.")
+		consolePage(w, http.StatusInternalServerError, "Error", "Could not start sign-in.")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: consoleLoginCookie, Value: browser, Path: "/callback", MaxAge: int(stateLifetime / time.Second),
@@ -114,30 +116,30 @@ func (s *Server) consoleCallback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
 	if e := q.Get("error"); e != "" {
-		page(w, http.StatusUnauthorized, "Sign-in failed", "The identity provider reported: "+e+" "+q.Get("error_description"))
+		consolePage(w, http.StatusUnauthorized, "Sign-in failed", "The identity provider reported: "+e+" "+q.Get("error_description"))
 		return
 	}
 	bc, err := r.Cookie(consoleLoginCookie)
 	if err != nil {
-		page(w, http.StatusBadRequest, "Sign-in expired", "Your sign-in took too long or started in another browser. Start again.")
+		consolePage(w, http.StatusBadRequest, "Sign-in expired", "Your sign-in took too long or started in another browser. Start again.")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: consoleLoginCookie, Path: "/callback", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 	l, err := s.store.TakeConsoleLogin(ctx, q.Get("state"), bc.Value)
 	if err != nil {
-		page(w, http.StatusBadRequest, "Sign-in expired", "Your sign-in took too long or started in another browser. Start again.")
+		consolePage(w, http.StatusBadRequest, "Sign-in expired", "Your sign-in took too long or started in another browser. Start again.")
 		return
 	}
 	prov, err := s.provider(ctx, l.OrgID)
 	if err != nil {
-		page(w, http.StatusServiceUnavailable, "Sign-in unavailable", "The identity provider cannot be reached.")
+		consolePage(w, http.StatusServiceUnavailable, "Sign-in unavailable", "The identity provider cannot be reached.")
 		return
 	}
 	claims, err := prov.Exchange(ctx, q.Get("code"), s.consoleCallbackURL(), l.Verifier, l.Nonce)
 	if err != nil {
 		s.log.Warn("console sign-in rejected", "err", err)
 		s.audit(ctx, "anonymous", l.OrgID, "admin.login.failed", "", err.Error())
-		page(w, http.StatusUnauthorized, "Sign-in failed", "The identity provider's answer could not be verified.")
+		consolePage(w, http.StatusUnauthorized, "Sign-in failed", "The identity provider's answer could not be verified.")
 		return
 	}
 	a, err := s.store.AdminSignIn(ctx, l.OrgID, claims.Subject, claims.Email, claims.Name)
@@ -147,11 +149,11 @@ func (s *Server) consoleCallback(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, store.ErrAdminMismatch) {
 			detail = "account bound to another identity"
 		} else if !errors.Is(err, store.ErrNotFound) {
-			page(w, http.StatusInternalServerError, "Error", "Could not check the admin account.")
+			consolePage(w, http.StatusInternalServerError, "Error", "Could not check the admin account.")
 			return
 		}
 		s.audit(ctx, "anonymous", l.OrgID, "admin.login.denied", who, detail)
-		page(w, http.StatusForbidden, "No admin access", "You signed in as "+who+", but that is not an admin account here. Ask an admin to add you.")
+		consolePage(w, http.StatusForbidden, "No admin access", "You signed in as "+who+", but that is not an admin account here. Ask an admin to add you.")
 		return
 	}
 	act := adminActor(a)
@@ -160,7 +162,7 @@ func (s *Server) consoleCallback(w http.ResponseWriter, r *http.Request) {
 	if l.CLIPort != 0 {
 		code, err := s.store.CreateCLICode(ctx, a.ID, l.CLIChallenge, cliCodeLifetime)
 		if err != nil {
-			page(w, http.StatusInternalServerError, "Error", "Could not finish sign-in.")
+			consolePage(w, http.StatusInternalServerError, "Error", "Could not finish sign-in.")
 			return
 		}
 		// Only ever to this machine's loopback, so not an open redirect.
@@ -171,7 +173,7 @@ func (s *Server) consoleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	tok, exp, err := s.store.CreateAdminSession(ctx, a.ID, s.cfg.SessionLifetime)
 	if err != nil {
-		page(w, http.StatusInternalServerError, "Error", "Could not start a session.")
+		consolePage(w, http.StatusInternalServerError, "Error", "Could not start a session.")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: consoleCookie, Value: tok, Path: "/", MaxAge: int(time.Until(exp) / time.Second),
@@ -182,7 +184,7 @@ func (s *Server) consoleCallback(w http.ResponseWriter, r *http.Request) {
 func (s *Server) consoleLogout(w http.ResponseWriter, r *http.Request) {
 	// A form post from the console itself; refuse other origins.
 	if o := r.Header.Get("Origin"); o != "" && o != s.cfg.ConsoleURL {
-		page(w, http.StatusForbidden, "Forbidden", "Sign out from the console.")
+		consolePage(w, http.StatusForbidden, "Forbidden", "Sign out from the console.")
 		return
 	}
 	if c, err := r.Cookie(consoleCookie); err == nil {
@@ -225,13 +227,56 @@ func (s *Server) cliToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, t)
 }
 
-func consolePage(w http.ResponseWriter, status int, title, body string) {
+// consolePage is a message on the console host, such as a failed sign-in.
+func consolePage(w http.ResponseWriter, status int, title, msg string) {
+	consoleHeaders(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'")
-	w.Header().Set("X-Frame-Options", "DENY")
 	w.WriteHeader(status)
-	_, _ = w.Write([]byte(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>` + html.EscapeString(title) +
-		`</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem;color:#222}code{background:#f2f2f2;padding:0 .2em}</style><h1>` +
-		html.EscapeString(title) + `</h1>` + body))
+	_, _ = io.WriteString(w, `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`+
+		`<title>`+html.EscapeString(title)+` - SecureTunnel</title><link rel="stylesheet" href="/assets/app.css">`+
+		`<main class="notice"><p class="wordmark">SecureTunnel</p><h1>`+html.EscapeString(title)+`</h1><p>`+html.EscapeString(msg)+
+		`</p><p><a href="/">Back to sign-in</a></p></main></html>`)
+}
+
+// consoleHeaders sets a strict policy: scripts and styles only from this
+// host, no inline code, no framing, and Trusted Types so the app cannot
+// write HTML from strings.
+func consoleHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "+
+		"form-action 'self'; frame-ancestors 'none'; base-uri 'none'; require-trusted-types-for 'script'; trusted-types 'none'")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "same-origin")
+	h.Set("Cross-Origin-Opener-Policy", "same-origin")
+}
+
+//go:embed web
+var webFiles embed.FS
+
+var consoleIndex = func() string {
+	b, err := webFiles.ReadFile("web/index.html")
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}()
+
+// consoleAssets serves the console's scripts and styles.
+func consoleAssets() http.Handler {
+	sub, err := fs.Sub(webFiles, "web")
+	if err != nil {
+		panic(err)
+	}
+	files := http.FileServerFS(sub)
+	return http.StripPrefix("/assets", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+			http.NotFound(w, r)
+			return
+		}
+		consoleHeaders(w)
+		w.Header().Set("Cache-Control", "no-cache")
+		files.ServeHTTP(w, r)
+	}))
 }

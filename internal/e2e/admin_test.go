@@ -82,11 +82,15 @@ func consoleLogin(t *testing.T, s *ssoEnv, edgeAddr string, u oidctest.User, org
 func consoleSignIn(t *testing.T, s *ssoEnv, edgeAddr string, u oidctest.User, org string) api.Whoami {
 	t.Helper()
 	c, status, body := consoleLogin(t, s, edgeAddr, u, org)
-	if status != 200 || !strings.Contains(body, "Signed in as") {
+	if status != 200 || !strings.Contains(body, signedInPage) {
 		t.Fatalf("console sign-in of %s: %d %.300s", u.Email, status, body)
 	}
 	return c.whoami()
 }
+
+// signedInPage is in the console's page when the session is valid: the
+// sign-in panel starts hidden and the app takes over.
+const signedInPage = `<section id="signin" class="signin" hidden>`
 
 func TestAdminRolesAndConsole(t *testing.T) {
 	s := newSSOEnv(t, true) // organization acme with its identity provider
@@ -118,7 +122,7 @@ func TestAdminRolesAndConsole(t *testing.T) {
 		var status int
 		var body string
 		sc, status, body = consoleLogin(t, s, edgeAddr, staffUser, "")
-		if status != 200 || !strings.Contains(body, "staff@msp.test") {
+		if status != 200 || !strings.Contains(body, signedInPage) {
 			t.Fatalf("staff sign-in: %d %.300s", status, body)
 		}
 		if w := sc.whoami(); w.Org != "" || w.Role != "admin" || w.Actor != "staff:staff@msp.test" || w.Name != "Sam Staff" {
@@ -137,6 +141,50 @@ func TestAdminRolesAndConsole(t *testing.T) {
 		sc.want("POST", "/v1/orgs", api.Organization{Slug: "initech"}, 201)
 		// A policy in acme, which acme's admins will see in their audit log.
 		sc.want("PUT", "/v1/orgs/acme/policies/from-msp", api.Policy{Text: `forbid (principal, action, resource) when { context.path like "/admin/*" };`}, 201)
+	})
+
+	t.Run("web console", func(t *testing.T) {
+		get := func(c *http.Client, path string) (*http.Response, string) {
+			t.Helper()
+			resp, err := c.Get(s.consoleURL + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			b, _ := io.ReadAll(resp.Body)
+			return resp, string(b)
+		}
+		// Signed in: the page, with the sign-in panel hidden, under a
+		// policy that allows no inline code and no HTML from strings.
+		resp, body := get(sc.b, "/")
+		csp := resp.Header.Get("Content-Security-Policy")
+		for _, want := range []string{"script-src 'self'", "style-src 'self'", "frame-ancestors 'none'", "require-trusted-types-for 'script'"} {
+			if !strings.Contains(csp, want) {
+				t.Fatalf("CSP %q lacks %q", csp, want)
+			}
+		}
+		if strings.Contains(csp, "unsafe-inline") || !strings.Contains(body, signedInPage) || !strings.Contains(body, `src="/assets/app.js"`) {
+			t.Fatalf("console page: CSP %q, body %.200s", csp, body)
+		}
+		for path, typ := range map[string]string{"/assets/app.js": "javascript", "/assets/app.css": "text/css", "/assets/tokens.css": "text/css"} {
+			if resp, _ := get(sc.b, path); resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Content-Type"), typ) || resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatalf("%s: %d %q", path, resp.StatusCode, resp.Header.Get("Content-Type"))
+			}
+		}
+		if resp, _ := get(sc.b, "/assets/index.html"); resp.StatusCode != 404 {
+			t.Fatalf("index served as an asset: %d", resp.StatusCode)
+		}
+		// Signed out: the sign-in panel shows, and works without scripts.
+		anon := ssoBrowser(t, s.cp, s.idp, edgeAddr, false)
+		if resp, body := get(anon, "/"); resp.StatusCode != 200 || strings.Contains(body, signedInPage) || !strings.Contains(body, `action="/login"`) {
+			t.Fatalf("signed-out page: %d %.200s", resp.StatusCode, body)
+		}
+		// What the console needs to set things up.
+		var set api.Settings
+		_ = json.Unmarshal([]byte(sc.want("GET", "/v1/settings", nil, 200)), &set)
+		if set.ConsoleRedirectURI != s.consoleURL+"/callback" || set.RedirectURI != s.authURL+"/auth/callback" || set.Server == "" || strings.HasSuffix(set.Server, ":0") {
+			t.Fatalf("settings %+v", set)
+		}
 	})
 
 	t.Run("customer admins stay in their organization", func(t *testing.T) {

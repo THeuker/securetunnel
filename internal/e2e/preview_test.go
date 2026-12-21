@@ -1,0 +1,116 @@
+package e2e
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/THeuker/securetunnel/internal/api"
+	"github.com/THeuker/securetunnel/internal/oidc/oidctest"
+)
+
+// TestConsolePreview runs the whole stack with sample data and serves the
+// web console to a local browser, signed in, for looking at it by hand:
+//
+//	ST_CONSOLE_PREVIEW=8700 go test ./internal/e2e -run ConsolePreview -timeout 0 -v
+//
+// http://127.0.0.1:8700 is provider staff, :8701 an organization admin and
+// :8702 an organization viewer. Each port is a proxy that adds that
+// person's session cookie and passes everything else through to the real
+// console host on the edge. It runs for ST_CONSOLE_PREVIEW_FOR (default
+// 30m) or until stopped.
+func TestConsolePreview(t *testing.T) {
+	base, err := strconv.Atoi(os.Getenv("ST_CONSOLE_PREVIEW"))
+	if err != nil {
+		t.Skip("set ST_CONSOLE_PREVIEW to a port to preview the console")
+	}
+	run := 30 * time.Minute
+	if d, err := time.ParseDuration(os.Getenv("ST_CONSOLE_PREVIEW_FOR")); err == nil {
+		run = d
+	}
+
+	s := newSSOEnv(t, true)
+	cp, edgeAddr := s.cp, s.cp.edge.Addrs().HTTPS
+	_, target := newRecorder(t)
+
+	// Sample data: two organizations, connectors, resources, a domain,
+	// policies, admins and tokens.
+	cp.mustCall("PUT", "/v1/provider/identity-provider", api.IdentityProvider{Issuer: s.idp.Issuer, ClientID: s.idp.ClientID, ClientSecret: s.idp.ClientSecret}, nil, 200)
+	cp.mustCall("POST", "/v1/orgs", api.Organization{Slug: "globex", Name: "Globex"}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/globex/sites", api.Site{Name: "hq"}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/sites", api.Site{Name: "office"}, nil, 201)
+	cp.enrollConnector("acme", "home", "nuc-1", cp.edge)
+	cp.enrollConnector("acme", "home", "nuc-2", cp.edge)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "wiki", Hostname: "wiki.acme.test", Site: "home", Target: target}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "grafana", Hostname: "grafana.acme.test", Site: "home", Target: target, AllowGroups: []string{"ops"}}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "status", Hostname: "status.acme.test", Site: "home", Target: target, Access: "public"}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "admin", Hostname: "admin.acme.test", Site: "home", Target: target, PolicyOnly: true}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "ssh", Type: "tcp", ListenPort: freePort(t), Site: "office", Target: "10.0.0.22:22"}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/globex/resources", api.Resource{Name: "erp", Hostname: "erp.globex.test", Site: "hq", Target: target}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/domains", api.Domain{Name: "example.com"}, nil, 201)
+	cp.mustCall("PUT", "/v1/orgs/acme/policies/contractors-read-only", api.Policy{Description: "Contractors may read, not write",
+		Text: "forbid (principal in Group::\"contractors\", action, resource)\nwhen { context.method != \"GET\" && context.method != \"HEAD\" };"}, nil, 201)
+	cp.mustCall("PUT", "/v1/orgs/acme/policies/admin-panel", api.Policy{Description: "Staff only, under /admin/",
+		Text: "permit (principal in Group::\"staff\", action == Action::\"access\", resource == Resource::\"admin\")\nwhen { context.path like \"/admin/*\" };"}, nil, 201)
+	cp.mustCall("POST", "/v1/admins", api.Admin{Email: "sam@msp.test", Role: "admin"}, nil, 201)
+	cp.mustCall("POST", "/v1/admins", api.Admin{Email: "noor@msp.test", Role: "operator"}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/admins", api.Admin{Email: "ana@acme.test", Role: "admin"}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/admins", api.Admin{Email: "li@acme.test", Role: "viewer"}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/admins", api.Admin{Email: "ops@acme.test", Role: "operator"}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/tokens", api.APIToken{Name: "terraform", Role: "operator", TTL: "2160h"}, nil, 201)
+	cp.mustCall("POST", "/v1/tokens", api.APIToken{Name: "backup-job", Role: "viewer"}, nil, 201)
+
+	// A user who signed in to a resource, so the users page has a row.
+	s.idp.SetUser(oidctest.User{Subject: "u-1", Email: "dana@acme.test", EmailVerified: true, Name: "Dana", Groups: []string{"ops", "staff"}})
+	fetch(t, ssoBrowser(t, cp, s.idp, edgeAddr, true), s.app("wiki.acme.test")+"/")
+
+	people := []struct {
+		user oidctest.User
+		org  string
+	}{
+		{oidctest.User{Subject: "s-1", Email: "sam@msp.test", EmailVerified: true, Name: "Sam"}, ""},
+		{oidctest.User{Subject: "a-1", Email: "ana@acme.test", EmailVerified: true, Name: "Ana"}, "acme"},
+		{oidctest.User{Subject: "l-1", Email: "li@acme.test", EmailVerified: true, Name: "Li"}, "acme"},
+	}
+	console, _ := url.Parse(s.consoleURL)
+	for i, p := range people {
+		c, status, _ := consoleLogin(t, s, edgeAddr, p.user, p.org)
+		if status != 200 {
+			t.Fatalf("sign-in of %s: %d", p.user.Email, status)
+		}
+		jar := c.b.Jar
+		proxy := &httputil.ReverseProxy{
+			Transport: c.b.Transport,
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.SetURL(console)
+				pr.Out.Host = console.Host
+				pr.Out.Header.Del("Cookie")
+				for _, ck := range jar.Cookies(console) {
+					pr.Out.AddCookie(ck)
+				}
+				if pr.In.Header.Get("Origin") != "" {
+					pr.Out.Header.Set("Origin", s.consoleURL)
+				}
+			},
+		}
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", base+i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: proxy}
+		go func() { _ = srv.Serve(l) }()
+		t.Cleanup(func() { _ = srv.Close() })
+		who := "provider staff"
+		if p.org != "" {
+			who = p.org + " " + p.user.Email
+		}
+		t.Logf("console as %s: http://%s/", who, l.Addr())
+	}
+	time.Sleep(run)
+}

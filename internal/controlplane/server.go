@@ -276,6 +276,19 @@ func (s *Server) bootstrapAdminToken(ctx context.Context) error {
 // the API's own server certificate.
 func (s *Server) CAPEM() []byte { return s.ca.CertPEM }
 
+// apiURL is the address agents enroll against: the first hostname on the
+// API certificate and the listen port, or "" when no hostname is set.
+func (s *Server) apiURL() string {
+	if len(s.cfg.Hostnames) == 0 {
+		return ""
+	}
+	_, port, err := net.SplitHostPort(s.Addr())
+	if err != nil || port == "" || port == "0" {
+		return ""
+	}
+	return "https://" + net.JoinHostPort(s.cfg.Hostnames[0], port)
+}
+
 // CAPin is the SHA-256 of the CA certificate, given to enrolling agents.
 func (s *Server) CAPin() string {
 	h := sha256.Sum256(s.ca.Cert.Raw)

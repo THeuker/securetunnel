@@ -27,6 +27,7 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 - **Multi-tenancy:** organizations own sites, connectors and resources. Every tenant query is scoped by organization, connector identities carry their organization (`securetunnel://connector/<org>/<site>/<name>`), and the edge keys tunnels by organization and site, so one tenant's connector can never serve another's route.
 - **Admin API** (JSON over HTTPS, bearer token) and **`st admin`**, a thin client for it. Organizations, sites, resources (HTTP and TCP), connectors, edges, enrollment tokens and an audit log.
 - **Admin roles and console sign-in:** MSP staff sign in with the MSP's own identity provider and act in every organization; customer admins sign in with their organization's provider and see only that organization. Roles are viewer, operator and admin, and API tokens carry a scope and a role. Every action is audited under the person's name, so customers see what MSP staff changed. `st admin login` signs the CLI in through the browser.
+- **Web console** on the console host: organizations, resources, sites and connector enrollment, domains with their TXT records, Cedar policies with a dry run, users, sign-in setup, admins, API tokens, edges and the audit log, each shown or offered according to the person's role. It is plain HTML, CSS and JavaScript embedded in the binary, served under a strict Content Security Policy with Trusted Types.
 - **Enrollment:** a one-time token (1 hour by default) plus the control plane's CA pin. The connector or edge generates its key locally and sends only a certificate request; the pin protects the first contact.
 - **Short-lived certificates:** 24 hours by default, renewed at two thirds of their lifetime over mutual TLS, and hot-swapped without dropping tunnels.
 - **Live config:** edges and connectors long-poll the control plane. Resources added or removed take effect in about a second, TCP listeners open and close, and nothing restarts. The last config is cached on disk, so edges and connectors keep working while the control plane is down.
@@ -39,7 +40,7 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 - **Access policies (Cedar):** each organization can add [Cedar](https://www.cedarpolicy.com) policies on top of the resources' allow lists, using the user, their groups, the resource, its site, and the request's method, path, client address and time. Edges evaluate them on every request, without asking the control plane.
 - **Identity for apps:** every proxied request carries `X-St-Identity`, an ES256 JWT (60 s) signed with a per-organization key, published at `<auth_url>/o/<org>/jwks.json`. Apps that verify it can trust who the user is without their own login.
 
-**Not yet** (rest of the MVP and later, see the design doc): the web UI (the console host serves sign-in and the API it will use), PIN and email code, policy templates shared across organizations, UDP resources, Postgres, a gRPC/Connect API, HTTP/3 to browsers, SAML, admin MFA enforcement and group-based admin roles.
+**Not yet** (rest of the MVP and later, see the design doc): PIN and email code, policy templates shared across organizations, UDP resources, Postgres, a gRPC/Connect API, HTTP/3 to browsers, SAML, admin MFA enforcement and group-based admin roles.
 
 ### How sign-in works
 
@@ -63,7 +64,7 @@ go build -o st.exe ./cmd/st
 go test ./...
 ```
 
-The end-to-end tests in `internal/e2e` run a real edge and connectors over loopback: HTTP over both transports, QUIC-to-TCP fallback, HTTPS upstreams, WebSocket-style upgrades, TCP routes, allowlist refusal, rejected rogue connectors and multi-connector routing. The control plane tests cover enrollment (single-use tokens, CA pinning), live resource changes, organization isolation, renewal, revocation, audit events and an enrolled remote edge. The sign-in tests run the whole flow against a fake OIDC provider, on an embedded and a remote edge: single sign-on across apps, group and domain rules, the identity header checked against the published JWKS, host-bound and single-use codes, login CSRF, open-redirect attempts, cookies replayed on other hosts or across organizations, sign-out and admin revocation. The policy tests cover forbids, method, path, address and time conditions, `policy_only`, schema validation, quoting of names in generated rules, dry runs with drafts, per-organization isolation, and failing closed. The admin tests sign staff and customer admins in to the console and check scopes, roles, cross-scope identity providers, subject binding, the console's CSRF header, scoped tokens, removal and sign-out, and the CLI login, also through a remote edge. The domain tests cover default names, TXT verification, overlap between organizations and deletion; the edge tests cover `X-Forwarded-For` walking and PROXY protocol v1 and v2.
+The end-to-end tests in `internal/e2e` run a real edge and connectors over loopback: HTTP over both transports, QUIC-to-TCP fallback, HTTPS upstreams, WebSocket-style upgrades, TCP routes, allowlist refusal, rejected rogue connectors and multi-connector routing. The control plane tests cover enrollment (single-use tokens, CA pinning), live resource changes, organization isolation, renewal, revocation, audit events and an enrolled remote edge. The sign-in tests run the whole flow against a fake OIDC provider, on an embedded and a remote edge: single sign-on across apps, group and domain rules, the identity header checked against the published JWKS, host-bound and single-use codes, login CSRF, open-redirect attempts, cookies replayed on other hosts or across organizations, sign-out and admin revocation. The policy tests cover forbids, method, path, address and time conditions, `policy_only`, schema validation, quoting of names in generated rules, dry runs with drafts, per-organization isolation, and failing closed. The admin tests sign staff and customer admins in to the console and check scopes, roles, cross-scope identity providers, subject binding, the console's CSRF header, scoped tokens, removal and sign-out, and the CLI login, also through a remote edge, plus the console page's security headers and assets. To look at the console by hand with sample data, run `$env:ST_CONSOLE_PREVIEW = "8700"; go test ./internal/e2e -run ConsolePreview -timeout 0 -v` and open `http://127.0.0.1:8700` (provider staff), `:8701` (an organization admin) or `:8702` (an organization viewer). The domain tests cover default names, TXT verification, overlap between organizations and deletion; the edge tests cover `X-Forwarded-For` walking and PROXY protocol v1 and v2.
 
 An opt-in test signs in through a real Keycloak in Docker, with its own login form, keys and group mapper:
 
@@ -143,6 +144,7 @@ The JSON quoting above is for PowerShell 7; in Git Bash, set `MSYS_NO_PATHCONV=1
 
 | Method and path | Does |
 | --- | --- |
+| `GET /v1/settings` | Redirect URIs to register, the enroll address and the default domain |
 | `GET /v1/me`, `POST /v1/me/tokens` | Who the caller is; a personal token for a signed-in admin (`name`, `ttl` up to `720h`) |
 | `GET/POST /v1/orgs` | List organizations (customer admins see only theirs) or create one |
 | `GET/POST /v1/orgs/{org}/sites` | List or create sites |
@@ -202,6 +204,8 @@ Admin accounts are added by email, then their owners sign in on the console host
 4. Staff open `https://console.example.com/login`; customer admins open `https://console.example.com/login?org=acme`.
 
 The first sign-in binds the account to the identity provider's subject; after that, the email alone is not enough. A customer's identity provider can only sign in that customer's admins, never staff. Removing an admin ends their sessions and personal tokens at once, and a role change applies on their next request.
+
+The console itself is at `https://console.example.com/`: provider staff pick an organization or the Provider section, customer admins land in their own organization. Viewers see everything and change nothing; operators also manage sites, connectors, resources, domains and policies; admins also manage sign-in, admins and API tokens.
 
 From a terminal, sign in through the browser and use the console's API from then on, with no CA pin or token file:
 
@@ -347,6 +351,7 @@ For a real deployment, see `examples/edge.yaml` (ACME on a public VPS) and `exam
 | `internal/edge` | Edge: TLS and ACME, connector registry, HTTP and TCP proxying, client addresses behind proxies |
 | `internal/connector` | Connector: dialing, fallback, reconnects, allowlist |
 | `internal/controlplane` | Control plane: admin and machine API, enrollment, config snapshots |
+| `internal/controlplane/web` | The web console: HTML, CSS and JavaScript, embedded in the binary |
 | `internal/store` | SQLite schema and queries |
 | `internal/agent` | Control plane client for edges and connectors: enroll, renew, long-poll, sign-in proxy |
 | `internal/policy` | Cedar schema, built-in resource rules and the policy engine |

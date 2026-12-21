@@ -138,6 +138,18 @@ type Whoami struct {
 	Name  string `json:"name,omitempty"`
 }
 
+// Settings are the server facts an admin needs to set things up: the
+// redirect URIs to register at identity providers and the address agents
+// enroll against.
+type Settings struct {
+	AuthURL            string `json:"auth_url,omitempty"`
+	ConsoleURL         string `json:"console_url,omitempty"`
+	RedirectURI        string `json:"redirect_uri,omitempty"`         // sign-in to resources
+	ConsoleRedirectURI string `json:"console_redirect_uri,omitempty"` // admin sign-in
+	Server             string `json:"server,omitempty"`               // for enroll commands
+	DefaultDomain      string `json:"default_domain,omitempty"`
+}
+
 // CLITokenRequest redeems a console sign-in for "st admin login".
 type CLITokenRequest struct {
 	Code     string `json:"code"`
@@ -230,6 +242,8 @@ type EnrollmentToken struct {
 	// CAPin is the SHA-256 of the control plane's CA certificate. The
 	// enrolling agent checks the control plane against it on first contact.
 	CAPin string `json:"ca_sha256"`
+	// Server is the control plane's API address, for the enroll command.
+	Server string `json:"server,omitempty"`
 }
 
 type CreateEnrollmentToken struct {
