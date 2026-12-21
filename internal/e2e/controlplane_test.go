@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +31,28 @@ type cpEnv struct {
 	token string
 	admin *http.Client
 	edge  *edge.Edge
+	dns   *fakeDNS
+}
+
+// fakeDNS answers TXT lookups for domain verification.
+type fakeDNS struct {
+	mu  sync.Mutex
+	txt map[string][]string
+}
+
+func (f *fakeDNS) set(name string, values ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.txt[name] = values
+}
+
+func (f *fakeDNS) LookupTXT(_ context.Context, name string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if v, ok := f.txt[name]; ok {
+		return v, nil
+	}
+	return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
 }
 
 func newCP(t *testing.T, embeddedEdge bool) *cpEnv {
@@ -40,8 +63,9 @@ func newCP(t *testing.T, embeddedEdge bool) *cpEnv {
 // embedded edge (if any) listens, and identity providers are reached with
 // idpClient.
 type ssoOpts struct {
-	edgePort  int
-	idpClient *http.Client
+	edgePort       int
+	idpClient      *http.Client
+	trustedProxies []string
 }
 
 func newCPWith(t *testing.T, embeddedEdge bool, sso *ssoOpts) *cpEnv {
@@ -52,9 +76,14 @@ func newCPWith(t *testing.T, embeddedEdge bool, sso *ssoOpts) *cpEnv {
 		Listen:      "127.0.0.1:0",
 		Hostnames:   []string{"localhost", "127.0.0.1"},
 		EdgeAddress: "localhost:1", // tests point connectors at the real port
+		// Test hostnames are <name>.<org>.test.
+		DefaultDomain: "test",
+		Resolver:      &fakeDNS{txt: map[string][]string{}},
 	}
 	edgeHTTPS := "127.0.0.1:0"
+	var trusted []string
 	if sso != nil {
+		trusted = sso.trustedProxies
 		cfg.AuthURL = fmt.Sprintf("https://auth.test:%d", sso.edgePort)
 		cfg.HTTPClient = sso.idpClient
 		edgeHTTPS = fmt.Sprintf("127.0.0.1:%d", sso.edgePort)
@@ -76,6 +105,7 @@ func newCPWith(t *testing.T, embeddedEdge bool, sso *ssoOpts) *cpEnv {
 		srv:   srv,
 		url:   "https://" + srv.Addr(),
 		token: strings.TrimSpace(string(tok)),
+		dns:   cfg.Resolver.(*fakeDNS),
 		admin: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
 			TLSClientConfig: agent.PinnedTLSConfig(srv.CAPin(), "127.0.0.1"),
 		}},
@@ -88,6 +118,7 @@ func newCPWith(t *testing.T, embeddedEdge bool, sso *ssoOpts) *cpEnv {
 			GetCertificate:  srv.InternalCertificates(),
 			Auth:            srv,
 			SessionKey:      srv.SigningPublicKey(),
+			TrustedProxies:  trusted,
 		}, testLogger(t))
 		if err != nil {
 			t.Fatal(err)
@@ -238,7 +269,7 @@ func TestControlPlaneEndToEnd(t *testing.T) {
 	cp.mustCall("POST", "/v1/orgs/acme/sites", api.Site{Name: "home"}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "app", Hostname: "app.acme.test", Site: "home", Target: target, Access: "public"}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "dup", Hostname: "app.acme.test", Site: "home", Target: target, Access: "public"}, nil, 409)
-	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "bad", Hostname: "x.test", Site: "nowhere", Target: target, Access: "public"}, nil, 404)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "bad", Hostname: "x.acme.test", Site: "nowhere", Target: target, Access: "public"}, nil, 404)
 
 	b := cp.browser(cp.edge)
 	// Route is live before any connector: 503, not 404.

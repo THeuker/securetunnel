@@ -31,6 +31,15 @@ type Config struct {
 	ConnectorCA string  `yaml:"connector_ca"`
 	Routes      []Route `yaml:"routes"`
 
+	// TrustedProxies are the addresses or CIDRs of load balancers and
+	// proxies in front of the edge. Only they may set X-Forwarded-For or,
+	// with ProxyProtocol, send a PROXY protocol header.
+	TrustedProxies []string `yaml:"trusted_proxies"`
+	// ProxyProtocol makes connections from TrustedProxies start with a
+	// PROXY protocol v1 or v2 header, on the HTTPS, HTTP and TCP resource
+	// ports. Use it with L4 load balancers, which cannot add headers.
+	ProxyProtocol bool `yaml:"proxy_protocol"`
+
 	// ConnectorCAPool replaces ConnectorCA when the edge runs inside the
 	// control plane process.
 	ConnectorCAPool *x509.CertPool `yaml:"-"`
@@ -156,6 +165,12 @@ func (c *Config) Validate() error {
 		}
 	default:
 		return fmt.Errorf("tls.mode %q: want acme or files", c.TLS.Mode)
+	}
+	if _, err := parseTrusted(c.TrustedProxies); err != nil {
+		return err
+	}
+	if c.ProxyProtocol && len(c.TrustedProxies) == 0 {
+		return errors.New("proxy_protocol needs trusted_proxies: the load balancers allowed to send it")
 	}
 	if c.StateDir != "" {
 		if len(c.Routes) > 0 || c.ConnectorCA != "" {

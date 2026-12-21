@@ -48,6 +48,10 @@ func (s *Server) routes() http.Handler {
 	a("PUT /v1/orgs/{org}/identity-provider", s.putIdP)
 	a("DELETE /v1/orgs/{org}/identity-provider", s.deleteIdP)
 	a("GET /v1/orgs/{org}/users", s.listUsers)
+	a("GET /v1/orgs/{org}/domains", s.listDomains)
+	a("POST /v1/orgs/{org}/domains", s.addDomain)
+	a("POST /v1/orgs/{org}/domains/{name}/verify", s.verifyDomain)
+	a("DELETE /v1/orgs/{org}/domains/{name}", s.deleteDomain)
 	a("GET /v1/policy-schema", s.policySchema)
 	a("GET /v1/orgs/{org}/policies", s.listPolicies)
 	a("POST /v1/orgs/{org}/policies/test", s.testPolicy)
@@ -463,6 +467,18 @@ func (s *Server) createResource(w http.ResponseWriter, r *http.Request, actor st
 	if in.Access == "sso" && strings.ToLower(in.Hostname) == strings.ToLower(hostOnly(strings.TrimPrefix(s.cfg.AuthURL, "https://"))) {
 		writeErr(w, http.StatusBadRequest, "hostname is the login host")
 		return
+	}
+	if in.Hostname != "" {
+		in.Hostname = strings.ToLower(in.Hostname)
+		why, err := s.hostnameAllowed(r.Context(), o, in.Hostname)
+		if err != nil {
+			storeErr(w, err, "domain")
+			return
+		}
+		if why != "" {
+			writeErr(w, http.StatusForbidden, why)
+			return
+		}
 	}
 	st, err := s.store.GetSite(r.Context(), o, in.Site)
 	if err != nil {

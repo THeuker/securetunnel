@@ -62,6 +62,7 @@ type Edge struct {
 	authHost    string
 	sessRevoked map[string]bool           // revoked session IDs
 	idKeys      map[string]identityKey    // by org
+	trusted     trustedNets               // proxies allowed to report the client address
 	engines     map[string]*policy.Engine // by org; nil means its policies failed to compile
 	addrs       Addrs
 	closers     []func() error
@@ -91,6 +92,7 @@ func New(cfg Config, log *slog.Logger) (*Edge, error) {
 		sessRevoked: map[string]bool{}, idKeys: map[string]identityKey{},
 		pending: cfg.Routes,
 	}
+	e.trusted, _ = parseTrusted(cfg.TrustedProxies) // checked by Validate
 
 	if cfg.ConnectorCAPool != nil {
 		e.connectorCAs = cfg.ConnectorCAPool
@@ -408,7 +410,7 @@ func (e *Edge) addCloser(f func() error) {
 }
 
 func (e *Edge) startHTTPS() error {
-	ln, err := net.Listen("tcp", e.cfg.Listen.HTTPS)
+	ln, err := e.listen(e.cfg.Listen.HTTPS)
 	if err != nil {
 		return fmt.Errorf("listen https: %w", err)
 	}
@@ -421,7 +423,7 @@ func (e *Edge) startHTTPS() error {
 		},
 	}
 	srv := &http.Server{
-		Handler:           e.accessLog(e),
+		Handler:           e.realClient(e.accessLog(e)),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          slog.NewLogLogger(e.log.Handler(), slog.LevelDebug),
@@ -487,7 +489,7 @@ func (e *Edge) startHTTP() error {
 	if e.cfg.Listen.HTTP == "" {
 		return nil
 	}
-	ln, err := net.Listen("tcp", e.cfg.Listen.HTTP)
+	ln, err := e.listen(e.cfg.Listen.HTTP)
 	if err != nil {
 		return fmt.Errorf("listen http: %w", err)
 	}
@@ -518,7 +520,7 @@ func (e *Edge) startHTTP() error {
 }
 
 func (e *Edge) startTCPRoute(ctx context.Context, r Route) error {
-	ln, err := net.Listen("tcp", r.Listen)
+	ln, err := e.listen(r.Listen)
 	if err != nil {
 		return fmt.Errorf("route %s: listen: %w", r.Name, err)
 	}
@@ -539,6 +541,12 @@ func (e *Edge) startTCPRoute(ctx context.Context, r Route) error {
 				return
 			}
 			go func() {
+				if pc, ok := c.(*proxyConn); ok {
+					if err := pc.handshake(); err != nil {
+						e.log.Warn("tcp route connection rejected", "route", r.displayName(), "err", err)
+						return
+					}
+				}
 				dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 				st, err := e.reg.dial(dctx, siteKey(r.Org, r.Site), r.Name, r.Target)
 				cancel()

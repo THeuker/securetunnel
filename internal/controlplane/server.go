@@ -51,8 +51,23 @@ type Config struct {
 	AuthURL string `yaml:"auth_url"`
 	// SessionLifetime is how long a sign-in lasts.
 	SessionLifetime time.Duration `yaml:"session_lifetime"`
+	// DefaultDomain gives every organization hostnames without DNS
+	// verification: anything under <org>.<default_domain>. Point a
+	// wildcard DNS record for it at the edges.
+	DefaultDomain string `yaml:"default_domain"`
+	// AllowUnverifiedHostnames lets resources use any hostname. Only for
+	// installs with a single organization: it lets one organization take
+	// hostnames under another's domain.
+	AllowUnverifiedHostnames bool `yaml:"allow_unverified_hostnames"`
 	// HTTPClient talks to identity providers. Tests swap it.
 	HTTPClient *http.Client `yaml:"-"`
+	// Resolver looks up domain verification records. Tests swap it.
+	Resolver TXTResolver `yaml:"-"`
+}
+
+// TXTResolver looks up DNS TXT records; *net.Resolver is one.
+type TXTResolver interface {
+	LookupTXT(ctx context.Context, name string) ([]string, error)
 }
 
 func (c *Config) setDefaults() error {
@@ -80,6 +95,13 @@ func (c *Config) setDefaults() error {
 	if c.HTTPClient == nil {
 		c.HTTPClient = &http.Client{Timeout: 15 * time.Second}
 	}
+	if c.Resolver == nil {
+		c.Resolver = net.DefaultResolver
+	}
+	c.DefaultDomain = strings.ToLower(strings.Trim(c.DefaultDomain, "."))
+	if c.DefaultDomain != "" && !validDomain(c.DefaultDomain, 1) {
+		return fmt.Errorf("default_domain %q is not a valid DNS name", c.DefaultDomain)
+	}
 	if c.AuthURL != "" {
 		c.AuthURL = strings.TrimRight(c.AuthURL, "/")
 		u, err := url.Parse(c.AuthURL)
@@ -92,13 +114,14 @@ func (c *Config) setDefaults() error {
 
 // Server is a running control plane.
 type Server struct {
-	cfg     Config
-	log     *slog.Logger
-	store   *store.Store
-	ca      *pki.CA
-	signKey ed25519.PrivateKey
-	caPool  *x509.CertPool
-	notify  *notifier
+	domainMu sync.Mutex // serializes domain verification and deletion
+	cfg      Config
+	log      *slog.Logger
+	store    *store.Store
+	ca       *pki.CA
+	signKey  ed25519.PrivateKey
+	caPool   *x509.CertPool
+	notify   *notifier
 
 	authMux   *http.ServeMux
 	providers providerCache

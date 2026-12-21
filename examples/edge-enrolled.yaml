@@ -2,6 +2,8 @@
 #   st edge enroll -server https://cp.example.com:9443 -token ste_... -ca-sha256 ... -dir /var/lib/securetunnel/edge
 #   st edge -config edge.yaml
 hostname: edge2.example.com
+# trusted_proxies: ["10.0.0.0/8"]  # load balancers in front of this edge
+# proxy_protocol: true             # if they are L4 and send PROXY protocol
 state_dir: /var/lib/securetunnel/edge
 listen:
   https: ":443"

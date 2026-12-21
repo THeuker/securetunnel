@@ -76,6 +76,21 @@ type Resource struct {
 	CreatedAt  time.Time `json:"created_at,omitzero"`
 }
 
+// Domain is a DNS domain an organization uses for resource hostnames. It
+// counts once a TXT record proves the organization controls it, and then
+// covers the domain and every name under it.
+type Domain struct {
+	Name       string    `json:"name"`
+	Org        string    `json:"org,omitempty"`
+	Verified   bool      `json:"verified"`
+	VerifiedAt time.Time `json:"verified_at,omitzero"`
+	// Token goes into the TXT record; TXTName and TXTValue spell it out.
+	Token     string    `json:"-"`
+	TXTName   string    `json:"txt_name,omitempty"`
+	TXTValue  string    `json:"txt_value,omitempty"`
+	CreatedAt time.Time `json:"created_at,omitzero"`
+}
+
 // Policy is an organization's Cedar policy document (one or more
 // statements).
 type Policy struct {

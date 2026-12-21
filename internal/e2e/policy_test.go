@@ -2,12 +2,14 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/THeuker/securetunnel/internal/api"
+	"github.com/THeuker/securetunnel/internal/oidc/oidctest"
 )
 
 func TestPoliciesEndToEnd(t *testing.T) {
@@ -77,6 +79,14 @@ func TestPoliciesEndToEnd(t *testing.T) {
 	t.Run("the client address reaches policies", func(t *testing.T) {
 		put("office", `forbid (principal, action, resource) unless { context.ip.isInRange(ip("10.0.0.0/8")) };`, 201)
 		eventually(t, "outside office denied", func() bool { return status("GET", app+"/") == 403 })
+		// Without trusted proxies, a forged X-Forwarded-For changes nothing.
+		req, _ := http.NewRequest("GET", app+"/", nil)
+		req.Header.Set("X-Forwarded-For", "10.1.1.1")
+		if resp, err := b.Do(req); err != nil || resp.StatusCode != 403 {
+			t.Fatalf("forged X-Forwarded-For: %v %v", resp, err)
+		} else {
+			resp.Body.Close()
+		}
 		put("office", `forbid (principal, action, resource) unless { context.ip.isLoopback() };`, 200)
 		eventually(t, "loopback allowed", func() bool { return status("GET", app+"/") == 200 })
 		cp.mustCall("DELETE", "/v1/orgs/acme/policies/office", nil, nil, 204)
@@ -176,4 +186,60 @@ func TestPoliciesEndToEnd(t *testing.T) {
 			t.Fatalf("with uncompilable policies: %d", c)
 		}
 	})
+}
+
+// Behind a trusted proxy, policies, the app and the sign-in flow all see
+// the address the proxy reports.
+func TestTrustedProxy(t *testing.T) {
+	idp := oidctest.New()
+	t.Cleanup(idp.Close)
+	port := freePort(t)
+	cp := newCPWith(t, true, &ssoOpts{edgePort: port, idpClient: idp.Server.Client(), trustedProxies: []string{"127.0.0.1", "::1"}})
+	idp.RequireRedirect(fmt.Sprintf("https://auth.test:%d/auth/callback", port))
+	cp.mustCall("POST", "/v1/orgs", api.Organization{Slug: "acme"}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/sites", api.Site{Name: "home"}, nil, 201)
+	cp.mustCall("PUT", "/v1/orgs/acme/identity-provider", api.IdentityProvider{Issuer: idp.Issuer, ClientID: idp.ClientID, ClientSecret: idp.ClientSecret}, nil, 200)
+	rec, target := newRecorder(t)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "app", Hostname: "app.acme.test", Site: "home", Target: target}, nil, 201)
+	cp.mustCall("PUT", "/v1/orgs/acme/policies/office", api.Policy{Text: `forbid (principal, action, resource) unless { context.ip.isInRange(ip("198.51.100.0/24")) };`}, nil, 201)
+	cp.enrollConnector("acme", "home", "c1", cp.edge)
+
+	from := func(client string) *http.Client {
+		b := ssoBrowser(t, cp, idp, cp.edge.Addrs().HTTPS, true)
+		b.Transport = &headerTransport{RoundTripper: b.Transport, h: http.Header{"X-Forwarded-For": {"6.6.6.6, " + client}}}
+		return b
+	}
+	app := fmt.Sprintf("https://app.acme.test:%d/", port)
+	eventually(t, "office client allowed", func() bool {
+		resp, err := from("198.51.100.7").Get(app)
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.StatusCode == 200
+	})
+	if got := rec.header().Get("X-Forwarded-For"); got != "198.51.100.7" {
+		t.Fatalf("app saw X-Forwarded-For %q", got)
+	}
+	resp, err := from("203.0.113.1").Get(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("outside client: %d", resp.StatusCode)
+	}
+}
+
+type headerTransport struct {
+	http.RoundTripper
+	h http.Header
+}
+
+func (t *headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	for k, v := range t.h {
+		r.Header[k] = v
+	}
+	return t.RoundTripper.RoundTrip(r)
 }

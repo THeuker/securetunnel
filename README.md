@@ -33,6 +33,8 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 - **Revocation:** revoking a connector or edge refuses its renewal and pushes its certificate serials to edges, which drop its tunnels at once.
 - **Remote edges:** `st edge enroll` and `state_dir` run more edges against one control plane.
 - **Single sign-on (OIDC):** HTTP resources default to `access: sso`. Each organization brings its own OpenID Connect provider (Entra ID, Google, Okta, Keycloak, authentik, ...). Users sign in once on a central login host and are let into every app of that organization they are allowed to use; rules are any of `allow_emails`, `allow_domains` and `allow_groups` (empty means every signed-in user of the organization).
+- **Verified hostnames:** an organization can only publish hostnames under a domain it proved it controls with a DNS TXT record, or under its own `<org>.<default_domain>`. No two organizations can hold overlapping domains.
+- **Client addresses behind load balancers:** edges can trust `X-Forwarded-For` from listed proxies, or read PROXY protocol headers from L4 load balancers, so policies and logs see the real client.
 - **Access policies (Cedar):** each organization can add [Cedar](https://www.cedarpolicy.com) policies on top of the resources' allow lists, using the user, their groups, the resource, its site, and the request's method, path, client address and time. Edges evaluate them on every request, without asking the control plane.
 - **Identity for apps:** every proxied request carries `X-St-Identity`, an ES256 JWT (60 s) signed with a per-organization key, published at `<auth_url>/o/<org>/jwks.json`. Apps that verify it can trust who the user is without their own login.
 
@@ -60,7 +62,13 @@ go build -o st.exe ./cmd/st
 go test ./...
 ```
 
-The end-to-end tests in `internal/e2e` run a real edge and connectors over loopback: HTTP over both transports, QUIC-to-TCP fallback, HTTPS upstreams, WebSocket-style upgrades, TCP routes, allowlist refusal, rejected rogue connectors and multi-connector routing. The control plane tests cover enrollment (single-use tokens, CA pinning), live resource changes, organization isolation, renewal, revocation, audit events and an enrolled remote edge. The sign-in tests run the whole flow against a fake OIDC provider, on an embedded and a remote edge: single sign-on across apps, group and domain rules, the identity header checked against the published JWKS, host-bound and single-use codes, login CSRF, open-redirect attempts, cookies replayed on other hosts or across organizations, sign-out and admin revocation. The policy tests cover forbids, method, path, address and time conditions, `policy_only`, schema validation, quoting of names in generated rules, dry runs with drafts, per-organization isolation, and failing closed.
+The end-to-end tests in `internal/e2e` run a real edge and connectors over loopback: HTTP over both transports, QUIC-to-TCP fallback, HTTPS upstreams, WebSocket-style upgrades, TCP routes, allowlist refusal, rejected rogue connectors and multi-connector routing. The control plane tests cover enrollment (single-use tokens, CA pinning), live resource changes, organization isolation, renewal, revocation, audit events and an enrolled remote edge. The sign-in tests run the whole flow against a fake OIDC provider, on an embedded and a remote edge: single sign-on across apps, group and domain rules, the identity header checked against the published JWKS, host-bound and single-use codes, login CSRF, open-redirect attempts, cookies replayed on other hosts or across organizations, sign-out and admin revocation. The policy tests cover forbids, method, path, address and time conditions, `policy_only`, schema validation, quoting of names in generated rules, dry runs with drafts, per-organization isolation, and failing closed. The domain tests cover default names, TXT verification, overlap between organizations and deletion; the edge tests cover `X-Forwarded-For` walking and PROXY protocol v1 and v2.
+
+An opt-in test signs in through a real Keycloak in Docker, with its own login form, keys and group mapper:
+
+```powershell
+$env:ST_KEYCLOAK_IMAGE = "quay.io/keycloak/keycloak:26.7.4-0"; go test ./internal/e2e -run Keycloak -v
+```
 
 ## Try the control plane locally
 
@@ -71,6 +79,7 @@ data_dir: data
 listen: "127.0.0.1:9443"
 hostnames: [localhost, 127.0.0.1]
 edge_address: "localhost:8443"
+default_domain: localhost       # organization acme may use *.acme.localhost
 edge:
   listen:
     https: "127.0.0.1:8443"
@@ -139,6 +148,7 @@ The JSON quoting above is for PowerShell 7; in Git Bash, set `MSYS_NO_PATHCONV=1
 | `GET /v1/orgs/{org}/sites/{site}/connectors` | Connectors with certificate expiry and last contact |
 | `DELETE /v1/orgs/{org}/sites/{site}/connectors/{name}` | Revoke a connector |
 | `GET/POST /v1/orgs/{org}/resources`, `DELETE .../{name}` | HTTP (`hostname`) or TCP (`type: tcp`, `listen_port`) resources |
+| `GET/POST /v1/orgs/{org}/domains`, `POST .../domains/{name}/verify`, `DELETE .../domains/{name}` | Domains for resource hostnames, verified by DNS TXT record |
 | `GET /v1/orgs/{org}/audit`, `GET /v1/audit` | Audit log, newest first (`?limit=`) |
 | `GET /v1/edges`, `POST /v1/edges/enrollment-tokens`, `DELETE /v1/edges/{name}` | Edges |
 | `GET/PUT/DELETE /v1/orgs/{org}/identity-provider` | The organization's OIDC provider (`issuer`, `client_id`, `client_secret`, optional `scopes`, `groups_claim`); reads return the `redirect_uri` to register and never the secret |
@@ -160,6 +170,31 @@ Resources take `access` (`sso`, the default for HTTP, or `public`; TCP is always
    ```
 
 3. Create HTTP resources without `"access":"public"`, optionally limited, for example `"allow_groups":["engineering"]` (with Entra ID, group claims are object IDs unless you configure otherwise).
+
+### Hostnames and domains
+
+A resource's hostname must be under a domain its organization controls. Two kinds count:
+
+- **The organization's default names,** anything under `<org>.<default_domain>` when `default_domain` is set in `server.yaml`. Point a wildcard DNS record, such as `*.acme.tunnel.example.com`, at your edges.
+- **Verified domains.** Add one with `POST /v1/orgs/acme/domains` and `{"name":"acme.com"}`. The answer has the TXT record to create, `_securetunnel-challenge.acme.com` with a `securetunnel-domain-verification=...` value. Once it is in DNS, `POST /v1/orgs/acme/domains/acme.com/verify`. A verified domain covers itself and every name under it.
+
+Another organization cannot verify the same domain, a parent of it or a name under it, so one customer cannot take over another's hostnames or get certificates for them. A domain cannot be deleted while a resource still needs it. Verification is checked once; removing the TXT record afterwards does not revoke it.
+
+For an install with a single organization, `allow_unverified_hostnames: true` turns the check off. Resources created before this check existed keep working; it applies to new resources.
+
+### Behind a load balancer
+
+By default the edge takes the client's address from the TCP connection. Behind a load balancer, that is the balancer. List the balancers in the edge config, `edge:` in `server.yaml` or `edge.yaml`:
+
+```yaml
+trusted_proxies: ["10.0.0.0/8"]  # addresses or CIDRs of your load balancers
+proxy_protocol: true             # only for L4 balancers that send PROXY protocol
+```
+
+- **L7 proxies** that terminate TLS and add `X-Forwarded-For`: set only `trusted_proxies`. The edge walks the header from the right, skipping trusted hops, and takes the first address that is not one of them. Anyone else's `X-Forwarded-For` is ignored.
+- **L4 balancers** that pass TLS through (AWS NLB, HAProxy in TCP mode): enable PROXY protocol v1 or v2 on the balancer and set `proxy_protocol: true`. It applies to the HTTPS, HTTP and TCP resource ports. Connections from trusted addresses must then start with the header; other addresses connect directly.
+
+The client address is used by policies (`context.ip`), the logs, `X-Forwarded-For` to apps, and the control plane's sign-in checks.
 
 ### Access policies
 
@@ -265,7 +300,7 @@ For a real deployment, see `examples/edge.yaml` (ACME on a public VPS) and `exam
 | --- | --- |
 | `cmd/st` | CLI entry point |
 | `internal/tunnel` | Stream header protocol, QUIC and smux sessions, byte pipe |
-| `internal/edge` | Edge: TLS and ACME, connector registry, HTTP and TCP proxying |
+| `internal/edge` | Edge: TLS and ACME, connector registry, HTTP and TCP proxying, client addresses behind proxies |
 | `internal/connector` | Connector: dialing, fallback, reconnects, allowlist |
 | `internal/controlplane` | Control plane: admin and machine API, enrollment, config snapshots |
 | `internal/store` | SQLite schema and queries |
