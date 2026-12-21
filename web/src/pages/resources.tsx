@@ -13,8 +13,7 @@ import { api, can, enc, list, useChange, useGet } from '@/lib/api'
 import { useSession } from '@/lib/session'
 
 function access(r: Resource) {
-  if (r.type === 'tcp') return ['Public', 'TCP is never behind sign-in']
-  if (r.access === 'public') return ['Public', 'No sign-in']
+  if (r.access === 'public') return ['Public', r.allow_ips?.length ? 'Only from ' + r.allow_ips.join(', ') : 'No sign-in, from anywhere']
   if (r.policy_only) return ['Single sign-on', 'Policies decide']
   const rules: string[] = []
   if (r.allow_emails?.length) rules.push(r.allow_emails.join(', '))
@@ -110,8 +109,8 @@ export function ResourcesPage({ scope }: { scope: Scope }) {
                       <TableRow key={r.name} className={r.name === fresh ? 'bg-accent/60' : undefined}>
                         <TableCell className="font-medium">{r.name}</TableCell>
                         <TableCell>
-                          {r.type === 'tcp' ? <Mono>:{r.listen_port}</Mono> : <Mono>{r.hostname}</Mono>}
-                          <Sub>{r.type === 'tcp' ? 'TCP on every edge' : r.scheme === 'https' ? 'HTTPS to the target' : 'HTTP to the target'}</Sub>
+                          {r.hostname ? <Mono>{r.hostname}</Mono> : <Mono>:{r.listen_port}</Mono>}
+                          <Sub>{r.type !== 'tcp' ? (r.scheme === 'https' ? 'HTTPS to the target' : 'HTTP to the target') : r.hostname ? 'TCP, with st access tcp' : 'TCP port on every edge'}</Sub>
                         </TableCell>
                         <TableCell className="w-6 px-0 text-muted-foreground">
                           <ArrowRight className="size-4" aria-hidden />
@@ -179,6 +178,7 @@ function AddResource({ scope, sites, onClose, onAdded }: { scope: Scope & { kind
     domains: '',
     groups: '',
     tokens: '',
+    ips: '',
     policyOnly: false,
   })
   const tokens = useGet<ServiceToken[]>(`${scope.base}/service-tokens`)
@@ -186,7 +186,8 @@ function AddResource({ scope, sites, onClose, onAdded }: { scope: Scope & { kind
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value })
   const add = useChange((r: Resource) => api('POST', `${scope.base}/resources`, r), [`${scope.base}/resources`])
   const http = v.type === 'http'
-  const sso = http && v.access === 'sso'
+  const sso = v.access === 'sso'
+  const named = http || sso // has a hostname; a public TCP resource has a port
   const dd = settings.default_domain
   return (
     <FormPanel
@@ -196,26 +197,25 @@ function AddResource({ scope, sites, onClose, onAdded }: { scope: Scope & { kind
       error={add.error}
       onCancel={onClose}
       onSubmit={() => {
-        const r: Resource = { name: v.name, type: v.type, site: v.site, target: v.target }
-        if (!http) r.listen_port = Number(v.listen_port)
-        else {
-          Object.assign(r, { hostname: v.hostname.toLowerCase(), scheme: v.scheme, access: v.access })
-          if (sso && v.policyOnly) r.policy_only = true
-          else if (sso)
-            Object.assign(r, { allow_emails: list(v.emails), allow_domains: list(v.domains), allow_groups: list(v.groups), allow_service_tokens: list(v.tokens) })
-        }
+        const r: Resource = { name: v.name, type: v.type, site: v.site, target: v.target, access: v.access }
+        if (named) r.hostname = v.hostname.toLowerCase()
+        else r.listen_port = Number(v.listen_port)
+        if (http) r.scheme = v.scheme
+        if (!sso) r.allow_ips = list(v.ips)
+        else if (v.policyOnly) r.policy_only = true
+        else Object.assign(r, { allow_emails: list(v.emails), allow_domains: list(v.domains), allow_groups: list(v.groups), allow_service_tokens: list(v.tokens) })
         add.mutate(r, { onSuccess: () => onAdded(v.name) })
       }}
     >
-      <SelectField id="res-type" label="Type" value={v.type} onChange={(type) => setV({ ...v, type })} options={[['http', 'HTTP, by hostname'], ['tcp', 'TCP, by port']]} />
+      <SelectField id="res-type" label="Type" value={v.type} onChange={(type) => setV({ ...v, type })} options={[['http', 'HTTP'], ['tcp', 'TCP: SSH, RDP, databases']]} />
       <TextField id="res-name" label="Name" required pattern={NAME_PATTERN} help={NAME_HELP} placeholder="wiki" value={v.name} onChange={set('name')} autoFocus />
-      {http ? (
+      {named ? (
         <TextField
           id="res-hostname"
           label="Hostname"
           required
-          placeholder={dd ? `wiki.${org}.${dd}` : 'wiki.example.com'}
-          help={dd ? `Under ${org}.${dd}, or a verified domain.` : 'Under a verified domain.'}
+          placeholder={(http ? 'wiki' : 'ssh') + (dd ? `.${org}.${dd}` : '.example.com')}
+          help={(dd ? `Under ${org}.${dd}, or a verified domain.` : 'Under a verified domain.') + (http ? '' : ' Users connect with st access tcp.')}
           value={v.hostname}
           onChange={set('hostname')}
         />
@@ -225,8 +225,19 @@ function AddResource({ scope, sites, onClose, onAdded }: { scope: Scope & { kind
       <SelectField id="res-site" label="Site" value={v.site} onChange={(site) => setV({ ...v, site })} options={sites.map((s) => [s.name, s.name])} />
       <TextField id="res-target" label="Target in the site" required placeholder="10.0.0.5:8080" help="host:port, as the connector reaches it." value={v.target} onChange={set('target')} />
       {http && <SelectField id="res-scheme" label="Target speaks" value={v.scheme} onChange={(scheme) => setV({ ...v, scheme })} options={[['http', 'HTTP'], ['https', 'HTTPS']]} />}
-      {http && (
-        <SelectField id="res-access" label="Access" value={v.access} onChange={(a) => setV({ ...v, access: a })} options={[['sso', 'Single sign-on'], ['public', 'Public, no sign-in']]} />
+      <SelectField
+        id="res-access"
+        label="Access"
+        value={v.access}
+        onChange={(a) => setV({ ...v, access: a })}
+        options={
+          http
+            ? [['sso', 'Single sign-on'], ['public', 'Public, no sign-in']]
+            : [['sso', 'Single sign-on, with st access'], ['public', 'Public port on every edge']]
+        }
+      />
+      {!sso && (
+        <TextField id="res-ips" label="Allow addresses" placeholder="203.0.113.7, 198.51.100.0/24" help="Addresses or CIDRs. Leave empty to let in anyone." value={v.ips} onChange={set('ips')} />
       )}
       {sso && !v.policyOnly && (
         <>

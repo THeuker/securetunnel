@@ -320,7 +320,7 @@ func TestControlPlaneEndToEnd(t *testing.T) {
 		eventually(t, "new route and allowlist entry", func() bool { c, _ := status(b, "https://wiki.acme.test/"); return c == 200 })
 
 		port := freePort(t)
-		cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "ssh", Type: "tcp", ListenPort: port, Site: "home", Target: target2}, nil, 201)
+		cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "ssh", Type: "tcp", Access: "public", ListenPort: port, Site: "home", Target: target2}, nil, 201)
 		eventually(t, "tcp route", func() bool {
 			c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
 			if err != nil {

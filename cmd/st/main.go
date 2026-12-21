@@ -54,6 +54,15 @@ Usage:
       forget the saved sign-in
       defaults: ST_SERVER, ST_TOKEN or ST_TOKEN_FILE, ST_CA_SHA256
 
+  st access login  HOST           sign in through the browser for a TCP resource behind sign-in
+  st access tcp    HOST [-listen 127.0.0.1:2222]
+      connect to it; without -listen it uses stdin and stdout, for SSH:
+        ssh -o ProxyCommand="st access tcp %h" user@HOST
+      -service-token TOKEN (ST_SERVICE_TOKEN) instead of signing in
+  st access logout HOST           sign out and forget the saved token
+      HOST may have :PORT when the edge is not on 443; -ca-file FILE (ST_CA_FILE)
+      trusts a private CA
+
   st pki init      -dir pki                         create a development CA (static configs)
   st pki connector -dir pki -site home -name nas    issue a connector certificate
   st pki server    -dir pki -host edge.example.com  issue an edge server certificate
@@ -85,6 +94,8 @@ func main() {
 		}
 	case "admin":
 		err = runAdmin(args)
+	case "access":
+		err = runAccess(args)
 	case "pki":
 		err = runPKI(args)
 	case "help", "-h", "--help":

@@ -38,6 +38,7 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 - **Verified hostnames:** an organization can only publish hostnames under a domain it proved it controls with a DNS TXT record, or under its own `<org>.<default_domain>`. No two organizations can hold overlapping domains.
 - **Client addresses behind load balancers:** edges can trust `X-Forwarded-For` from listed proxies, or read PROXY protocol headers from L4 load balancers, so policies and logs see the real client.
 - **Access policies (Cedar):** each organization can add [Cedar](https://www.cedarpolicy.com) policies on top of the resources' allow lists, using the user, their groups, the resource, its site, and the request's method, path, client address and time. Edges evaluate them on every request, without asking the control plane.
+- **TCP behind sign-in:** SSH, RDP and databases get a hostname instead of an open port. Users run `st access tcp <hostname>`, which signs them in through the browser once and carries each connection over the edges' HTTPS port; it works as an SSH `ProxyCommand` or as a local port. Policies and service tokens apply as for HTTP, and open connections close within a second when access is withdrawn. Public TCP ports remain, as an explicit choice, and can be limited to client addresses.
 - **Service tokens:** scripts, monitoring and other machines use SSO resources with a per-organization token instead of a browser sign-in. Edges check tokens offline against hashes, a token gets in only where a resource or a policy allows it, and deleting one takes effect within a second. The console shows when each was last used.
 - **Identity for apps:** every proxied request carries `X-St-Identity`, an ES256 JWT (60 s) signed with a per-organization key, published at `<auth_url>/o/<org>/jwks.json`. Apps that verify it can trust who the user is without their own login.
 
@@ -65,7 +66,7 @@ go build -o st.exe ./cmd/st
 go test ./...
 ```
 
-The end-to-end tests in `internal/e2e` run a real edge and connectors over loopback: HTTP over both transports, QUIC-to-TCP fallback, HTTPS upstreams, WebSocket-style upgrades, TCP routes, allowlist refusal, rejected rogue connectors and multi-connector routing. The control plane tests cover enrollment (single-use tokens, CA pinning), live resource changes, organization isolation, renewal, revocation, audit events and an enrolled remote edge. The sign-in tests run the whole flow against a fake OIDC provider, on an embedded and a remote edge: single sign-on across apps, group and domain rules, the identity header checked against the published JWKS, host-bound and single-use codes, login CSRF, open-redirect attempts, cookies replayed on other hosts or across organizations, sign-out and admin revocation. The policy tests cover forbids, method, path, address and time conditions, `policy_only`, schema validation, quoting of names in generated rules, dry runs with drafts, per-organization isolation, and failing closed. The admin tests sign staff and customer admins in to the console and check scopes, roles, cross-scope identity providers, subject binding, the console's CSRF header, scoped tokens, removal and sign-out, and the CLI login, also through a remote edge, plus the console page's security headers and assets. To look at the console by hand with sample data, see [The web console](#the-web-console). The domain tests cover default names, TXT verification, overlap between organizations and deletion; the edge tests cover `X-Forwarded-For` walking and PROXY protocol v1 and v2.
+The end-to-end tests in `internal/e2e` run a real edge and connectors over loopback: HTTP over both transports, QUIC-to-TCP fallback, HTTPS upstreams, WebSocket-style upgrades, TCP routes, allowlist refusal, rejected rogue connectors and multi-connector routing. The control plane tests cover enrollment (single-use tokens, CA pinning), live resource changes, organization isolation, renewal, revocation, audit events and an enrolled remote edge. The sign-in tests run the whole flow against a fake OIDC provider, on an embedded and a remote edge: single sign-on across apps, group and domain rules, TCP behind sign-in with `st access` (the code and its verifier, streams, service tokens, and open streams closed by policy changes, revocation and sign-out), the identity header checked against the published JWKS, host-bound and single-use codes, login CSRF, open-redirect attempts, cookies replayed on other hosts or across organizations, sign-out and admin revocation. The policy tests cover forbids, method, path, address and time conditions, `policy_only`, schema validation, quoting of names in generated rules, dry runs with drafts, per-organization isolation, and failing closed. The admin tests sign staff and customer admins in to the console and check scopes, roles, cross-scope identity providers, subject binding, the console's CSRF header, scoped tokens, removal and sign-out, and the CLI login, also through a remote edge, plus the console page's security headers and assets. To look at the console by hand with sample data, see [The web console](#the-web-console). The domain tests cover default names, TXT verification, overlap between organizations and deletion; the edge tests cover `X-Forwarded-For` walking and PROXY protocol v1 and v2.
 
 An opt-in test signs in through a real Keycloak in Docker, with its own login form, keys and group mapper:
 
@@ -176,7 +177,7 @@ The JSON quoting above is for PowerShell 7; in Git Bash, set `MSYS_NO_PATHCONV=1
 | `POST /v1/orgs/{org}/sites/{site}/enrollment-tokens` | One-time connector token (`name`) |
 | `GET /v1/orgs/{org}/sites/{site}/connectors` | Connectors with certificate expiry and last contact |
 | `DELETE /v1/orgs/{org}/sites/{site}/connectors/{name}` | Revoke a connector |
-| `GET/POST /v1/orgs/{org}/resources`, `DELETE .../{name}` | HTTP (`hostname`) or TCP (`type: tcp`, `listen_port`) resources |
+| `GET/POST /v1/orgs/{org}/resources`, `DELETE .../{name}` | HTTP (`hostname`) or TCP (`type: tcp`, with a `hostname` behind sign-in or a public `listen_port`) resources |
 | `GET/POST /v1/orgs/{org}/domains`, `POST .../domains/{name}/verify`, `DELETE .../domains/{name}` | Domains for resource hostnames, verified by DNS TXT record |
 | `GET /v1/orgs/{org}/audit`, `GET /v1/audit` | Audit log, newest first (`?limit=`) |
 | `GET /v1/edges`, `POST /v1/edges/enrollment-tokens`, `DELETE /v1/edges/{name}` | Edges |
@@ -201,7 +202,7 @@ Each route needs a scope and a least role:
 
 Anything in another organization answers 404, as if it did not exist. Admins cannot change or remove their own account.
 
-Resources take `access` (`sso`, the default for HTTP, or `public`; TCP is always `public`) and, for `sso`, the optional lists `allow_emails`, `allow_domains` and `allow_groups`, or `policy_only`.
+Resources take `access`: `sso`, the default, or `public`. With `sso` they take the optional lists `allow_emails`, `allow_domains`, `allow_groups` and `allow_service_tokens`, or `policy_only`. With `public` they take `allow_ips`, the only client addresses or CIDRs let in (empty lets in everyone). A TCP resource with `sso` has a `hostname`; a public one has a `listen_port` on every edge instead, and needs `"access": "public"` said outright.
 
 ### Adding single sign-on
 
@@ -276,7 +277,7 @@ Access to an SSO resource is decided by Cedar, from two sources:
 - **The resource's built-in rule.** Its `allow_emails`, `allow_domains` and `allow_groups` become a generated `permit` named `resource/<name>`; with all three empty it permits every signed-in user of the organization. Its `allow_service_tokens` adds the service tokens it lets in; tokens are never let in otherwise. Set `"policy_only": true` to have no built-in rule.
 - **The organization's policies,** written in Cedar and checked against the schema (`GET /v1/policy-schema`) when saved, so a typo such as `principal.emial` is refused rather than silently never matching.
 
-Cedar's rule applies: a request needs at least one matching `permit` and no matching `forbid`. In policies, `principal` is either a `User` (with `email`, `email_domain`, `name`, `subject`) that is `in` its `Group`s, or a `ServiceToken` (with only a `name`). A policy that reads user attributes must check `principal is User` first, or it is refused when saved; a policy saved before service tokens existed that does not is reported in the console and the log, and its organization's SSO resources are refused until it is fixed. `resource` is a `Resource` (with `name`, `hostname`, `site`) that is `in` its `Site`, the action is `Action::"access"`, and `context` has `method`, `path`, `ip` and `now`. Some examples:
+Cedar's rule applies: a request needs at least one matching `permit` and no matching `forbid`. In policies, `principal` is either a `User` (with `email`, `email_domain`, `name`, `subject`) that is `in` its `Group`s, or a `ServiceToken` (with only a `name`). A policy that reads user attributes must check `principal is User` first, or it is refused when saved; a policy saved before service tokens existed that does not is reported in the console and the log, and its organization's SSO resources are refused until it is fixed. `resource` is a `Resource` (with `name`, `hostname`, `site`) that is `in` its `Site`, the action is `Action::"access"`, and `context` has `method`, `path`, `ip` and `now` (for TCP resources, `CONNECT` and `/`). Some examples:
 
 ```cedar
 // Only from the office network.
@@ -312,6 +313,27 @@ curl.exe -H "Authorization: Bearer sts_..." https://app.example.com/health
 ```
 
 The edge removes the token before the request reaches the app. A bearer token without the `sts_` prefix is left alone, so apps keep their own bearer tokens. A wrong, expired or deleted token, or one of another organization, gets `401` and never a sign-in redirect; a valid token that no rule lets in gets `403`. `X-St-Identity` then carries `service_token` (the name) and `sub` (the token's ID) instead of a user's email and groups. Edges report use about once a minute, so the console shows when each token was last used. `POST .../policies/test` takes `service_token` in place of `email`. To rotate a token, create a new one, let it in, switch the caller over, and delete the old one.
+
+### TCP behind sign-in
+
+A TCP resource with `access: sso` (the default) has a hostname under a verified domain instead of a port:
+
+```powershell
+.\st.exe admin POST /v1/orgs/acme/resources '{"name":"ssh","type":"tcp","hostname":"ssh.acme.example.com","site":"office","target":"10.0.0.22:22","allow_groups":["ops"]}'
+```
+
+Users connect with the `st` binary. The first connection opens the browser to sign in, and the session token is saved in the user's config directory (`securetunnel/access.json`) until the session ends:
+
+```powershell
+ssh -o ProxyCommand="st access tcp %h" admin@ssh.acme.example.com
+st access tcp rdp.acme.example.com -listen 127.0.0.1:13389
+st access login ssh.acme.example.com
+st access logout ssh.acme.example.com
+```
+
+The second form forwards a local port, for RDP clients and databases. Scripts pass `-service-token` (or set `ST_SERVICE_TOKEN`) instead of signing in.
+
+How it works: `st access login` waits on a loopback port and opens `https://<hostname>/.st/auth/cli`, which goes through the usual sign-in. If the resource's rules let the user in, the login host sends a one-time code to `http://127.0.0.1:<port>/callback`; the command redeems it at the edge with a PKCE verifier only it knows, for a session token valid on that hostname only. `st access tcp` then sends one HTTP/1.1 request per connection to the edge's HTTPS port, with `Upgrade: securetunnel-tcp` and the token, and after `101 Switching Protocols` the connection carries the TCP stream through a connector to the target. Policies see the method `CONNECT` and the path `/`. Every open stream is checked again whenever the edge applies a config, and once a minute: revoking a user's sessions, signing out, deleting a service token, or a policy that no longer allows it closes the connection within a second. A browser that opens the hostname gets a page that says how to connect. HTTP load balancers in front of the edges must pass `Upgrade` requests through.
 
 To trust `X-St-Identity` in an app, verify it against `https://auth.example.com/o/acme/jwks.json` and check `iss` (`https://auth.example.com/o/acme`), `aud` (the app's hostname) and `exp`. Signed-in users can sign out at `/.st/auth/logout` on any app.
 
@@ -401,6 +423,7 @@ For a real deployment, see `examples/edge.yaml` (ACME on a public VPS) and `exam
 | `internal/agent` | Control plane client for edges and connectors: enroll, renew, long-poll, sign-in proxy |
 | `internal/policy` | Cedar schema, built-in resource rules and the policy engine |
 | `internal/adminlogin` | Browser sign-in for `st admin login` |
+| `internal/access` | `st access`: browser sign-in and TCP streams for TCP resources behind sign-in |
 | `internal/oidc` | OIDC relying party, JWT signing and verification, and a fake provider for tests |
 | `internal/api` | JSON types shared by the API, CLI and agents; allowlist signing |
 | `internal/pki` | CA, identities, certificate requests |

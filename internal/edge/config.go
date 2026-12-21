@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -101,7 +102,9 @@ type Route struct {
 	Name string `yaml:"name"`
 	// Org owns the route and its site. Static configs use "default".
 	Org string `yaml:"org"`
-	// Type is "http" (matched by Hostname) or "tcp" (its own Listen port).
+	// Type is "http" (matched by Hostname) or "tcp": public on its own
+	// Listen port, or, with access sso (control plane only), matched by
+	// Hostname on the HTTPS port and reached with "st access tcp".
 	Type     string `yaml:"type"`
 	Hostname string `yaml:"hostname"`
 	Listen   string `yaml:"listen"`
@@ -119,14 +122,33 @@ type Route struct {
 	AllowDomains []string `yaml:"allow_domains"`
 	AllowGroups  []string `yaml:"allow_groups"`
 	PolicyOnly   bool     `yaml:"policy_only"`
+	// AllowIPs, for public routes, are the only client addresses or CIDRs
+	// let in; empty lets in everyone.
+	AllowIPs  []string       `yaml:"allow_ips"`
+	allowNets []netip.Prefix // parsed AllowIPs
+}
+
+// allows reports whether a client may use a public route.
+func (r *Route) allows(ip netip.Addr) bool {
+	if len(r.allowNets) == 0 {
+		return true
+	}
+	ip = ip.Unmap()
+	for _, p := range r.allowNets {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // AuthBackend is the control plane's sign-in service as an edge sees it.
 type AuthBackend interface {
 	// ServeAuth serves the login host.
 	ServeAuth(http.ResponseWriter, *http.Request)
-	// Redeem trades a one-time code for a session token on host.
-	Redeem(ctx context.Context, code, host string) (api.RedeemResponse, error)
+	// Redeem trades a one-time code for a session token on host. verifier
+	// is the PKCE verifier of an "st access login" code, empty for browsers.
+	Redeem(ctx context.Context, code, verifier, host string) (api.RedeemResponse, error)
 	// SignOut ends the session a token belongs to.
 	SignOut(ctx context.Context, token string) error
 	// ServiceTokensUsed reports when service tokens were last used.
@@ -245,15 +267,40 @@ func validateRoutes(routes []Route) error {
 				return fmt.Errorf("route %s: scheme %q: want http or https", r.Name, r.Scheme)
 			}
 		case "tcp":
-			if r.Listen == "" {
-				return fmt.Errorf("route %s: listen is required for tcp routes", r.Name)
+			switch r.Access {
+			case "sso":
+				r.Hostname = strings.ToLower(r.Hostname)
+				if r.Hostname == "" || r.Listen != "" {
+					return fmt.Errorf("route %s: tcp routes with access sso have a hostname and no listen address", r.Name)
+				}
+				if hosts[r.Hostname] {
+					return fmt.Errorf("route %s: hostname %s already used", r.Name, r.Hostname)
+				}
+				hosts[r.Hostname] = true
+			case "", "public":
+				r.Access = "public"
+				if r.Listen == "" {
+					return fmt.Errorf("route %s: listen is required for public tcp routes", r.Name)
+				}
+				if r.Hostname != "" {
+					return fmt.Errorf("route %s: public tcp routes have a listen address, not a hostname", r.Name)
+				}
+			default:
+				return fmt.Errorf("route %s: access %q: want public or sso", r.Name, r.Access)
 			}
-			if r.Access != "" && r.Access != "public" {
-				return fmt.Errorf("route %s: tcp routes can only be public", r.Name)
-			}
-			r.Access = "public"
 		default:
 			return fmt.Errorf("route %s: type %q: want http or tcp", r.Name, r.Type)
+		}
+		r.allowNets = nil
+		for _, a := range r.AllowIPs {
+			p, err := parsePrefix(a)
+			if err != nil {
+				return fmt.Errorf("route %s: allow_ips: %q is not an address or CIDR", r.Name, a)
+			}
+			r.allowNets = append(r.allowNets, p)
+		}
+		if len(r.allowNets) > 0 && r.Access != "public" {
+			return fmt.Errorf("route %s: allow_ips is for public routes", r.Name)
 		}
 	}
 	return nil

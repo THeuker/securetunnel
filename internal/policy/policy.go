@@ -62,8 +62,8 @@ action access appliesTo {
   principal: [User, ServiceToken],
   resource: [Resource],
   context: {
-    method: String,      // HTTP method, uppercase
-    path: String,        // URL path, without the query
+    method: String,      // HTTP method, uppercase; CONNECT for TCP
+    path: String,        // URL path, without the query; "/" for TCP
     ip: ipaddr,          // client address as the edge sees it
     now: datetime,       // request time
   }
@@ -187,8 +187,8 @@ type Engine struct {
 func Build(resources []api.Resource, policies []api.Policy) (*Engine, error) {
 	e := &Engine{set: cedar.NewPolicySet(), resources: map[string]api.Resource{}}
 	for _, r := range resources {
-		if r.Type != "http" {
-			continue
+		if r.Type != "http" && r.Access != "sso" {
+			continue // public TCP ports: no sign-in, no policies
 		}
 		e.resources[r.Name] = r
 		if p := BuiltIn(r); p != nil {

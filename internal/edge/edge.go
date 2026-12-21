@@ -67,6 +67,7 @@ type Edge struct {
 	engines     map[string]*policy.Engine // by org; nil means its policies failed to compile
 	svcTokens   map[string]serviceToken   // by hex SHA-256 of the secret
 	uses        tokenUses
+	streams     map[*stream]struct{} // open TCP streams behind sign-in
 	addrs       Addrs
 	closers     []func() error
 	wg          sync.WaitGroup
@@ -93,7 +94,7 @@ func New(cfg Config, log *slog.Logger) (*Edge, error) {
 		routes: map[string]*httpRoute{}, tcp: map[string]*tcpRoute{},
 		revoked: map[string]bool{}, managed: map[string]bool{}, version: -1,
 		sessRevoked: map[string]bool{}, idKeys: map[string]identityKey{},
-		pending: cfg.Routes,
+		streams: map[*stream]struct{}{}, pending: cfg.Routes,
 	}
 	e.trusted, _ = parseTrusted(cfg.TrustedProxies) // checked by Validate
 
@@ -178,8 +179,21 @@ func (e *Edge) Start(ctx context.Context) error {
 	if e.cfg.Auth != nil {
 		stop := make(chan struct{})
 		e.addCloser(func() error { close(stop); return nil })
-		e.wg.Add(1)
+		e.wg.Add(2)
 		go e.reportTokenUse(stop)
+		go func() {
+			defer e.wg.Done()
+			t := time.NewTicker(time.Minute)
+			defer t.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-t.C:
+					e.recheckStreams()
+				}
+			}
+		}()
 	}
 	e.mu.Lock()
 	e.started = true
@@ -211,10 +225,11 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 			Name: r.Name, Org: r.Org, Type: r.Type, Hostname: r.Hostname, Site: r.Site, Target: r.Target,
 			Scheme: r.Scheme, ServerName: r.ServerName, InsecureSkipVerify: r.InsecureSkipVerify,
 		}
-		if r.Type == "tcp" {
+		if r.Type == "tcp" && r.ListenPort != 0 {
 			rt.Listen = net.JoinHostPort(e.cfg.Listen.TCPHost, fmt.Sprint(r.ListenPort))
 		}
 		rt.Access, rt.AllowEmails, rt.AllowDomains, rt.AllowGroups, rt.PolicyOnly = r.Access, r.AllowEmails, r.AllowDomains, r.AllowGroups, r.PolicyOnly
+		rt.AllowIPs = r.AllowIPs
 		routes = append(routes, rt)
 	}
 	if err := validateRoutes(routes); err != nil {
@@ -279,6 +294,7 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 	if err := e.setRoutes(routes, false); err != nil {
 		e.log.Error("apply routes", "err", err)
 	}
+	e.recheckStreams()
 	if n := e.reg.closeWhere(func(en *entry) bool { return revoked[en.serial] }); n > 0 {
 		e.log.Warn("dropped tunnels of revoked connectors", "tunnels", n)
 	}
@@ -330,8 +346,8 @@ func (e *Edge) setRoutes(routes []Route, strict bool) error {
 	want := map[string]Route{}
 	var newHosts []string
 	for _, r := range routes {
-		switch r.Type {
-		case "http":
+		switch {
+		case r.Hostname != "": // http, and tcp behind sign-in
 			if old := e.routes[r.Hostname]; old != nil && reflect.DeepEqual(old.Route, r) {
 				httpRoutes[r.Hostname] = old
 			} else {
@@ -341,7 +357,7 @@ func (e *Edge) setRoutes(routes []Route, strict bool) error {
 				e.managed[r.Hostname] = true
 				newHosts = append(newHosts, r.Hostname)
 			}
-		case "tcp":
+		case r.Type == "tcp":
 			want[r.key()] = r
 		}
 	}
@@ -567,6 +583,11 @@ func (e *Edge) startTCPRoute(ctx context.Context, r Route) error {
 						e.log.Warn("tcp route connection rejected", "route", r.displayName(), "err", err)
 						return
 					}
+				}
+				if ap, _ := addrOf(c.RemoteAddr().String()); !r.allows(ap.Addr()) {
+					e.log.Info("tcp route connection refused: address not allowed", "route", r.displayName(), "client", c.RemoteAddr().String())
+					c.Close()
+					return
 				}
 				dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 				st, err := e.reg.dial(dctx, siteKey(r.Org, r.Site), r.Name, r.Target)

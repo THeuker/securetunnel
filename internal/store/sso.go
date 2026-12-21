@@ -207,25 +207,28 @@ func (s *Store) TakeLoginState(ctx context.Context, state, browser string) (Logi
 	return ls, nil
 }
 
-func (s *Store) CreateAuthCode(ctx context.Context, sessionID, host string, ttl time.Duration) (string, error) {
+// CreateAuthCode issues a one-time code that carries a session to host.
+// challenge is the PKCE challenge of "st access login", empty for browsers.
+func (s *Store) CreateAuthCode(ctx context.Context, sessionID, host, challenge string, ttl time.Duration) (string, error) {
 	code := NewSecret("stl")
-	_, err := s.db.ExecContext(ctx, "INSERT INTO auth_codes (code_hash, session_id, host, expires_at) VALUES (?, ?, ?, ?)",
-		hashSecret(code), sessionID, host, unix(now()).Add(ttl).Unix())
+	_, err := s.db.ExecContext(ctx, "INSERT INTO auth_codes (code_hash, session_id, host, challenge, expires_at) VALUES (?, ?, ?, ?, ?)",
+		hashSecret(code), sessionID, host, challenge, unix(now()).Add(ttl).Unix())
 	return code, err
 }
 
-// RedeemAuthCode consumes a code issued for host and returns its session ID.
-func (s *Store) RedeemAuthCode(ctx context.Context, code, host string) (string, error) {
-	var sid, h string
-	err := s.db.QueryRowContext(ctx, "DELETE FROM auth_codes WHERE code_hash = ? AND expires_at > ? RETURNING session_id, host",
-		hashSecret(code), now()).Scan(&sid, &h)
+// RedeemAuthCode consumes a code issued for host and returns its session ID
+// and the PKCE challenge it was issued with, empty for a browser sign-in.
+func (s *Store) RedeemAuthCode(ctx context.Context, code, host string) (sid, challenge string, err error) {
+	var h string
+	err = s.db.QueryRowContext(ctx, "DELETE FROM auth_codes WHERE code_hash = ? AND expires_at > ? RETURNING session_id, host, challenge",
+		hashSecret(code), now()).Scan(&sid, &h, &challenge)
 	if err != nil {
-		return "", mapErr(err)
+		return "", "", mapErr(err)
 	}
 	if h != host {
-		return "", ErrNotFound
+		return "", "", ErrNotFound
 	}
-	return sid, nil
+	return sid, challenge, nil
 }
 
 // PurgeExpired deletes expired login states, codes and sessions.

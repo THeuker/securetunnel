@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/THeuker/securetunnel/internal/access"
 	"github.com/THeuker/securetunnel/internal/agent"
 	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/edge"
@@ -476,4 +477,24 @@ func TestSSOThroughRemoteEdge(t *testing.T) {
 		cp.mustCall("GET", "/v1/orgs/acme/service-tokens", nil, &list, 200)
 		return len(list) == 1 && !list[0].LastUsed.IsZero()
 	})
+
+	// TCP behind sign-in: the command-line code and its verifier go through
+	// the remote edge to the control plane.
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "ssh", Type: "tcp", Hostname: "ssh.acme.test", Site: "home", Target: echoTarget(t)}, nil, 201)
+	eb := ssoBrowser(t, cp, s.idp, e.Addrs().HTTPS, true)
+	ssh := access.Target{Host: "ssh.acme.test", Addr: fmt.Sprintf("ssh.acme.test:%d", s.port)}
+	eventually(t, "tcp hostname on the remote edge", func() bool {
+		resp, _ := fetch(t, eb, s.app("ssh.acme.test")+"/")
+		return resp.StatusCode == 200
+	})
+	d := accessDialer(cp, e.Addrs().HTTPS, ssh)
+	d.Token = accessLogin(t, eb, ssh).Token
+	c, err := d.Dial(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := echoes(c); err != nil {
+		t.Fatal(err)
+	}
 }

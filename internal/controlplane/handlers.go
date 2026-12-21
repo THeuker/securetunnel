@@ -421,18 +421,28 @@ func validateResource(in *api.Resource) error {
 			return errors.New("scheme must be http or https")
 		}
 	case "tcp":
-		if in.ListenPort < 1 || in.ListenPort > 65535 {
-			return errors.New("tcp resources need listen_port 1-65535")
-		}
-		if in.Hostname != "" {
-			return errors.New("hostname is only for http resources")
-		}
 		in.Scheme = "http" // unused for tcp
 		switch in.Access {
-		case "", "public":
-			in.Access = "public"
+		case "", "sso":
+			// Reached with "st access tcp <hostname>" through the edges'
+			// HTTPS port, after signing in.
+			in.Access = "sso"
+			in.Hostname = strings.ToLower(in.Hostname)
+			if !hostnamePattern.MatchString(in.Hostname) {
+				return errors.New(`tcp resources behind sign-in need a hostname; for an open port on the edges set access "public" and listen_port`)
+			}
+			if in.ListenPort != 0 {
+				return errors.New(`listen_port is only for public tcp resources; with sso, clients connect to the hostname`)
+			}
+		case "public":
+			if in.ListenPort < 1 || in.ListenPort > 65535 {
+				return errors.New("public tcp resources need listen_port 1-65535")
+			}
+			if in.Hostname != "" {
+				return errors.New("public tcp resources have a listen_port, not a hostname")
+			}
 		default:
-			return errors.New(`tcp resources can only be "public" until device clients exist`)
+			return errors.New(`access must be "sso" or "public"`)
 		}
 	default:
 		return errors.New("type must be http or tcp")
@@ -443,6 +453,16 @@ func validateResource(in *api.Resource) error {
 	}
 	if in.PolicyOnly && lists > 0 {
 		return errors.New("policy_only resources ignore allow lists; leave them out")
+	}
+	if len(in.AllowIPs) > 0 && in.Access != "public" {
+		return errors.New("allow_ips is for public resources; with sso, write a policy on context.ip")
+	}
+	for i, a := range in.AllowIPs {
+		p, err := parsePrefix(a)
+		if err != nil {
+			return fmt.Errorf("allow_ips: %q is not an address or CIDR", a)
+		}
+		in.AllowIPs[i] = p.String()
 	}
 	for _, t := range in.AllowServiceTokens {
 		if !pki.ValidName(t) {
@@ -467,6 +487,21 @@ func validateResource(in *api.Resource) error {
 		}
 	}
 	return nil
+}
+
+// parsePrefix reads an address or a CIDR; an address is a /32 or /128.
+func parsePrefix(s string) (netip.Prefix, error) {
+	s = strings.TrimSpace(s)
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		return p.Masked(), err
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	a = a.Unmap()
+	return netip.PrefixFrom(a, a.BitLen()), nil
 }
 
 func (s *Server) listResources(w http.ResponseWriter, r *http.Request, _ string) {
@@ -846,7 +881,7 @@ func (s *Server) redeemHandler(w http.ResponseWriter, r *http.Request, m machine
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	resp, err := s.Redeem(r.Context(), in.Code, in.Host)
+	resp, err := s.Redeem(r.Context(), in.Code, in.Verifier, in.Host)
 	if err != nil {
 		writeErr(w, http.StatusUnauthorized, err.Error())
 		return

@@ -2,6 +2,9 @@ package controlplane
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"html"
@@ -10,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,8 +43,16 @@ import (
 //     only, and redirects to the original path.
 //
 // Cookies never cross hostnames, so one app cannot read another's session.
+//
+// "st access login <host>" for a TCP resource runs the same flow from
+// https://<host>/.st/auth/cli with a loopback port, a state and a PKCE
+// challenge. In step 5 the code goes to http://127.0.0.1:<port>/callback
+// instead, and the command redeems it at the edge with its verifier for a
+// session token on that host, which it sends with every connection.
 
 const (
+	// cliLoginPath on a TCP resource's hostname starts "st access login".
+	cliLoginPath  = "/.st/auth/cli"
 	loginCookie   = "st_login"
 	codeLifetime  = 60 * time.Second
 	stateLifetime = 10 * time.Minute
@@ -185,7 +197,28 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, ss store.Se
 		page(w, http.StatusForbidden, "No access", "This application belongs to another organization.")
 		return
 	}
-	dec, err := s.decide(r.Context(), ss, res, policy.Request{Method: http.MethodGet, Path: rd.Path, IP: s.clientIP(r), Time: time.Now()})
+	cli := rd.Path == cliLoginPath
+	if res.Type == "tcp" && !cli {
+		page(w, http.StatusBadRequest, "Use st access", res.Hostname+" is a TCP resource. Connect with: st access tcp "+res.Hostname)
+		return
+	}
+	var port int
+	var state, challenge string
+	if cli {
+		q := rd.Query()
+		var err error
+		port, err = strconv.Atoi(q.Get("port"))
+		state, challenge = q.Get("state"), q.Get("challenge")
+		if res.Type != "tcp" || err != nil || port < 1024 || port > 65535 || !challengePattern.MatchString(challenge) || len(state) < 16 || len(state) > 128 {
+			page(w, http.StatusBadRequest, "Bad request", "This sign-in link is not valid. Run st access login again.")
+			return
+		}
+	}
+	req := policy.Request{Method: http.MethodGet, Path: rd.Path, IP: s.clientIP(r), Time: time.Now()}
+	if cli {
+		req.Method, req.Path = "CONNECT", "/"
+	}
+	dec, err := s.decide(r.Context(), ss, res, req)
 	if err != nil {
 		s.log.Error("policy evaluation", "org", ss.OrgSlug, "err", err)
 		page(w, http.StatusServiceUnavailable, "Access check failed", "Access rules for this organization could not be evaluated.")
@@ -196,9 +229,16 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, ss store.Se
 		page(w, http.StatusForbidden, "No access", "You are signed in as "+userLabel(ss.User)+", but you do not have access to "+res.Hostname+".")
 		return
 	}
-	code, err := s.store.CreateAuthCode(r.Context(), ss.ID, res.Hostname, codeLifetime)
+	code, err := s.store.CreateAuthCode(r.Context(), ss.ID, res.Hostname, challenge, codeLifetime)
 	if err != nil {
 		page(w, http.StatusInternalServerError, "Error", "Could not finish sign-in.")
+		return
+	}
+	if cli {
+		s.audit(r.Context(), "user:"+userLabel(ss.User), ss.OrgID, "user.access.cli", res.Name, res.Hostname)
+		back := url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(port), Path: "/callback",
+			RawQuery: url.Values{"code": {code}, "state": {state}}.Encode()}
+		http.Redirect(w, r, back.String(), http.StatusFound)
 		return
 	}
 	back := rd.EscapedPath()
@@ -293,12 +333,23 @@ func (s *Server) clientIP(r *http.Request) netip.Addr {
 	return ap.Addr()
 }
 
-// Redeem trades a one-time code for an app session token on host.
-func (s *Server) Redeem(ctx context.Context, code, host string) (api.RedeemResponse, error) {
+// Redeem trades a one-time code for an app session token on host. A code
+// issued to "st access login" needs the verifier of its PKCE challenge; a
+// browser's code must come without one. Either way the code is used up.
+func (s *Server) Redeem(ctx context.Context, code, verifier, host string) (api.RedeemResponse, error) {
 	host = strings.ToLower(hostOnly(host))
-	sid, err := s.store.RedeemAuthCode(ctx, code, host)
+	sid, challenge, err := s.store.RedeemAuthCode(ctx, code, host)
 	if err != nil {
 		return api.RedeemResponse{}, ErrInvalidCode
+	}
+	if (challenge == "") != (verifier == "") {
+		return api.RedeemResponse{}, ErrInvalidCode
+	}
+	if challenge != "" {
+		sum := sha256.Sum256([]byte(verifier))
+		if subtle.ConstantTimeCompare([]byte(base64.RawURLEncoding.EncodeToString(sum[:])), []byte(challenge)) != 1 {
+			return api.RedeemResponse{}, ErrInvalidCode
+		}
 	}
 	ss, err := s.store.ActiveSession(ctx, sid)
 	if err != nil {
@@ -307,7 +358,7 @@ func (s *Server) Redeem(ctx context.Context, code, host string) (api.RedeemRespo
 	res, err := s.store.ResourceByHostname(ctx, host)
 	// Access itself is decided by the edge on every request, with the
 	// request's own path, method and address.
-	if err != nil || res.Access != "sso" || res.Org != ss.OrgSlug {
+	if err != nil || res.Access != "sso" || res.Org != ss.OrgSlug || (res.Type == "tcp") != (challenge != "") {
 		return api.RedeemResponse{}, ErrInvalidCode
 	}
 	tok := api.SignSession(s.signKey, api.SessionClaims{SID: ss.ID, Kind: api.SessionApp, Org: ss.OrgSlug, Host: host,

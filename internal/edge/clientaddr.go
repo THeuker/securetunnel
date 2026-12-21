@@ -34,18 +34,28 @@ type trustedNets []netip.Prefix
 func parseTrusted(list []string) (trustedNets, error) {
 	var out trustedNets
 	for _, s := range list {
-		s = strings.TrimSpace(s)
-		if p, err := netip.ParsePrefix(s); err == nil {
-			out = append(out, p.Masked())
-			continue
-		}
-		a, err := netip.ParseAddr(s)
+		p, err := parsePrefix(s)
 		if err != nil {
 			return nil, fmt.Errorf("trusted_proxies: %q is not an address or CIDR", s)
 		}
-		out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+		out = append(out, p)
 	}
 	return out, nil
+}
+
+// parsePrefix reads an address or a CIDR; an address is a /32 or /128.
+func parsePrefix(s string) (netip.Prefix, error) {
+	s = strings.TrimSpace(s)
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		return p.Masked(), err
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	a = a.Unmap()
+	return netip.PrefixFrom(a, a.BitLen()), nil
 }
 
 func (t trustedNets) contains(a netip.Addr) bool {

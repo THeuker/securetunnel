@@ -38,9 +38,9 @@ func (a *Agent) AuthBackend() *AuthBackend {
 
 func (b *AuthBackend) ServeAuth(w http.ResponseWriter, r *http.Request) { b.proxy.ServeHTTP(w, r) }
 
-func (b *AuthBackend) Redeem(ctx context.Context, code, host string) (api.RedeemResponse, error) {
+func (b *AuthBackend) Redeem(ctx context.Context, code, verifier, host string) (api.RedeemResponse, error) {
 	var out api.RedeemResponse
-	return out, b.post(ctx, "/v1/edge/sessions/redeem", api.RedeemRequest{Code: code, Host: host}, &out)
+	return out, b.post(ctx, "/v1/edge/sessions/redeem", api.RedeemRequest{Code: code, Host: host, Verifier: verifier}, &out)
 }
 
 func (b *AuthBackend) SignOut(ctx context.Context, token string) error {

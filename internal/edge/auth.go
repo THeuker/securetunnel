@@ -150,7 +150,7 @@ func (e *Edge) authCallback(w http.ResponseWriter, req *http.Request, host strin
 	}
 	ctx, cancel := context.WithTimeout(req.Context(), 15*time.Second)
 	defer cancel()
-	resp, err := e.cfg.Auth.Redeem(ctx, q.Get("code"), host)
+	resp, err := e.cfg.Auth.Redeem(ctx, q.Get("code"), "", host)
 	if err != nil {
 		e.log.Warn("sign-in code rejected", "host", host, "err", err)
 		authPage(w, http.StatusUnauthorized, "Sign-in failed", "This sign-in link is invalid or has expired. Open the application again to sign in.")

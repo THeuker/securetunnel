@@ -54,6 +54,7 @@ export interface Resource {
   allow_groups?: string[]
   allow_service_tokens?: string[]
   policy_only?: boolean
+  allow_ips?: string[]
   created_at?: string
 }
 

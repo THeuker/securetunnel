@@ -62,7 +62,10 @@ type Resource struct {
 	ServerName         string `json:"server_name,omitempty"`
 	InsecureSkipVerify bool   `json:"insecure_skip_verify,omitempty"`
 	// Access is "sso" (sign in with the organization's identity provider;
-	// the default for HTTP) or "public" (the only choice for TCP).
+	// the default) or "public". An HTTP resource has a Hostname either way.
+	// A TCP resource with sso has a Hostname too, and clients reach it with
+	// "st access tcp <hostname>" through the edges' HTTPS port; a public
+	// TCP resource has a ListenPort on every edge instead.
 	Access string `json:"access,omitempty"`
 	// With sso, these lists become the resource's built-in Cedar permit:
 	// a user is let in if any list matches; all empty lets in every
@@ -76,8 +79,11 @@ type Resource struct {
 	AllowServiceTokens []string `json:"allow_service_tokens,omitempty"`
 	// PolicyOnly drops the built-in rule made from the allow lists: only
 	// the organization's Cedar policies can let anyone in.
-	PolicyOnly bool      `json:"policy_only,omitempty"`
-	CreatedAt  time.Time `json:"created_at,omitzero"`
+	PolicyOnly bool `json:"policy_only,omitempty"`
+	// AllowIPs, for public resources, are the only client addresses or
+	// CIDRs let in; empty lets in everyone. SSO resources use policies.
+	AllowIPs  []string  `json:"allow_ips,omitempty"`
+	CreatedAt time.Time `json:"created_at,omitzero"`
 }
 
 // Admin roles, from least to most. A viewer reads; an operator also changes
@@ -379,6 +385,9 @@ type IdentityKey struct {
 type RedeemRequest struct {
 	Code string `json:"code"`
 	Host string `json:"host"`
+	// Verifier is the PKCE verifier of a code issued to "st access login";
+	// browser codes have none.
+	Verifier string `json:"verifier,omitempty"`
 }
 
 type RedeemResponse struct {

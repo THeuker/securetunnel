@@ -18,6 +18,9 @@ type httpRoute struct {
 }
 
 func (e *Edge) newHTTPRoute(r Route) *httpRoute {
+	if r.Type == "tcp" {
+		return &httpRoute{Route: r} // streams, see serveStream
+	}
 	target := &url.URL{Scheme: r.Scheme, Host: r.Target}
 	serverName := r.ServerName
 	if serverName == "" {
@@ -85,11 +88,19 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "unknown host", http.StatusNotFound)
 		return
 	}
+	if rt.Type == "tcp" {
+		e.serveStream(w, req, rt)
+		return
+	}
 	if rt.Access == "sso" {
 		var ok bool
 		if req, ok = e.authorize(w, req, rt); !ok {
 			return
 		}
+	} else if ap, _ := addrOf(req.RemoteAddr); !rt.allows(ap.Addr()) {
+		e.log.Info("access denied: address not allowed", "route", rt.displayName(), "client", req.RemoteAddr)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
 	}
 	rt.proxy.ServeHTTP(w, req)
 }
