@@ -155,6 +155,21 @@ test('connectors show the config they applied', async ({ page }) => {
   await expect(row).toContainText(/st dev/)
 })
 
+test('an organization is headed by its display name, with the short name under it', async ({ page }) => {
+  await page.goto(`${as.staff}/#/orgs/globex/resources`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Globex')
+  await expect(page.getByText('globex', { exact: true })).toBeVisible()
+  await expect(page.getByLabel('Switch to')).toHaveText('Globex')
+  await page.getByLabel('Switch to').click()
+  // Display names only; acme has none, so its short name stands in.
+  await expect(page.getByRole('option')).toHaveText(['acme', 'Globex'])
+  await page.keyboard.press('Escape')
+  // Organization admins read their own organization from /orgs too; acme
+  // has no display name, so the short name heads the page.
+  await page.goto(`${as.admin}/#/orgs/acme/resources`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('acme')
+})
+
 test('the built-in edge is listed as healthy and cannot be revoked', async ({ page }) => {
   await page.goto(`${as.staff}/#/provider/edges`)
   await expect(page.getByText('Enroll more edges to add regions or capacity.')).toBeVisible()

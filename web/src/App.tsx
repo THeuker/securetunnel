@@ -188,7 +188,7 @@ function OrgSwitcher({ org, tab }: { org: string; tab: string }) {
         <SelectContent>
           {items.map((o) => (
             <SelectItem key={o.slug} value={o.slug}>
-              {o.name && o.name !== o.slug ? `${o.name} (${o.slug})` : o.slug}
+              {o.name || o.slug}
             </SelectItem>
           ))}
         </SelectContent>
@@ -202,19 +202,20 @@ function OrgArea() {
   const { org = '', tab } = useParams()
   const tabs = ORG_TABS.filter((t) => can(me, t.need))
   const current = tabs.find((t) => t.id === tab)
-  const orgs = useGet<Organization[]>(isStaff(me) ? '/orgs' : null)
-  const name = orgs.data?.find((o) => o.slug === org)?.name
+  // Organization admins get only their own organization here.
+  const orgs = useGet<Organization[]>('/orgs')
+  const name = orgs.data?.find((o) => o.slug === org)?.name || org
   useEffect(() => {
-    document.title = `${current?.label ?? 'Organization'} - ${org} - SecureTunnel console`
-  }, [current, org])
+    document.title = `${current?.label ?? 'Organization'} - ${name} - SecureTunnel console`
+  }, [current, name])
   if (!isStaff(me) && org !== me.org) return <Navigate to={`/orgs/${enc(me.org!)}/${tab ?? 'resources'}`} replace />
   if (!current) return <Navigate to={`/orgs/${enc(org)}/${tabs[0].id}`} replace />
   const Page = current.page
   return (
     <>
       <ContextHeader
-        title={org}
-        subtitle={name && name !== org ? name : 'Organization'}
+        title={name}
+        subtitle={name !== org ? org : 'Organization'}
         tabs={tabs}
         base={`/orgs/${enc(org)}`}
         label="Organization"
