@@ -20,10 +20,10 @@ import (
 //
 //	ST_CONSOLE_PREVIEW=8700 go test ./internal/e2e -run ConsolePreview -timeout 0 -v
 //
-// http://127.0.0.1:8700 is provider staff, :8701 an organization admin and
-// :8702 an organization viewer. Each port is a proxy that adds that
-// person's session cookie and passes everything else through to the real
-// console host on the edge. It runs for ST_CONSOLE_PREVIEW_FOR (default
+// http://127.0.0.1:8700 is provider staff, :8701 an organization admin,
+// :8702 an organization viewer and :8703 signed out. Each port is a proxy
+// that adds that person's session cookie, if any, and passes everything
+// else through to the real console host on the edge. It runs for ST_CONSOLE_PREVIEW_FOR (default
 // 30m) or until stopped.
 func TestConsolePreview(t *testing.T) {
 	base, err := strconv.Atoi(os.Getenv("ST_CONSOLE_PREVIEW"))
@@ -83,38 +83,45 @@ func TestConsolePreview(t *testing.T) {
 		{oidctest.User{Subject: "l-1", Email: "li@acme.test", EmailVerified: true, Name: "Li"}, "acme"},
 	}
 	console, _ := url.Parse(s.consoleURL)
-	for i, p := range people {
-		c, status, _ := consoleLogin(t, s, edgeAddr, p.user, p.org)
-		if status != 200 {
-			t.Fatalf("sign-in of %s: %d", p.user.Email, status)
-		}
-		jar := c.b.Jar
+	serve := func(port int, transport http.RoundTripper, jar http.CookieJar, who string) {
 		proxy := &httputil.ReverseProxy{
-			Transport: c.b.Transport,
+			Transport: transport,
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.SetURL(console)
 				pr.Out.Host = console.Host
 				pr.Out.Header.Del("Cookie")
-				for _, ck := range jar.Cookies(console) {
-					pr.Out.AddCookie(ck)
+				if jar != nil {
+					for _, ck := range jar.Cookies(console) {
+						pr.Out.AddCookie(ck)
+					}
 				}
 				if pr.In.Header.Get("Origin") != "" {
 					pr.Out.Header.Set("Origin", s.consoleURL)
 				}
 			},
 		}
-		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", base+i))
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 		if err != nil {
 			t.Fatal(err)
 		}
 		srv := &http.Server{Handler: proxy}
 		go func() { _ = srv.Serve(l) }()
 		t.Cleanup(func() { _ = srv.Close() })
+		t.Logf("console as %s: http://%s/", who, l.Addr())
+	}
+	var transport http.RoundTripper
+	for i, p := range people {
+		c, status, _ := consoleLogin(t, s, edgeAddr, p.user, p.org)
+		if status != 200 {
+			t.Fatalf("sign-in of %s: %d", p.user.Email, status)
+		}
 		who := "provider staff"
 		if p.org != "" {
 			who = p.org + " " + p.user.Email
 		}
-		t.Logf("console as %s: http://%s/", who, l.Addr())
+		transport = c.b.Transport
+		serve(base+i, transport, c.b.Jar, who)
 	}
+	serve(base+len(people), transport, nil, "signed out")
 	time.Sleep(run)
 }

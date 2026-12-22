@@ -1,7 +1,7 @@
 import { expect, test as base, type Page } from '@playwright/test'
 
 const port = Number(process.env.ST_E2E_PORT ?? 8710)
-const as = { staff: `http://127.0.0.1:${port}`, admin: `http://127.0.0.1:${port + 1}`, viewer: `http://127.0.0.1:${port + 2}` }
+const as = { staff: `http://127.0.0.1:${port}`, admin: `http://127.0.0.1:${port + 1}`, viewer: `http://127.0.0.1:${port + 2}`, signedOut: `http://127.0.0.1:${port + 3}` }
 
 // Every test fails on a script error, a console error or a blocked
 // Content-Security-Policy or Trusted Types action.
@@ -9,7 +9,11 @@ const test = base.extend<{ page: Page }>({
   page: async ({ page }, use) => {
     const problems: string[] = []
     page.on('pageerror', (e) => problems.push('page error: ' + e.message))
-    page.on('console', (m) => m.type() === 'error' && problems.push('console: ' + m.text()))
+    page.on('console', (m) => {
+      // Signed out, the app's first look at /api/v1/me is answered 401.
+      if (m.type() !== 'error' || (page.url().startsWith(as.signedOut) && m.text().includes('status of 401'))) return
+      problems.push('console: ' + m.text())
+    })
     await page.addInitScript(() => {
       document.addEventListener('securitypolicyviolation', (e) => console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`))
     })
@@ -150,3 +154,43 @@ test('connectors show the config they applied', async ({ page }) => {
   await expect(row).toContainText('Up to date')
   await expect(row).toContainText(/st dev/)
 })
+
+// The identity provider is on another host. The browser must be allowed to
+// get there from both sign-in buttons: form-action 'self' also covers the
+// redirects after a form, so the organization form must not lead there
+// directly. The test identity provider signs in at once and sends the
+// browser back to the console's own host, which only the Go test resolves:
+// the test stops there, with the code in hand.
+for (const [name, start] of [
+  ['provider staff', async (page: Page) => page.getByRole('link', { name: 'Sign in as provider staff' }).click()],
+  [
+    'an organization admin',
+    async (page: Page) => {
+      await page.getByLabel('Organization').fill('acme')
+      await page.getByRole('button', { name: 'Continue' }).click()
+    },
+  ],
+] as const) {
+  test(`sign-in as ${name} goes to the identity provider and back`, async ({ browser }) => {
+    // The test identity provider has a test certificate.
+    const context = await browser.newContext({ ignoreHTTPSErrors: true })
+    const page = await context.newPage()
+    const problems: string[] = []
+    page.on('console', (m) => m.type() === 'error' && !m.text().includes('status of 401') && problems.push(m.text()))
+    let back: URL | undefined
+    await page.route(
+      (url) => url.pathname === '/callback',
+      (route) => {
+        back = new URL(route.request().url())
+        return route.fulfill({ contentType: 'text/plain', body: 'Back at the console' })
+      },
+    )
+    await page.goto(`${as.signedOut}/`)
+    await start(page)
+    await expect(page.getByText('Back at the console', { exact: true })).toBeVisible()
+    expect(back?.searchParams.get('code')).toBeTruthy()
+    expect(back?.searchParams.get('state')).toBeTruthy()
+    expect(problems).toEqual([])
+    await context.close()
+  })
+}

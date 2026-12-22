@@ -18,6 +18,7 @@ import (
 
 	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/oidc"
+	"github.com/THeuker/securetunnel/internal/pki"
 	"github.com/THeuker/securetunnel/internal/store"
 )
 
@@ -27,6 +28,8 @@ import (
 //	/login[?org=<slug>]  sign in: provider staff with the provider's identity
 //	                     provider, or with ?org= an organization's admins
 //	                     with that organization's provider
+//	/login/org?org=<slug> where the sign-in form goes; it continues to
+//	                     /login?org=<slug> (see consoleOrgLogin)
 //	/callback            the identity provider's redirect
 //	/logout              end the session (POST)
 //	/api/v1/...          the admin API, with the session cookie or a bearer token
@@ -46,6 +49,7 @@ var challengePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 func (s *Server) consoleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{$}", s.consoleHome)
 	mux.HandleFunc("GET /login", s.consoleLogin)
+	mux.HandleFunc("GET /login/org", s.consoleOrgLogin)
 	mux.HandleFunc("GET /callback", s.consoleCallback)
 	mux.HandleFunc("POST /logout", s.consoleLogout)
 	mux.HandleFunc("POST /api/cli/token", s.cliToken)
@@ -112,6 +116,29 @@ func (s *Server) consoleLogin(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: consoleLoginCookie, Value: browser, Path: "/callback", MaxAge: int(stateLifetime / time.Second),
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 	http.Redirect(w, r, prov.AuthCodeURL(s.consoleCallbackURL(), state, l.Nonce, challenge), http.StatusFound)
+}
+
+// consoleOrgLogin is where the sign-in page's organization form goes. The
+// console's policy has form-action 'self', and browsers apply that to every
+// redirect after a form too, so the form cannot lead straight to /login,
+// which redirects to the identity provider on another host. This page
+// continues with a refresh instead: a new navigation, not the form's, that
+// works without scripts. The link is there if the refresh does not happen.
+func (s *Server) consoleOrgLogin(w http.ResponseWriter, r *http.Request) {
+	slug := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("org")))
+	if !pki.ValidName(slug) {
+		consolePage(w, http.StatusBadRequest, "Unknown organization", "There is no organization by that name.")
+		return
+	}
+	next := html.EscapeString("/login?" + url.Values{"org": {slug}}.Encode())
+	consoleHeaders(w, "")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = io.WriteString(w, `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`+
+		`<meta http-equiv="refresh" content="0; url=`+next+`"><title>Signing in - SecureTunnel</title>`+consoleStylesheet+
+		`<main class="mx-auto max-w-md px-4 py-24 font-sans text-foreground"><p class="font-semibold tracking-tight">SecureTunnel</p>`+
+		`<h1 class="mt-8 text-2xl font-semibold tracking-tight">Signing in</h1>`+
+		`<p class="mt-3 text-muted-foreground">Taking you to your organization’s sign-in.</p>`+
+		`<p class="mt-6"><a class="font-medium underline underline-offset-4" href="`+next+`">Continue</a></p></main></html>`)
 }
 
 func (s *Server) consoleCallback(w http.ResponseWriter, r *http.Request) {

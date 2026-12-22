@@ -193,8 +193,20 @@ func TestAdminRolesAndConsole(t *testing.T) {
 		}
 		// Signed out: the sign-in panel shows, and works without scripts.
 		anon := ssoBrowser(t, s.cp, s.idp, edgeAddr, false)
-		if resp, body := get(anon, "/"); resp.StatusCode != 200 || strings.Contains(body, signedInPage) || !strings.Contains(body, `action="/login"`) || strings.Contains(body, "__ST_CSP_NONCE__") {
+		if resp, body := get(anon, "/"); resp.StatusCode != 200 || strings.Contains(body, signedInPage) || !strings.Contains(body, `action="/login/org"`) || strings.Contains(body, "__ST_CSP_NONCE__") {
 			t.Fatalf("signed-out page: %d %.200s", resp.StatusCode, body)
+		}
+		// The organization form goes through /login/org, which continues to
+		// /login with a refresh: a redirect after a form would be held to
+		// form-action 'self'.
+		if resp, body := get(anon, "/login/org?org=Acme"); resp.StatusCode != 200 || !strings.Contains(body, `<meta http-equiv="refresh" content="0; url=/login?org=acme">`) ||
+			!strings.Contains(body, `href="/login?org=acme"`) || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "form-action 'self'") {
+			t.Fatalf("org sign-in step: %d %q %.400s", resp.StatusCode, resp.Header.Get("Content-Security-Policy"), body)
+		}
+		for _, bad := range []string{"", "acme%22%3E%3Cscript%3E", "..%2Flogin", "a.b", strings.Repeat("a", 64)} {
+			if resp, body := get(anon, "/login/org?org="+bad); resp.StatusCode != 400 || strings.Contains(body, "refresh") {
+				t.Fatalf("org sign-in step for %q: %d %.200s", bad, resp.StatusCode, body)
+			}
 		}
 		// What the console needs to set things up.
 		var set api.Settings
