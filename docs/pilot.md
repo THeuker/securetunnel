@@ -113,6 +113,22 @@ In Entra, the OIDC application is an app registration. Registering one also crea
 
 The default `User.Read` permission is enough. A client secret expires after 24 months at most: note the date, and when it nears, create a new secret and save it with the same `sta PUT` command, or on the console's Staff sign-in page.
 
+### Staff admins
+
+A staff admin's email must be the address the identity provider sends in the `email` claim; in Entra, the user's Email field. On the first sign-in, SecureTunnel binds the admin to that account's subject and matches on the subject from then on, so a later change of address in the identity provider does not lock anyone out.
+
+Add more staff under Provider, Staff, or with `sta POST /v1/admins`. Roles: viewer sees everything and changes nothing; operator also manages sites, connectors, resources, domains and policies; admin also manages sign-in, admins and API tokens. Keep two admins, so one can't lock everyone out.
+
+Getting in takes both checks:
+
+| Allowed by the identity provider | Staff admin in SecureTunnel | Result |
+|---|---|---|
+| Yes | Yes | Signed in, with their role |
+| Yes | No | "No admin access"; recorded as `admin.login.denied` in the audit log |
+| No | Either | Refused by the identity provider |
+
+To remove someone, delete them under Staff, which ends their sessions, and remove their assignment in the identity provider.
+
 ## 6. A first customer
 
 In the console:
