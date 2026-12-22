@@ -84,7 +84,7 @@ sta() { docker compose exec -T -e ST_SERVER=https://127.0.0.1:9443 -e ST_TOKEN_F
 sta GET /v1/me
 ```
 
-1. Register an OIDC application for your staff with the redirect URI `https://console.example.com/callback`, then save it:
+1. Register an OIDC application for your staff with the redirect URI `https://console.example.com/callback` (for Microsoft Entra ID, see [the steps below](#microsoft-entra-id)), then save it:
 
    ```bash
    sta PUT /v1/provider/identity-provider '{"issuer":"https://login.microsoftonline.com/<tenant>/v2.0","client_id":"<id>","client_secret":"<secret>"}'
@@ -98,6 +98,21 @@ sta GET /v1/me
 
 3. Sign in at `https://console.example.com/login`. Then go to Provider, API tokens, and delete `bootstrap-admin`. From then on, use the console, or `st admin login -console https://console.example.com` from your own machine.
 
+### Microsoft Entra ID
+
+In Entra, the OIDC application is an app registration. Registering one also creates an enterprise application, which is the same app as it appears in your tenant: you go there only to limit who may sign in.
+
+1. In the Entra admin center, go to App registrations, New registration:
+   - Name: for example `SecureTunnel console`.
+   - Supported account types: accounts in this organizational directory only.
+   - Redirect URI: platform Web, `https://console.example.com/callback`. It must match `console_url` in `server.yaml`.
+2. On the Overview page, copy the Application (client) ID and the Directory (tenant) ID. The issuer is `https://login.microsoftonline.com/<tenant-id>/v2.0`.
+3. Under Certificates & secrets, create a client secret and copy its Value, not its Secret ID. Entra shows it only once.
+4. Under Token configuration, add the optional claim `email` to the ID token. Without it, Entra does not always send the address that `/v1/admins` matches on.
+5. Optional: under Enterprise applications, open the same app, set Assignment required to Yes, and assign only your staff.
+
+The default `User.Read` permission is enough. A client secret expires after 24 months at most: note the date, and when it nears, create a new secret and save it with the same `sta PUT` command, or on the console's Staff sign-in page.
+
 ## 6. A first customer
 
 In the console:
@@ -105,7 +120,7 @@ In the console:
 1. Create an organization, such as `acme`. It may use hostnames under `acme.tunnel.example.com` without verifying a domain.
 2. Under Sites, add a site such as `office`, then create an enrollment token for a connector. The console shows the full enroll command.
 3. On a Linux machine in that network, install the `st` binary from the GitHub release (check it against `SHA256SUMS`), enroll it, and run it as a service with `deploy/systemd/securetunnel-connector.service`. On Windows or a Mac, enroll it the same way and run `st connector -state-dir DIR`.
-4. Under Resources, add an HTTP resource such as `app.acme.tunnel.example.com` with a target the connector can reach. Set up the organization's identity provider before you choose sign-in.
+4. Under Resources, add an HTTP resource such as `app.acme.tunnel.example.com` with a target the connector can reach. Set up the organization's identity provider before you choose sign-in. If the customer uses Entra, they register an app in their own tenant as in [Microsoft Entra ID](#microsoft-entra-id), with two Web redirect URIs: `https://auth.example.com/auth/callback` for their users, and `https://console.example.com/callback` for their admins. The organization's Sign-in page in the console lists both.
 5. On the Edges page and the site's connector list, the Config column should say Up to date. Behind means an edge or connector has not picked up the latest change; Rejected the latest shows why it refused it.
 
 ## 7. Backups
