@@ -133,7 +133,10 @@ func newCPWith(t *testing.T, embeddedEdge bool, sso *ssoOpts) *cpEnv {
 			t.Fatal(err)
 		}
 		done := make(chan struct{})
-		go func() { srv.WatchEdgeConfig(ctx, e.Apply); close(done) }()
+		go func() {
+			srv.WatchEdgeConfig(ctx, e.Apply, func(ctx context.Context) error { return edge.Probe(ctx, e.Addrs().HTTPS, srv.EdgeHostname()) })
+			close(done)
+		}()
 		t.Cleanup(func() { cancel(); <-done; e.Close() })
 		c.edge = e
 	}
@@ -452,6 +455,32 @@ func TestRenewalAndRevokedRenewal(t *testing.T) {
 	}
 	if slices.Contains(cfg.RevokedSerials, ag2.Certificate().Leaf.SerialNumber.Text(16)) {
 		t.Fatal("new certificate listed as revoked")
+	}
+}
+
+// The edge in the control plane process is listed first, as healthy, with
+// the config it applied. It cannot be revoked, and no edge may take its name.
+func TestBuiltinEdgeListed(t *testing.T) {
+	cp := newCP(t, true)
+	cp.mustCall("POST", "/v1/orgs", api.Organization{Slug: "acme"}, nil, 201)
+	eventually(t, "built-in edge healthy and up to date", func() bool {
+		var edges []api.Edge
+		cp.mustCall("GET", "/v1/edges", nil, &edges, 200)
+		if len(edges) != 1 {
+			t.Fatalf("edges: %+v", edges)
+		}
+		e := edges[0]
+		return e.Name == controlplane.BuiltinEdgeName && e.Builtin && e.Status == "active" && e.Health == "healthy" && e.HealthError == "" &&
+			e.ConfigCurrent && e.ConfigVersion != nil && e.Version != "" && e.LastSeen != nil && !e.CreatedAt.IsZero()
+	})
+	cp.mustCall("POST", "/v1/edges/enrollment-tokens", api.CreateEnrollmentToken{Name: controlplane.BuiltinEdgeName}, nil, 400)
+	cp.mustCall("DELETE", "/v1/edges/"+controlplane.BuiltinEdgeName, nil, nil, 404)
+
+	// Without an edge in the process there is nothing to list.
+	var edges []api.Edge
+	newCP(t, false).mustCall("GET", "/v1/edges", nil, &edges, 200)
+	if len(edges) != 0 {
+		t.Fatalf("edges without a built-in edge: %+v", edges)
 	}
 }
 

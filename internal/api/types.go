@@ -46,6 +46,14 @@ type Edge struct {
 	Status    string     `json:"status"`
 	LastSeen  *time.Time `json:"last_seen,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
+	// Builtin marks the edge running in the control plane process. It is
+	// not enrolled and cannot be revoked; CreatedAt is when it started.
+	Builtin bool `json:"builtin,omitempty"`
+	// Health is set for the built-in edge: "healthy" when its HTTPS listener
+	// answers the health check and it applied the latest config, otherwise
+	// "unhealthy" with the reason in HealthError.
+	Health      string `json:"health,omitempty"`
+	HealthError string `json:"health_error,omitempty"`
 	AgentStatus
 }
 

@@ -155,6 +155,17 @@ test('connectors show the config they applied', async ({ page }) => {
   await expect(row).toContainText(/st dev/)
 })
 
+test('the built-in edge is listed as healthy and cannot be revoked', async ({ page }) => {
+  await page.goto(`${as.staff}/#/provider/edges`)
+  await expect(page.getByText('Enroll more edges to add regions or capacity.')).toBeVisible()
+  const row = page.getByRole('row', { name: /built-in/ })
+  await expect(row).toContainText('In the control plane')
+  await expect(row).toContainText('Healthy')
+  await expect(row).toContainText('Up to date')
+  await expect(row).toContainText('Built in')
+  await expect(row.getByRole('button', { name: /Revoke/ })).toHaveCount(0)
+})
+
 // The identity provider is on another host. The browser must be allowed to
 // get there from both sign-in buttons: form-action 'self' also covers the
 // redirects after a form, so the organization form must not lead there

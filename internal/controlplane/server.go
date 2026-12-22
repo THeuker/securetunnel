@@ -30,6 +30,7 @@ import (
 	"github.com/THeuker/securetunnel/internal/pki"
 	"github.com/THeuker/securetunnel/internal/policy"
 	"github.com/THeuker/securetunnel/internal/store"
+	"github.com/THeuker/securetunnel/internal/version"
 )
 
 // Config is the control plane's configuration.
@@ -137,6 +138,9 @@ type Server struct {
 	signKey  ed25519.PrivateKey
 	caPool   *x509.CertPool
 	notify   *notifier
+	// builtin is the edge running in this process, once WatchEdgeConfig
+	// has started.
+	builtin builtinEdge
 
 	authMux *http.ServeMux
 	// consoleMux serves the console host, consoleHost its name.
@@ -276,6 +280,15 @@ func (s *Server) bootstrapAdminToken(ctx context.Context) error {
 // CAPEM is the CA certificate that signs connector and edge certificates and
 // the API's own server certificate.
 func (s *Server) CAPEM() []byte { return s.ca.CertPEM }
+
+// EdgeHostname is the host connectors dial, from edge_address: the name
+// the built-in edge has a certificate for.
+func (s *Server) EdgeHostname() string {
+	if h, _, err := net.SplitHostPort(s.cfg.EdgeAddress); err == nil {
+		return h
+	}
+	return s.cfg.EdgeAddress
+}
 
 // apiURL is the address agents enroll against: the first hostname on the
 // API certificate and the listen port, or "" when no hostname is set.
@@ -503,8 +516,12 @@ func (s *Server) ServiceTokensUsed(ctx context.Context, used []api.ServiceTokenU
 
 // WatchEdgeConfig calls apply with the current edge config and again after
 // every change, until ctx ends. An edge embedded in the same process uses it
-// instead of the HTTP long-poll.
-func (s *Server) WatchEdgeConfig(ctx context.Context, apply func(api.EdgeConfig) error) {
+// instead of the HTTP long-poll. It also lists that edge on the Edges page
+// as the built-in edge, with what it applied and, if probe is set, whether
+// probe says it is healthy.
+func (s *Server) WatchEdgeConfig(ctx context.Context, apply func(api.EdgeConfig) error, probe func(context.Context) error) {
+	s.builtin.start(probe)
+	defer s.builtin.stop()
 	var last int64 = -1
 	for ctx.Err() == nil {
 		cfg, err := s.EdgeConfig(ctx)
@@ -514,13 +531,95 @@ func (s *Server) WatchEdgeConfig(ctx context.Context, apply func(api.EdgeConfig)
 			continue
 		}
 		if cfg.Version != last {
-			if err := apply(cfg); err != nil {
+			err := apply(cfg)
+			if err != nil {
 				s.log.Error("embedded edge rejected config", "err", err)
 			}
+			s.builtin.applied(cfg.Version, err)
 			last = cfg.Version
 		}
 		s.notify.wait(ctx, last, time.Hour)
 	}
+}
+
+// BuiltinEdgeName is how the edge in the control plane process is listed.
+// No enrolled edge may take it.
+const BuiltinEdgeName = "built-in"
+
+// builtinEdge is what the control plane knows about its own edge.
+type builtinEdge struct {
+	mu      sync.Mutex
+	running bool
+	since   time.Time
+	probe   func(context.Context) error
+	version *int64 // config version applied
+	err     string // why it rejected a later one
+	lastOK  time.Time
+}
+
+func (b *builtinEdge) start(probe func(context.Context) error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.running, b.since, b.probe = true, time.Now().UTC(), probe
+}
+
+func (b *builtinEdge) stop() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.running = false
+}
+
+func (b *builtinEdge) applied(v int64, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err != nil {
+		b.err = err.Error()
+		return
+	}
+	b.version, b.err = &v, ""
+}
+
+// status describes the built-in edge, probing it now, or reports false if
+// this control plane runs none.
+func (b *builtinEdge) status(ctx context.Context, current int64) (api.Edge, bool) {
+	b.mu.Lock()
+	if !b.running {
+		b.mu.Unlock()
+		return api.Edge{}, false
+	}
+	probe := b.probe
+	b.mu.Unlock()
+
+	var perr error
+	if probe != nil {
+		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		perr = probe(pctx)
+		cancel()
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if perr == nil {
+		b.lastOK = time.Now().UTC()
+	}
+	e := api.Edge{Name: BuiltinEdgeName, Status: "active", CreatedAt: b.since, Builtin: true, Health: "healthy",
+		AgentStatus: api.AgentStatus{Version: version.Get(), ConfigError: b.err}}
+	if b.version != nil {
+		v := *b.version
+		e.ConfigVersion = &v
+	}
+	if !b.lastOK.IsZero() {
+		t := b.lastOK
+		e.LastSeen = &t
+	}
+	markCurrent(&e.AgentStatus, current)
+	switch {
+	case perr != nil:
+		e.Health, e.HealthError = "unhealthy", perr.Error()
+	case b.err != "":
+		e.Health, e.HealthError = "unhealthy", "rejected the latest config"
+	}
+	return e, true
 }
 
 // --- notifier ---

@@ -361,6 +361,9 @@ func (s *Server) listEdges(w http.ResponseWriter, r *http.Request, _ string) {
 	for i := range list {
 		markCurrent(&list[i].AgentStatus, cur)
 	}
+	if b, ok := s.builtin.status(r.Context(), cur); ok {
+		list = append([]api.Edge{b}, list...)
+	}
 	writeJSON(w, http.StatusOK, list)
 }
 
@@ -372,6 +375,10 @@ func (s *Server) createEdgeToken(w http.ResponseWriter, r *http.Request, actor s
 	}
 	if !pki.ValidName(in.Name) {
 		writeErr(w, http.StatusBadRequest, "edge name must be lowercase letters, digits and dashes")
+		return
+	}
+	if in.Name == BuiltinEdgeName {
+		writeErr(w, http.StatusBadRequest, "edge name "+BuiltinEdgeName+" is the control plane's own edge; pick another")
 		return
 	}
 	tok, err := s.store.CreateEnrollmentToken(r.Context(), pki.KindEdge, nil, nil, in.Name, s.cfg.TokenLifetime)

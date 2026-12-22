@@ -38,6 +38,9 @@ export interface Edge {
   status: string
   last_seen?: string
   created_at: string
+  builtin?: boolean
+  health?: string
+  health_error?: string
   version?: string
   config_version?: number
   config_current: boolean
