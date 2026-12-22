@@ -170,6 +170,35 @@ test('an organization is headed by its display name, with the short name under i
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('acme')
 })
 
+test('a new organization takes its short name from the display name until one is typed', async ({ page }) => {
+  await page.goto(`${as.staff}/#/`)
+  await page.getByRole('button', { name: 'New organization' }).first().click()
+  const display = page.getByLabel('Display name')
+  const short = page.getByLabel('Short name')
+  // Display name first, on the left; it has the focus.
+  await expect(display).toBeFocused()
+  const [d, s] = [await display.boundingBox(), await short.boundingBox()]
+  expect(d!.x).toBeLessThan(s!.x)
+
+  await display.fill('iAUTOMATION')
+  await expect(short).toHaveValue('iautomation')
+  await display.fill('Café & Co.')
+  await expect(short).toHaveValue('cafe-co')
+
+  // A short name of one's own stays put; emptying it hands it back.
+  await short.fill('Cafe')
+  await expect(short).toHaveValue('cafe')
+  await display.fill('Café & Co. Amsterdam')
+  await expect(short).toHaveValue('cafe')
+  await short.fill('')
+  await display.fill('E2E Holding B.V.')
+  await expect(short).toHaveValue('e2e-holding-b-v')
+
+  await page.getByRole('button', { name: 'Create organization' }).click()
+  await expect(page).toHaveURL(/#\/orgs\/e2e-holding-b-v\/sites$/)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('E2E Holding B.V.')
+})
+
 test('the built-in edge is listed as healthy and cannot be revoked', async ({ page }) => {
   await page.goto(`${as.staff}/#/provider/edges`)
   await expect(page.getByText('Enroll more edges to add regions or capacity.')).toBeVisible()

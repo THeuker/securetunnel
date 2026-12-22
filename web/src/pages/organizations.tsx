@@ -6,6 +6,7 @@ import { Ago, EmptyState, FormPanel, Loadable, Mono, NAME_HELP, NAME_PATTERN, Pa
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api, can, enc, useChange, useGet } from '@/lib/api'
+import { shortName } from '@/lib/names'
 import { useSession } from '@/lib/session'
 
 export function OrganizationsPage() {
@@ -62,8 +63,11 @@ export function OrganizationsPage() {
 }
 
 function NewOrganization({ onClose }: { onClose: () => void }) {
-  const [slug, setSlug] = useState('')
   const [name, setName] = useState('')
+  const [slug, setSlug] = useState('')
+  // The short name follows the display name until someone types their own.
+  // Emptying it, or typing what it would have been, hands it back.
+  const [ownSlug, setOwnSlug] = useState(false)
   const navigate = useNavigate()
   const create = useChange((o: Organization) => api('POST', '/orgs', o), ['/orgs'])
   return (
@@ -74,11 +78,35 @@ function NewOrganization({ onClose }: { onClose: () => void }) {
       error={create.error}
       onCancel={onClose}
       onSubmit={() =>
-        create.mutate({ slug, name: name || slug } as Organization, { onSuccess: () => navigate(`/orgs/${enc(slug)}/sites`) })
+        create.mutate({ slug, name: name.trim() || slug } as Organization, { onSuccess: () => navigate(`/orgs/${enc(slug)}/sites`) })
       }
     >
-      <TextField id="org-slug" label="Short name" required pattern={NAME_PATTERN} placeholder="acme" help={'Used in URLs and the API. ' + NAME_HELP} value={slug} onChange={(e) => setSlug(e.target.value)} autoFocus />
-      <TextField id="org-name" label="Display name" placeholder="Acme Corporation" value={name} onChange={(e) => setName(e.target.value)} />
+      <TextField
+        id="org-name"
+        label="Display name"
+        placeholder="Acme Corporation"
+        value={name}
+        onChange={(e) => {
+          setName(e.target.value)
+          if (!ownSlug) setSlug(shortName(e.target.value))
+        }}
+        autoFocus
+      />
+      <TextField
+        id="org-slug"
+        label="Short name"
+        required
+        pattern={NAME_PATTERN}
+        maxLength={63}
+        placeholder="acme"
+        help={'Used in URLs and the API; it cannot be changed later. ' + NAME_HELP}
+        value={slug}
+        onChange={(e) => {
+          const v = e.target.value.toLowerCase()
+          setSlug(v)
+          setOwnSlug(v !== '' && v !== shortName(name))
+        }}
+      />
     </FormPanel>
   )
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { never, relative } from '@/lib/format'
+import { shortName } from '@/lib/names'
 import { can, isStaff, list } from '@/lib/api'
 import type { Whoami } from '@/api/types.gen'
 
@@ -41,5 +42,31 @@ describe('list', () => {
   it('splits on commas and spaces and drops blanks', () => {
     expect(list(' a@x.test, b@x.test ,,c ')).toEqual(['a@x.test', 'b@x.test', 'c'])
     expect(list('')).toEqual([])
+  })
+})
+
+describe('shortName', () => {
+  it.each([
+    ['iAUTOMATION', 'iautomation'],
+    ['Acme Corporation', 'acme-corporation'],
+    ['Café & Co.', 'cafe-co'],
+    ['  Müller GmbH  ', 'muller-gmbh'],
+    ['Straße 42', 'strasse-42'],
+    ["O'Brien’s IT", 'obriens-it'],
+    ['--Acme--', 'acme'],
+    ['日本', ''],
+    ['', ''],
+  ])('%j is %j', (name, want) => expect(shortName(name)).toBe(want))
+
+  it('stays within 63 characters and never ends in a dash', () => {
+    const s = shortName('a'.repeat(62) + ' b')
+    expect(s).toBe('a'.repeat(62))
+    expect(shortName('x'.repeat(100))).toHaveLength(63)
+  })
+
+  it('always gives a name the server accepts, or nothing', () => {
+    for (const n of ['iAUTOMATION', 'Café & Co.', '¡Hola!', '123 Go', 'ÆØÅ', 'a—b', '.', 'Zoë’s Bar & Grill (NL)']) {
+      expect(shortName(n)).toMatch(/^$|^[a-z0-9][a-z0-9-]{0,62}$/)
+    }
   })
 })
