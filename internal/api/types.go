@@ -217,6 +217,9 @@ type Settings struct {
 	ConsoleRedirectURI string `json:"console_redirect_uri,omitempty"` // admin sign-in
 	Server             string `json:"server,omitempty"`               // for enroll commands
 	DefaultDomain      string `json:"default_domain,omitempty"`
+	// Version is the control plane's, so the console can name the matching
+	// image in a connector's docker command.
+	Version string `json:"version,omitempty"`
 }
 
 // CLITokenRequest redeems a console sign-in for "st admin login".

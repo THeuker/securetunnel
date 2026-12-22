@@ -28,7 +28,7 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 - **Admin API** (JSON over HTTPS, bearer token) and **`st admin`**, a thin client for it. Organizations, sites, resources (HTTP and TCP), connectors, edges, enrollment tokens and an audit log.
 - **Admin roles and console sign-in:** MSP staff sign in with the MSP's own identity provider and act in every organization; customer admins sign in with their organization's provider and see only that organization. Roles are viewer, operator and admin, and API tokens carry a scope and a role. Every action is audited under the person's name, so customers see what MSP staff changed. `st admin login` signs the CLI in through the browser.
 - **Web console** on the console host: organizations, resources, sites and connector enrollment, domains with their TXT records, Cedar policies with a dry run, users, sign-in setup, admins, API tokens, edges and the audit log, each shown or offered according to the person's role. It is a React app built with Vite, embedded in the binary and served under a strict Content Security Policy with Trusted Types; there is no Node server.
-- **Enrollment:** a one-time token (1 hour by default) plus the control plane's CA pin. The connector or edge generates its key locally and sends only a certificate request; the pin protects the first contact.
+- **Enrollment:** a one-time token (1 hour by default) plus the control plane's CA pin. The connector or edge generates its key locally and sends only a certificate request; the pin protects the first contact. A connector can also enroll on its first start (`st connector -state-dir DIR` with `ST_ENROLL_TOKEN`), so one `docker run` both enrolls and runs it; the console offers that command and a Compose file.
 - **Short-lived certificates:** 24 hours by default, renewed at two thirds of their lifetime over mutual TLS, and hot-swapped without dropping tunnels.
 - **Live config:** edges and connectors long-poll the control plane. Resources added or removed take effect in about a second, TCP listeners open and close, and nothing restarts. The last config is cached on disk, so edges and connectors keep working while the control plane is down.
 - **Signed allowlists:** each connector's allowlist is derived from its site's resources and signed with the control plane's Ed25519 key; the connector rejects anything unsigned, for another site, or older than what it has.
@@ -449,7 +449,7 @@ For a real deployment, see `examples/edge.yaml` (ACME on a public VPS) and `exam
 | `internal/e2e` | End-to-end tests |
 | `internal/version` | The build's version |
 | `examples` | Example configs |
-| `deploy` | Docker Compose, a pilot `server.yaml` and systemd units |
+| `deploy` | Docker Compose for the server and for a connector, a pilot `server.yaml` and systemd units |
 | `docs` | The [pilot guide](docs/pilot.md) |
 
 ## License

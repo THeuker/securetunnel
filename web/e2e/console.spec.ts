@@ -58,7 +58,21 @@ test('enrolling a connector shows the commands once', async ({ page }) => {
   await page.getByLabel('Connector name').fill('e2e-1')
   await page.getByRole('button', { name: 'Create enrollment token' }).click()
   await expect(page.getByText(/st connector enroll -server https:\/\/\S+ -token \S+ -ca-sha256 [0-9a-f]{64} -dir e2e-1-state/)).toBeVisible()
+  // Or with Docker: one command that enrolls on first start, with the image
+  // of this control plane (a development build has none, so latest).
+  await page.getByRole('button', { name: 'docker run', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'docker run', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(
+    page.getByText(
+      /^docker run -d --name st-home-e2e-1 --restart unless-stopped -v st-home-e2e-1:\/data -e ST_ENROLL_TOKEN=\S+ ghcr\.io\/theuker\/securetunnel:latest connector -state-dir \/data -server https:\/\/\S+ -ca-sha256 [0-9a-f]{64}$/,
+    ),
+  ).toBeVisible()
+  await expect(page.getByText('st connector enroll')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Docker Compose', exact: true }).click()
+  await expect(page.getByText(/ST_ENROLL_TOKEN: \S+/)).toBeVisible()
+  await expect(page.getByText(/read_only: true/)).toBeVisible()
   await page.getByRole('button', { name: 'Done' }).click()
+  await expect(page.getByText('ST_ENROLL_TOKEN')).toHaveCount(0)
   await expect(page.getByText('st connector enroll')).toHaveCount(0)
 })
 

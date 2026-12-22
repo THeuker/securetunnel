@@ -43,12 +43,15 @@ Usage:
   st edge      -config edge.yaml          run a public edge
   st connector -config connector.yaml     run a connector inside a private network
   st connector -state-dir DIR             run an enrolled connector without a config file
+  st connector -state-dir DIR -server URL -ca-sha256 PIN  (token in ST_ENROLL_TOKEN)
+      enroll on first start if DIR is empty, then run; later starts ignore the token
 
   st server backup -config server.yaml -out FILE
       copy the database (with the CA and all keys) while the server runs
   st server restore -config server.yaml -from FILE
       with the server stopped: put a backup in place, setting the current database aside
   st health URL                   check a /v1/health or /.st/health URL; for container health checks
+  st health [-dir DIR]            check what runs from DIR (default .): a connector's tunnels, or the local control plane
 
   st edge enroll      -server URL -token TOKEN -ca-sha256 PIN -dir DIR
   st connector enroll -server URL -token TOKEN -ca-sha256 PIN -dir DIR
@@ -279,8 +282,22 @@ func runConnector(args []string) error {
 	fs := flag.NewFlagSet("connector", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "config file (default connector.yaml unless -state-dir is given)")
 	stateDir := fs.String("state-dir", "", "enrolled state directory; enough on its own")
+	server := fs.String("server", os.Getenv("ST_SERVER"), "with a token: control plane URL to enroll with if -state-dir is empty (or ST_SERVER)")
+	token := fs.String("token", "", "one-time enrollment token, used only if -state-dir is empty (or ST_ENROLL_TOKEN)")
+	pin := fs.String("ca-sha256", os.Getenv("ST_CA_SHA256"), "with a token: control plane CA pin (or ST_CA_SHA256)")
 	debug := fs.Bool("debug", false, "verbose logs")
 	_ = fs.Parse(args)
+	if *token == "" {
+		*token = os.Getenv("ST_ENROLL_TOKEN")
+	}
+	log := logger(*debug)
+	if *stateDir != "" {
+		if err := enrollIfNeeded(*stateDir, *server, *token, *pin, log); err != nil {
+			return err
+		}
+	} else if *token != "" {
+		return errors.New("an enrollment token needs -state-dir, where the connector keeps what enrolling gives it")
+	}
 	var cfg connector.Config
 	switch {
 	case *cfgPath == "" && *stateDir != "":
@@ -297,7 +314,7 @@ func runConnector(args []string) error {
 			cfg.StateDir = *stateDir
 		}
 	}
-	c, err := connector.New(cfg, logger(*debug))
+	c, err := connector.New(cfg, log)
 	if err != nil {
 		return err
 	}
@@ -305,6 +322,27 @@ func runConnector(args []string) error {
 	defer cancel()
 	if err := c.Run(ctx); err != nil && ctx.Err() == nil {
 		return err
+	}
+	return nil
+}
+
+// enrollIfNeeded enrolls the connector on its first start; see
+// agent.EnsureEnrolled.
+func enrollIfNeeded(dir, server, token, pin string, log *slog.Logger) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	enrolled, err := agent.EnsureEnrolled(ctx, dir, pki.KindConnector, server, token, pin)
+	switch {
+	case err != nil:
+		return err
+	case enrolled:
+		st, _ := agent.Load(dir, log)
+		if st != nil {
+			s := st.State()
+			log.Info("enrolled", "org", s.Org, "site", s.Site, "name", s.Name, "state_dir", dir)
+		}
+	case token != "":
+		log.Info("already enrolled; ignoring the enrollment token", "state_dir", dir)
 	}
 	return nil
 }

@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api, can, enc, useChange, useGet } from '@/lib/api'
 import { absolute } from '@/lib/format'
+import { composeFile, dockerRun } from '@/lib/enroll'
 import { useSession } from '@/lib/session'
 
 // enrollCommands are what to run on the new machine.
@@ -120,8 +121,20 @@ function SiteBlock({ scope, site }: { scope: Scope; site: Site }) {
       {token && (
         <SecretPanel
           title={`Enroll ${token.name}`}
-          description={`Run these on the machine in ${site.name}. The token works once and expires ${absolute(token.expires_at)}.`}
-          lines={enrollCommands('connector', token, settings.server)}
+          description={`Run this on a machine in ${site.name}. The token works once and expires ${absolute(token.expires_at)}.`}
+          variants={[
+            { label: 'st', note: 'Install st from the GitHub release, then enroll and run it.', lines: enrollCommands('connector', token, settings.server) },
+            {
+              label: 'docker run',
+              note: 'Enrolls on its first start and runs from then on; the volume keeps its identity.',
+              lines: [dockerRun(site.name, token, settings.server, settings.version)],
+            },
+            {
+              label: 'Docker Compose',
+              note: 'Save it as compose.yaml and run docker compose up -d.',
+              lines: [composeFile(site.name, token, settings.server, settings.version)],
+            },
+          ]}
           onDone={() => setToken(null)}
         />
       )}

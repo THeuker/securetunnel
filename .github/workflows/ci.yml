@@ -59,3 +59,8 @@ jobs:
           load: true
           tags: securetunnel:ci
       - run: docker run --rm securetunnel:ci version
+      # A connector container with nothing enrolled and no token says so.
+      - run: |
+          out=$(docker run --rm securetunnel:ci connector -state-dir /data 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q "holds no enrolled connector"

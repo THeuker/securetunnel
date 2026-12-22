@@ -12,8 +12,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/THeuker/securetunnel/internal/agent"
+	"github.com/THeuker/securetunnel/internal/connector"
+	"github.com/THeuker/securetunnel/internal/pki"
 	"github.com/THeuker/securetunnel/internal/store"
 )
 
@@ -83,13 +87,41 @@ func runRestore(args []string) error {
 // runHealth checks a health URL. Loopback addresses are checked without
 // certificate verification, since the API's certificate is from the
 // internal CA: it is for container and service health checks.
+// serverHealthURL is what "st health" checks when the state directory holds
+// no enrolled identity: the control plane in the same container.
+const serverHealthURL = "https://127.0.0.1:9443/v1/health"
+
+// runHealth checks a URL, or with none, whatever runs from the state
+// directory (-dir, default the working directory, /data in the image): a
+// connector by the status it notes there, otherwise the control plane on
+// its local port. So the image has one health check for every role.
 func runHealth(args []string) error {
-	if len(args) != 1 {
-		return errors.New("usage: st health URL, e.g. st health https://127.0.0.1:9443/v1/health")
+	if len(args) == 1 && !strings.HasPrefix(args[0], "-") {
+		return healthURL(args[0])
 	}
-	u, err := url.Parse(args[0])
+	fs := flag.NewFlagSet("health", flag.ExitOnError)
+	dir := fs.String("dir", ".", "state directory of a connector, or of the control plane")
+	_ = fs.Parse(args)
+	if fs.NArg() > 0 {
+		return errors.New("usage: st health [URL | -dir DIR]")
+	}
+	switch agent.Kind(*dir) {
+	case pki.KindConnector:
+		if err := connector.Health(*dir); err != nil {
+			return err
+		}
+		fmt.Println("ok")
+		return nil
+	case pki.KindEdge:
+		return errors.New("for an edge, give its health URL, e.g. st health https://127.0.0.1/.st/health")
+	}
+	return healthURL(serverHealthURL)
+}
+
+func healthURL(raw string) error {
+	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return fmt.Errorf("%q is not an http or https URL", args[0])
+		return fmt.Errorf("%q is not an http or https URL", raw)
 	}
 	tr := &http.Transport{}
 	if ip := net.ParseIP(u.Hostname()); (ip != nil && ip.IsLoopback()) || u.Hostname() == "localhost" {

@@ -208,6 +208,7 @@ export interface Settings {
   console_redirect_uri?: string
   server?: string
   default_domain?: string
+  version?: string
 }
 
 export interface Error {

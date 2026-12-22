@@ -204,6 +204,53 @@ func pemCert(b []byte) *x509.Certificate {
 	}
 }
 
+// Enrolled reports whether dir holds an enrolled identity. Enroll writes
+// the state file last, so it is there only once enrolling finished.
+func Enrolled(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, stateFile))
+	return err == nil
+}
+
+// Kind is the kind of identity enrolled in dir, or "" if none.
+func Kind(dir string) string {
+	b, err := os.ReadFile(filepath.Join(dir, stateFile))
+	if err != nil {
+		return ""
+	}
+	var st State
+	if json.Unmarshal(b, &st) != nil {
+		return ""
+	}
+	return st.Kind
+}
+
+// EnsureEnrolled lets an agent enroll on its first start, so one command,
+// or one container, both enrolls and runs it. If dir holds no identity yet
+// it trades token for one of kind there and reports true. If it does, the
+// token is spent and not needed: it returns false and leaves dir alone.
+func EnsureEnrolled(ctx context.Context, dir, kind, server, token, caPin string) (bool, error) {
+	if Enrolled(dir) {
+		if k := Kind(dir); k != kind {
+			return false, fmt.Errorf("%s holds a %s identity, not a %s", dir, k, kind)
+		}
+		return false, nil
+	}
+	if token == "" {
+		return false, fmt.Errorf("%s holds no enrolled %s: give an enrollment token (ST_ENROLL_TOKEN) with the server (ST_SERVER) and CA pin (ST_CA_SHA256), or run st %s enroll", dir, kind, kind)
+	}
+	if server == "" || caPin == "" {
+		return false, errors.New("enrolling needs the server (-server, ST_SERVER) and CA pin (-ca-sha256, ST_CA_SHA256) with the token")
+	}
+	st, err := Enroll(ctx, server, token, caPin, dir)
+	if err != nil {
+		return false, err
+	}
+	if st.Kind != kind {
+		return false, fmt.Errorf("the token was for a %s, not a %s; %s holds a %s identity now", st.Kind, kind, dir, st.Kind)
+	}
+	return true, nil
+}
+
 // Load opens an enrolled state directory.
 func Load(dir string, log *slog.Logger) (*Agent, error) {
 	b, err := os.ReadFile(filepath.Join(dir, stateFile))

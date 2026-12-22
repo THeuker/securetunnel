@@ -26,7 +26,9 @@ USER nonroot
 # HTTPS and QUIC for browsers and connectors, HTTP for redirects and ACME,
 # and the control plane's API.
 EXPOSE 443/tcp 443/udp 80/tcp 9443/tcp
-# For the control plane. Edges and connectors override it or turn it off.
-HEALTHCHECK --interval=30s --timeout=6s --start-period=20s CMD ["st", "health", "https://127.0.0.1:9443/v1/health"]
+# One check for every role: "st health" looks in /data (the working
+# directory) for a connector's status, and otherwise asks the control plane
+# on its local port.
+HEALTHCHECK --interval=30s --timeout=6s --start-period=20s CMD ["st", "health"]
 ENTRYPOINT ["st"]
 CMD ["server", "-config", "/etc/securetunnel/server.yaml"]

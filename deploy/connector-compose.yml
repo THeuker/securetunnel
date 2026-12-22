@@ -1,0 +1,32 @@
+# A connector in Docker, on a machine in a customer's network. It only
+# dials out, so it publishes no ports. The console's enroll panel gives this
+# file with everything filled in; by hand:
+#
+#   1. Create an enrollment token for the connector in the console.
+#   2. Fill in the three values below and save this as compose.yaml.
+#   3. docker compose up -d
+#
+# On the first start the connector enrolls and keeps its identity in the
+# volume; later starts only run it, and the spent token is ignored. To reach
+# services on this host itself, add network_mode: host (Linux); for other
+# containers, join their network and use their names as targets.
+services:
+  connector:
+    image: ghcr.io/theuker/securetunnel:${ST_VERSION:-0.1}
+    command: ["connector", "-state-dir", "/data"]
+    environment:
+      ST_SERVER: https://cp.example.com:9443
+      ST_CA_SHA256: <the CA pin shown with the token>
+      ST_ENROLL_TOKEN: <the enrollment token>
+    volumes:
+      - state:/data
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+volumes:
+  state:

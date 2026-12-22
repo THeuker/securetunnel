@@ -21,6 +21,7 @@ import (
 	"github.com/THeuker/securetunnel/internal/connector"
 	"github.com/THeuker/securetunnel/internal/controlplane"
 	"github.com/THeuker/securetunnel/internal/edge"
+	"github.com/THeuker/securetunnel/internal/pki"
 )
 
 // cpEnv is a control plane on loopback, optionally with an embedded edge.
@@ -538,5 +539,67 @@ func TestEnrolledRemoteEdge(t *testing.T) {
 	}
 	if _, err := os.Stat(dir + "/edge-config.json"); err != nil {
 		t.Fatalf("edge did not cache its config: %v", err)
+	}
+}
+
+// A connector can enroll on its first start, as a container does: the same
+// command enrolls it the first time and only runs it after that. Its status
+// file says whether it has a tunnel, for "st health".
+func TestConnectorEnrollsOnFirstStart(t *testing.T) {
+	cp := newCP(t, true)
+	cp.mustCall("POST", "/v1/orgs", api.Organization{Slug: "acme"}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/sites", api.Site{Name: "home"}, nil, 201)
+	ctx := context.Background()
+	dir := t.TempDir()
+	tok := cp.connectorToken("acme", "home", "box-1")
+
+	if _, err := agent.EnsureEnrolled(ctx, dir, pki.KindConnector, cp.url, "", tok.CAPin); err == nil || !strings.Contains(err.Error(), "ST_ENROLL_TOKEN") {
+		t.Fatalf("no state and no token: %v", err)
+	}
+	if _, err := agent.EnsureEnrolled(ctx, dir, pki.KindConnector, "", tok.Token, tok.CAPin); err == nil {
+		t.Fatal("enrolled without a server")
+	}
+	if done, err := agent.EnsureEnrolled(ctx, dir, pki.KindConnector, cp.url, tok.Token, tok.CAPin); err != nil || !done {
+		t.Fatalf("first start: %v %v", done, err)
+	}
+	// Later starts keep the spent token in their command; it is not used.
+	if done, err := agent.EnsureEnrolled(ctx, dir, pki.KindConnector, cp.url, tok.Token, tok.CAPin); err != nil || done {
+		t.Fatalf("second start: %v %v", done, err)
+	}
+	if _, err := agent.EnsureEnrolled(ctx, dir, pki.KindEdge, cp.url, "", ""); err == nil || !strings.Contains(err.Error(), "connector identity") {
+		t.Fatalf("connector state used as an edge: %v", err)
+	}
+	if err := connector.Health(dir); err == nil {
+		t.Fatal("healthy before it ran")
+	}
+
+	conn, err := connector.New(connector.Config{
+		StateDir:    dir,
+		Edge:        cp.edge.Addrs().HTTPS,
+		EdgeQUIC:    cp.edge.Addrs().QUIC,
+		ServerName:  "localhost",
+		QUICTimeout: 500 * time.Millisecond,
+		Connections: 1,
+	}, testLogger(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	go func() { _ = conn.Run(runCtx); close(stopped) }()
+	t.Cleanup(func() { cancel(); <-stopped })
+	eventually(t, "connector online", func() bool { return len(cp.edge.Connectors("acme", "home")) > 0 })
+	eventually(t, "connector healthy", func() bool { return connector.Health(dir) == nil })
+	cancel()
+	<-stopped
+	if err := connector.Health(dir); err == nil || !strings.Contains(err.Error(), "no tunnel") {
+		t.Fatalf("after it stopped: %v", err)
+	}
+
+	// A token for an edge does not make a connector.
+	var etok api.EnrollmentToken
+	cp.mustCall("POST", "/v1/edges/enrollment-tokens", api.CreateEnrollmentToken{Name: "ams1"}, &etok, 201)
+	if _, err := agent.EnsureEnrolled(ctx, t.TempDir(), pki.KindConnector, cp.url, etok.Token, etok.CAPin); err == nil || !strings.Contains(err.Error(), "was for a edge") {
+		t.Fatalf("edge token: %v", err)
 	}
 }

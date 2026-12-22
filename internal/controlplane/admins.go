@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/THeuker/securetunnel/internal/api"
+	"github.com/THeuker/securetunnel/internal/version"
 )
 
 // Who may call the admin API, and what they may do.
@@ -459,7 +460,7 @@ func (s *Server) deleteProviderIdP(w http.ResponseWriter, r *http.Request, actor
 }
 
 func (s *Server) settings(w http.ResponseWriter, _ *http.Request, _ string) {
-	out := api.Settings{AuthURL: s.cfg.AuthURL, ConsoleURL: s.cfg.ConsoleURL, Server: s.apiURL(), DefaultDomain: s.cfg.DefaultDomain}
+	out := api.Settings{AuthURL: s.cfg.AuthURL, ConsoleURL: s.cfg.ConsoleURL, Server: s.apiURL(), DefaultDomain: s.cfg.DefaultDomain, Version: version.Get()}
 	if s.cfg.AuthURL != "" {
 		out.RedirectURI = s.callbackURL()
 	}

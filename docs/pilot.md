@@ -135,9 +135,23 @@ In the console:
 
 1. Create an organization, such as `acme`. It may use hostnames under `acme.tunnel.example.com` without verifying a domain.
 2. Under Sites, add a site such as `office`, then create an enrollment token for a connector. The console shows the full enroll command.
-3. On a Linux machine in that network, install the `st` binary from the GitHub release (check it against `SHA256SUMS`), enroll it, and run it as a service with `deploy/systemd/securetunnel-connector.service`. On Windows or a Mac, enroll it the same way and run `st connector -state-dir DIR`.
+3. On a machine in that network, run the connector, either:
+   - with Docker: pick docker run or Docker Compose in the enroll panel and run that; see [Connector in Docker](#connector-in-docker);
+   - or with `st`: on Linux, install the binary from the GitHub release (check it against `SHA256SUMS`), enroll it, and run it as a service with `deploy/systemd/securetunnel-connector.service`. On Windows or a Mac, enroll it the same way and run `st connector -state-dir DIR`.
 4. Under Resources, add an HTTP resource such as `app.acme.tunnel.example.com` with a target the connector can reach. Set up the organization's identity provider before you choose sign-in. If the customer uses Entra, they register an app in their own tenant as in [Microsoft Entra ID](#microsoft-entra-id), with two Web redirect URIs: `https://auth.example.com/auth/callback` for their users, and `https://console.example.com/callback` for their admins. The organization's Sign-in page in the console lists both.
 5. On the Edges page and the site's connector list, the Config column should say Up to date. Behind means an edge or connector has not picked up the latest change; Rejected the latest shows why it refused it.
+
+### Connector in Docker
+
+The image that runs the control plane also runs connectors. The console's enroll panel gives one `docker run` command, or a `compose.yaml` (also in `deploy/connector-compose.yml`), with the token, the server and the CA pin filled in and the image of the control plane's version. On its first start the connector enrolls and keeps what that gives it in the volume; every later start, the same command, only runs it, and the spent token is ignored. `docker ps` shows it healthy while it has a tunnel to the edge.
+
+What it can reach, the targets of its resources:
+
+- Machines on the network, such as `192.168.1.10:443`, from Docker's default network.
+- Other containers: put the connector on their Docker network and use the container name, such as `app:8080`.
+- Services on the Docker host itself: `127.0.0.1` is the container, not the host. On Linux, run the connector with `--network host` (`network_mode: host` in Compose); on Docker Desktop, use `host.docker.internal`.
+
+The connector only dials out, to the edge on 443; it needs no published ports. Each connector on a host needs its own name and volume. To upgrade, pull the new image and recreate the container (`docker compose pull && docker compose up -d`); the volume keeps it enrolled. To enroll it again, remove the volume and use a new token. The volume holds the connector's private key: anyone who copies it can act as that connector until you revoke it in the console.
 
 ## 7. Backups
 
@@ -165,7 +179,7 @@ docker compose up -d
 2. Set the new version, for example `ST_VERSION=0.2` in a `.env` file next to `docker-compose.yml`, then run `docker compose pull && docker compose up -d`.
 3. Check `docker compose logs` for the new version, `/v1/health`, and the Config column in the console.
 
-The database schema only migrates forward. To go back to an older release, restore the backup you took before upgrading. Connectors and remote edges keep working across a control plane upgrade; upgrade them afterwards by replacing the binary and restarting the service. Ones too old to report their config show Not reported.
+The database schema only migrates forward. To go back to an older release, restore the backup you took before upgrading. Connectors and remote edges keep working across a control plane upgrade; upgrade them afterwards by replacing the binary and restarting the service, or for a connector in Docker, by changing the image tag and recreating the container. Ones too old to report their config show Not reported.
 
 ## 9. When something is wrong
 
@@ -174,6 +188,7 @@ The database schema only migrates forward. To go back to an older release, resto
 | The container is unhealthy | `docker compose logs`: the database, or the API port |
 | No certificate | Port 80 is closed, DNS points elsewhere, or Let's Encrypt's rate limit (use the staging CA while you test) |
 | A connector does not connect | Its logs; port 9443 for config, 443 for tunnels; the clock on its machine |
+| A connector container is unhealthy or restarting | `docker logs` of it: no tunnel to the edge (443 out), or it could not enroll because the token was used or expired (1 hour), or the server or pin is wrong. Remove the volume and start again with a new token |
 | A connector is Behind | It cannot reach `cp.example.com:9443`, or it is stopped |
 | A connector Rejected the latest | The reason is in the console; usually a target outside its allowlist or a bad address |
 | Sign-in loops or fails | The redirect URI at the identity provider, and `auth_url` / `console_url` matching DNS |

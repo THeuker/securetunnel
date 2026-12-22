@@ -178,13 +178,48 @@ export function CopyButton({ text, label = 'Copy', className }: { text: string; 
 }
 
 // SecretPanel shows a token or command that is not shown again, on graphite.
-export function SecretPanel({ title, description, lines, onDone }: { title: string; description: ReactNode; lines: string[]; onDone: () => void }) {
+// SecretPanel shows commands with a secret in them, once. With variants it
+// offers a choice of how to run them, such as with st or with Docker.
+export function SecretPanel({
+  title,
+  description,
+  lines,
+  variants,
+  onDone,
+}: {
+  title: string
+  description: ReactNode
+  lines?: string[]
+  variants?: { label: string; note?: ReactNode; lines: string[] }[]
+  onDone: () => void
+}) {
+  const [pick, setPick] = useState(0)
+  const shown = variants?.[pick] ?? { label: '', note: undefined, lines: lines ?? [] }
   return (
     <section aria-label={title} className="mb-6 rounded-lg bg-graphite p-5 text-graphite-foreground shadow-lg">
       <h3 className="font-semibold">{title}</h3>
       <p className="mt-1 text-sm text-graphite-muted">{description}</p>
+      {variants && (
+        <div role="group" aria-label="How to run it" className="mt-4 inline-flex flex-wrap gap-0.5 rounded-md bg-graphite-2 p-0.5">
+          {variants.map((v, i) => (
+            <button
+              key={v.label}
+              type="button"
+              aria-pressed={i === pick}
+              onClick={() => setPick(i)}
+              className={cn(
+                'rounded px-3 py-1 text-sm focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
+                i === pick ? 'bg-graphite text-graphite-foreground' : 'text-graphite-muted hover:text-graphite-foreground',
+              )}
+            >
+              {v.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {shown.note && <p className="mt-3 text-sm text-graphite-muted">{shown.note}</p>}
       <div className="mt-4 space-y-2">
-        {lines.map((l) => (
+        {shown.lines.map((l) => (
           <div key={l} className="flex items-start gap-3 rounded-md bg-graphite-2 px-3 py-2">
             <code className="min-w-0 flex-1 font-mono text-[0.8125rem] break-all whitespace-pre-wrap text-graphite-code">{l}</code>
             <CopyButton text={l} className="border-graphite-muted/40 bg-transparent text-graphite-foreground hover:bg-graphite hover:text-graphite-foreground" />

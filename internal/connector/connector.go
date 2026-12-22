@@ -133,6 +133,7 @@ type Connector struct {
 	agent   *agent.Agent // nil for static configs
 	allow   atomic.Pointer[allowlist]
 	dialer  net.Dialer
+	tunnels atomic.Int32 // open tunnels, for StatusFile
 }
 
 type allowlist struct {
@@ -254,6 +255,22 @@ func (c *Connector) Run(ctx context.Context) error {
 			c.agent.Watch(ctx, "/v1/connector/allowlist", "allowlist.json", c.applyAllowlist)
 		}()
 	}
+	if c.cfg.StateDir != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t := time.NewTicker(statusEvery)
+			defer t.Stop()
+			for {
+				c.writeStatus()
+				select {
+				case <-t.C:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
 	for i := range c.cfg.Connections {
 		wg.Add(1)
 		go func() {
@@ -286,7 +303,11 @@ func (c *Connector) loop(ctx context.Context, slot int) {
 		}
 		log.Info("connected to edge", "edge", c.cfg.Edge, "transport", sess.Transport())
 		start := time.Now()
+		c.tunnels.Add(1)
+		c.writeStatus()
 		c.serve(ctx, sess)
+		c.tunnels.Add(-1)
+		c.writeStatus()
 		if ctx.Err() == nil {
 			log.Warn("tunnel closed, reconnecting", "transport", sess.Transport(), "uptime", time.Since(start).Round(time.Second))
 		}
