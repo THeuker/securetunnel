@@ -284,8 +284,8 @@ func (s *Store) PutProviderIdentityProvider(ctx context.Context, p api.IdentityP
 		p.GroupsClaim = "groups"
 	}
 	if p.ClientSecret == "" {
-		res, err := s.db.ExecContext(ctx, "UPDATE provider_identity_provider SET issuer = ?, client_id = ?, scopes = ?, groups_claim = ? WHERE id = 1",
-			p.Issuer, p.ClientID, scopes, p.GroupsClaim)
+		res, err := s.db.ExecContext(ctx, "UPDATE provider_identity_provider SET issuer = ?, client_id = ?, scopes = ?, groups_claim = ?, secret_expires = ? WHERE id = 1",
+			p.Issuer, p.ClientID, scopes, p.GroupsClaim, p.SecretExpires)
 		if err != nil {
 			return err
 		}
@@ -299,6 +299,10 @@ func (s *Store) PutProviderIdentityProvider(ctx context.Context, p api.IdentityP
 		ON CONFLICT (id) DO UPDATE SET issuer = excluded.issuer, client_id = excluded.client_id,
 			client_secret = excluded.client_secret, scopes = excluded.scopes, groups_claim = excluded.groups_claim`,
 		p.Issuer, p.ClientID, p.ClientSecret, scopes, p.GroupsClaim, now())
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, "UPDATE provider_identity_provider SET secret_expires = ? WHERE id = 1", p.SecretExpires)
 	return err
 }
 
@@ -306,8 +310,8 @@ func (s *Store) ProviderIdentityProvider(ctx context.Context) (api.IdentityProvi
 	var p api.IdentityProvider
 	var scopes string
 	var created int64
-	err := s.db.QueryRowContext(ctx, "SELECT issuer, client_id, client_secret, scopes, groups_claim, created_at FROM provider_identity_provider WHERE id = 1").
-		Scan(&p.Issuer, &p.ClientID, &p.ClientSecret, &scopes, &p.GroupsClaim, &created)
+	err := s.db.QueryRowContext(ctx, "SELECT issuer, client_id, client_secret, scopes, groups_claim, created_at, secret_expires FROM provider_identity_provider WHERE id = 1").
+		Scan(&p.Issuer, &p.ClientID, &p.ClientSecret, &scopes, &p.GroupsClaim, &created, &p.SecretExpires)
 	p.Scopes, p.CreatedAt, p.SecretSet = strings.Fields(scopes), unix(created), p.ClientSecret != ""
 	return p, mapErr(err)
 }

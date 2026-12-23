@@ -28,8 +28,8 @@ func (s *Store) PutIdentityProvider(ctx context.Context, org api.Organization, p
 		p.GroupsClaim = "groups"
 	}
 	if p.ClientSecret == "" {
-		res, err := s.db.ExecContext(ctx, "UPDATE identity_providers SET issuer = ?, client_id = ?, scopes = ?, groups_claim = ? WHERE org_id = ?",
-			p.Issuer, p.ClientID, scopes, p.GroupsClaim, org.ID)
+		res, err := s.db.ExecContext(ctx, "UPDATE identity_providers SET issuer = ?, client_id = ?, scopes = ?, groups_claim = ?, secret_expires = ? WHERE org_id = ?",
+			p.Issuer, p.ClientID, scopes, p.GroupsClaim, p.SecretExpires, org.ID)
 		if err != nil {
 			return err
 		}
@@ -43,6 +43,10 @@ func (s *Store) PutIdentityProvider(ctx context.Context, org api.Organization, p
 		ON CONFLICT (org_id) DO UPDATE SET issuer = excluded.issuer, client_id = excluded.client_id,
 			client_secret = excluded.client_secret, scopes = excluded.scopes, groups_claim = excluded.groups_claim`,
 		org.ID, p.Issuer, p.ClientID, p.ClientSecret, scopes, p.GroupsClaim, now())
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, "UPDATE identity_providers SET secret_expires = ? WHERE org_id = ?", p.SecretExpires, org.ID)
 	return err
 }
 
@@ -51,8 +55,8 @@ func (s *Store) IdentityProvider(ctx context.Context, orgID string) (api.Identit
 	var p api.IdentityProvider
 	var scopes string
 	var created int64
-	err := s.db.QueryRowContext(ctx, "SELECT issuer, client_id, client_secret, scopes, groups_claim, created_at FROM identity_providers WHERE org_id = ?", orgID).
-		Scan(&p.Issuer, &p.ClientID, &p.ClientSecret, &scopes, &p.GroupsClaim, &created)
+	err := s.db.QueryRowContext(ctx, "SELECT issuer, client_id, client_secret, scopes, groups_claim, created_at, secret_expires FROM identity_providers WHERE org_id = ?", orgID).
+		Scan(&p.Issuer, &p.ClientID, &p.ClientSecret, &scopes, &p.GroupsClaim, &created, &p.SecretExpires)
 	p.Scopes, p.CreatedAt, p.SecretSet = strings.Fields(scopes), unix(created), p.ClientSecret != ""
 	return p, mapErr(err)
 }
@@ -247,7 +251,7 @@ func (s *Store) PurgeExpired(ctx context.Context) error {
 		}
 	}
 	s.purgeConsole(ctx)
-	return nil
+	return s.PurgeAlerts(ctx, time.Now().AddDate(0, 0, -90))
 }
 
 // --- identity keys ---

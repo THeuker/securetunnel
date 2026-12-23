@@ -8,6 +8,7 @@ export interface Organization {
   slug: string
   name: string
   created_at: string
+  open_alerts?: number
 }
 
 export interface Site {
@@ -26,6 +27,7 @@ export interface Connector {
   cert_not_after?: string
   last_seen?: string
   created_at: string
+  tunnels?: number
   version?: string
   config_version?: number
   config_current: boolean
@@ -118,6 +120,7 @@ export interface IdentityProvider {
   groups_claim?: string
   redirect_uri?: string
   console_redirect_uri?: string
+  secret_expires?: string
   created_at?: string
 }
 
@@ -209,6 +212,7 @@ export interface Settings {
   server?: string
   default_domain?: string
   version?: string
+  email?: boolean
 }
 
 export interface OrgContents {
@@ -217,6 +221,38 @@ export interface OrgContents {
   resources: number
   users: number
   admins: number
+}
+
+export interface Alert {
+  id: number
+  org?: string
+  kind: string
+  subject: string
+  label: string
+  detail?: string
+  link?: string
+  opened_at: string
+  resolved_at?: string
+}
+
+export interface Channel {
+  id: string
+  org?: string
+  name: string
+  type: string
+  target?: string
+  hint?: string
+  kinds?: string[]
+  secret?: string
+  last_ok?: string
+  last_error?: string
+  last_error_at?: string
+  created_at: string
+}
+
+export interface ChannelTest {
+  ok: boolean
+  error?: string
 }
 
 export interface Error {

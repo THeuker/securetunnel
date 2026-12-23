@@ -101,6 +101,7 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	route("PUT /v1/orgs/{org}/resources/{name}", scopeOrg, o, s.updateResource)
 	route("DELETE /v1/orgs/{org}/resources/{name}", scopeOrg, o, s.deleteResource)
 	route("GET /v1/orgs/{org}/audit", scopeOrg, v, s.listOrgAudit)
+	s.alertRoutes(route)
 	route("GET /v1/orgs/{org}/identity-provider", scopeOrg, v, s.getIdP)
 	route("PUT /v1/orgs/{org}/identity-provider", scopeOrg, a, s.putIdP)
 	route("DELETE /v1/orgs/{org}/identity-provider", scopeOrg, a, s.deleteIdP)
@@ -933,7 +934,11 @@ func agentReport(r *http.Request) *store.AgentReport {
 	if err != nil || v < -1 {
 		v = -1
 	}
-	return &store.AgentReport{ConfigVersion: v, ConfigError: clip(q.Get("error"), 500), Version: clip(q.Get("version"), 64)}
+	rep := &store.AgentReport{ConfigVersion: v, ConfigError: clip(q.Get("error"), 500), Version: clip(q.Get("version"), 64)}
+	if n, err := strconv.Atoi(q.Get("tunnels")); err == nil && n >= 0 && n < 1000 {
+		rep.Tunnels = &n
+	}
+	return rep
 }
 
 func clip(s string, n int) string {
@@ -954,6 +959,9 @@ func (s *Server) longPoll(w http.ResponseWriter, r *http.Request) bool {
 	wait := 50 * time.Second
 	if v, err := strconv.Atoi(r.URL.Query().Get("wait")); err == nil && v >= 0 && v <= 60 {
 		wait = time.Duration(v) * time.Second
+	}
+	if s.cfg.MaxPollWait > 0 && wait > s.cfg.MaxPollWait {
+		wait = s.cfg.MaxPollWait
 	}
 	if s.notify.wait(r.Context(), after, wait) <= after {
 		w.WriteHeader(http.StatusNoContent)
@@ -1032,6 +1040,12 @@ func (s *Server) getIdP(w http.ResponseWriter, r *http.Request, _ string) {
 // typos show up now.
 func (s *Server) checkIdP(ctx context.Context, in *api.IdentityProvider) error {
 	in.Issuer = strings.TrimSpace(in.Issuer)
+	in.SecretExpires = strings.TrimSpace(in.SecretExpires)
+	if in.SecretExpires != "" {
+		if _, err := time.Parse(time.DateOnly, in.SecretExpires); err != nil {
+			return errors.New("secret_expires must be a date: YYYY-MM-DD")
+		}
+	}
 	if !strings.HasPrefix(in.Issuer, "https://") || in.ClientID == "" {
 		return errors.New("issuer (https://...) and client_id are required")
 	}

@@ -107,6 +107,7 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 	}
 	dec := eng.Authorize(principal, rt.Name, policy.Request{Method: req.Method, Path: req.URL.Path, IP: ip, Time: now})
 	if !dec.Allowed {
+		e.counters.countDenied(rt.Org, rt.Name)
 		e.log.Info("access denied", "org", rt.Org, "resource", rt.Name, "user", who,
 			"method", req.Method, "path", req.URL.Path, "client", ip.String(), "policies", dec.Policies, "errors", dec.Errors)
 		if svc.name != "" {

@@ -460,7 +460,7 @@ func (s *Server) deleteProviderIdP(w http.ResponseWriter, r *http.Request, actor
 }
 
 func (s *Server) settings(w http.ResponseWriter, _ *http.Request, _ string) {
-	out := api.Settings{AuthURL: s.cfg.AuthURL, ConsoleURL: s.cfg.ConsoleURL, Server: s.apiURL(), DefaultDomain: s.cfg.DefaultDomain, Version: version.Get()}
+	out := api.Settings{AuthURL: s.cfg.AuthURL, ConsoleURL: s.cfg.ConsoleURL, Server: s.apiURL(), DefaultDomain: s.cfg.DefaultDomain, Version: version.Get(), Email: s.cfg.SMTP != nil}
 	if s.cfg.AuthURL != "" {
 		out.RedirectURI = s.callbackURL()
 	}

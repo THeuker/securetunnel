@@ -72,6 +72,12 @@ type ssoOpts struct {
 
 func newCPWith(t *testing.T, embeddedEdge bool, sso *ssoOpts) *cpEnv {
 	t.Helper()
+	return newCPFull(t, embeddedEdge, sso, nil)
+}
+
+// newCPFull also lets the test change the config before the server opens.
+func newCPFull(t *testing.T, embeddedEdge bool, sso *ssoOpts, configure func(*controlplane.Config)) *cpEnv {
+	t.Helper()
 	dir := t.TempDir()
 	cfg := controlplane.Config{
 		DataDir:     dir,
@@ -92,6 +98,9 @@ func newCPWith(t *testing.T, embeddedEdge bool, sso *ssoOpts) *cpEnv {
 			cfg.ConsoleURL = fmt.Sprintf("https://console.test:%d", sso.edgePort)
 		}
 		edgeHTTPS = fmt.Sprintf("127.0.0.1:%d", sso.edgePort)
+	}
+	if configure != nil {
+		configure(&cfg)
 	}
 	srv, err := controlplane.Open(cfg, testLogger(t))
 	if err != nil {

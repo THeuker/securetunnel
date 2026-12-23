@@ -11,6 +11,24 @@ session_lifetime: 12h
 cert_lifetime: 24h
 token_lifetime: 1h
 
+# Alerts are always on; these are the defaults. Channels (Teams, Slack,
+# webhooks, email) are set up in the console under Notifications.
+# alerts:
+#   offline_after: 5m          # a connector or edge without contact
+#   certificate_warning: 6h    # a certificate this close to expiry
+#   secret_warning_days: 30    # an identity provider secret this close
+# Email channels need an SMTP server. The password comes from password_file
+# or the ST_SMTP_PASSWORD environment variable.
+# smtp:
+#   host: smtp.example.com
+#   port: 587
+#   tls: starttls              # starttls, tls (port 465) or none
+#   from: SecureTunnel <alerts@example.com>
+#   username: alerts@example.com
+#   password_file: /run/secrets/smtp_password
+# Prometheus metrics, without authentication: keep it on a private address.
+# metrics_listen: "127.0.0.1:9100"
+
 edge:
   hostname: edge.example.com
   listen:

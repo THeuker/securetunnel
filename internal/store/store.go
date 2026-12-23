@@ -52,8 +52,11 @@ var schemaV8 string
 //go:embed schema_v9.sql
 var schemaV9 string
 
+//go:embed schema_v10.sql
+var schemaV10 string
+
 // migrations[i] takes the schema from version i to i+1.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10}
 
 var (
 	ErrNotFound = errors.New("not found")
@@ -313,7 +316,8 @@ func (s *Store) CreateOrg(ctx context.Context, slug, name string) (api.Organizat
 }
 
 func (s *Store) ListOrgs(ctx context.Context) ([]api.Organization, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, slug, name, created_at FROM organizations ORDER BY slug")
+	rows, err := s.db.QueryContext(ctx, `SELECT id, slug, name, created_at,
+		(SELECT COUNT(*) FROM alerts a WHERE a.org_id = organizations.id AND a.resolved_at IS NULL) FROM organizations ORDER BY slug`)
 	if err != nil {
 		return nil, err
 	}
@@ -322,7 +326,7 @@ func (s *Store) ListOrgs(ctx context.Context) ([]api.Organization, error) {
 	for rows.Next() {
 		var o api.Organization
 		var c int64
-		if err := rows.Scan(&o.ID, &o.Slug, &o.Name, &c); err != nil {
+		if err := rows.Scan(&o.ID, &o.Slug, &o.Name, &c, &o.OpenAlerts); err != nil {
 			return nil, err
 		}
 		o.CreatedAt = unix(c)
@@ -471,7 +475,7 @@ func (s *Store) GetConnector(ctx context.Context, orgSlug, site, name string) (C
 
 func (s *Store) ListConnectors(ctx context.Context, org api.Organization, site api.Site) ([]api.Connector, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, status, cert_not_after, last_seen, created_at, config_version, config_error, software_version FROM connectors
+		SELECT id, name, status, cert_not_after, last_seen, created_at, config_version, config_error, software_version, tunnels FROM connectors
 		WHERE org_id = ? AND site_id = ? ORDER BY name`, org.ID, site.ID)
 	if err != nil {
 		return nil, err
@@ -480,10 +484,14 @@ func (s *Store) ListConnectors(ctx context.Context, org api.Organization, site a
 	out := []api.Connector{}
 	for rows.Next() {
 		c := api.Connector{Org: org.Slug, Site: site.Name}
-		var notAfter, seen, cv sql.NullInt64
+		var notAfter, seen, cv, tunnels sql.NullInt64
 		var created int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.Status, &notAfter, &seen, &created, &cv, &c.ConfigError, &c.Version); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.Status, &notAfter, &seen, &created, &cv, &c.ConfigError, &c.Version, &tunnels); err != nil {
 			return nil, err
+		}
+		if tunnels.Valid {
+			n := int(tunnels.Int64)
+			c.Tunnels = &n
 		}
 		if cv.Valid {
 			c.ConfigVersion = &cv.Int64
@@ -530,6 +538,7 @@ type AgentReport struct {
 	ConfigVersion int64  // applied; -1 for none yet
 	ConfigError   string // why the newest config was rejected, if it was
 	Version       string // software version
+	Tunnels       *int   // open tunnels to edges; connectors that report them
 }
 
 func (s *Store) TouchConnector(ctx context.Context, id string, rep *AgentReport) error {
@@ -547,6 +556,11 @@ func (s *Store) touch(ctx context.Context, table, id string, rep *AgentReport) e
 	}
 	_, err := s.db.ExecContext(ctx, "UPDATE "+table+" SET last_seen = ?, config_version = ?, config_error = ?, software_version = ? WHERE id = ?",
 		now(), v, rep.ConfigError, rep.Version, id)
+	if err != nil || rep.Tunnels == nil || table != "connectors" {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, "UPDATE connectors SET tunnels = ?, tunnel_seen = CASE WHEN ? > 0 THEN ? ELSE tunnel_seen END WHERE id = ?",
+		*rep.Tunnels, *rep.Tunnels, now(), id)
 	return err
 }
 

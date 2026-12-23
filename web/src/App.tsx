@@ -28,6 +28,8 @@ import { TokensPage } from '@/pages/tokens'
 import { ServiceTokensPage } from '@/pages/service-tokens'
 import { AuditPage } from '@/pages/audit'
 import { EdgesPage } from '@/pages/edges'
+import { AlertsPage } from '@/pages/alerts'
+import { NotificationsPage } from '@/pages/notifications'
 
 // Scope is where a page acts: one organization, or the whole provider.
 export type Scope = { kind: 'org'; org: string; base: string } | { kind: 'provider'; base: '' }
@@ -42,11 +44,13 @@ interface Tab {
 const ORG_TABS: Tab[] = [
   { id: 'resources', label: 'Resources', need: 'viewer', page: ResourcesPage },
   { id: 'sites', label: 'Sites and connectors', need: 'viewer', page: SitesPage },
+  { id: 'alerts', label: 'Alerts', need: 'viewer', page: AlertsPage },
   { id: 'domains', label: 'Domains', need: 'viewer', page: DomainsPage },
   { id: 'policies', label: 'Policies', need: 'viewer', page: PoliciesPage },
   { id: 'users', label: 'Users', need: 'viewer', page: UsersPage },
   { id: 'service-tokens', label: 'Service tokens', need: 'viewer', page: ServiceTokensPage },
   { id: 'sign-in', label: 'Sign-in', need: 'viewer', page: OrgSignInPage },
+  { id: 'notifications', label: 'Notifications', need: 'viewer', page: NotificationsPage },
   { id: 'admins', label: 'Admins', need: 'admin', page: AdminsPage },
   { id: 'tokens', label: 'API tokens', need: 'admin', page: TokensPage },
   { id: 'audit', label: 'Audit log', need: 'viewer', page: AuditPage },
@@ -54,6 +58,8 @@ const ORG_TABS: Tab[] = [
 
 const PROVIDER_TABS: Tab[] = [
   { id: 'edges', label: 'Edges', need: 'viewer', page: EdgesPage },
+  { id: 'alerts', label: 'Alerts', need: 'viewer', page: AlertsPage },
+  { id: 'notifications', label: 'Notifications', need: 'viewer', page: NotificationsPage },
   { id: 'staff', label: 'Staff', need: 'admin', page: AdminsPage },
   { id: 'tokens', label: 'API tokens', need: 'admin', page: TokensPage },
   { id: 'sign-in', label: 'Staff sign-in', need: 'admin', page: ProviderSignInPage },

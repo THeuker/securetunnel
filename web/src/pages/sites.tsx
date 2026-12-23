@@ -3,7 +3,7 @@ import { Plus, Trash2 } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { Connector, EnrollmentToken, Resource, Site } from '@/api/types.gen'
 import type { Scope } from '@/App'
-import { Ago, ConfigState, Confirm, EmptyState, FormPanel, Loadable, NAME_HELP, NAME_PATTERN, PageHeader, SecretPanel, TextField, When } from '@/components/common'
+import { Ago, ConfigState, Confirm, EmptyState, FormPanel, Loadable, NAME_HELP, NAME_PATTERN, PageHeader, SecretPanel, Sub, TextField, When } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api, can, enc, useChange, useGet } from '@/lib/api'
@@ -189,7 +189,12 @@ function SiteBlock({ scope, site }: { scope: Scope; site: Site }) {
                 {cs.map((c) => (
                   <TableRow key={c.name}>
                     <TableCell className="font-medium">{c.name}</TableCell>
-                    <TableCell className={c.status === 'active' ? '' : 'text-destructive'}>{c.status === 'active' ? 'Active' : 'Revoked'}</TableCell>
+                    <TableCell className={c.status === 'active' ? '' : 'text-destructive'}>
+                      {c.status === 'active' ? 'Active' : 'Revoked'}
+                      {c.status === 'active' && c.tunnels !== undefined && (
+                        <Sub className={c.tunnels ? undefined : 'text-destructive'}>{c.tunnels ? `${c.tunnels} tunnel${c.tunnels === 1 ? '' : 's'} to the edge` : 'No tunnel to the edge'}</Sub>
+                      )}
+                    </TableCell>
                     <TableCell>
                       <ConfigState a={c} />
                     </TableCell>

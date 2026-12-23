@@ -44,6 +44,14 @@ export function OrganizationsPage() {
                       <Link to={`/orgs/${enc(o.slug)}/resources`} className="font-medium underline-offset-4 hover:underline">
                         {o.name || o.slug}
                       </Link>
+                      {!!o.open_alerts && (
+                        <Link
+                          to={`/orgs/${enc(o.slug)}/alerts`}
+                          className="ml-2 inline-flex rounded-full bg-destructive px-2 py-0.5 text-xs font-medium text-white focus-visible:ring-[3px] focus-visible:ring-destructive/40 focus-visible:outline-none"
+                        >
+                          {o.open_alerts} open alert{o.open_alerts === 1 ? '' : 's'}
+                        </Link>
+                      )}
                     </TableCell>
                     <TableCell>
                       <Mono>{o.slug}</Mono>

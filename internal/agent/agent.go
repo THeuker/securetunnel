@@ -65,8 +65,17 @@ type Agent struct {
 	cert    atomic.Pointer[tls.Certificate]
 	client  *http.Client
 
-	mu     sync.Mutex
-	report map[string]configReport // by watched path
+	mu      sync.Mutex
+	report  map[string]configReport // by watched path
+	tunnels func() int              // open tunnels, for connectors
+}
+
+// ReportTunnels has each poll tell the control plane how many tunnels to
+// edges are open.
+func (a *Agent) ReportTunnels(f func() int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.tunnels = f
 }
 
 // configReport is what Watch tells the control plane on each poll: the
@@ -395,11 +404,15 @@ func (a *Agent) Poll(ctx context.Context, path string, after int64, wait time.Du
 	q := url.Values{"after": {strconv.FormatInt(after, 10)}, "wait": {strconv.Itoa(int(wait / time.Second))}, "version": {version.Get()}}
 	a.mu.Lock()
 	rep, ok := a.report[path]
+	tunnels := a.tunnels
 	a.mu.Unlock()
 	if ok {
 		q.Set("applied", strconv.FormatInt(rep.applied, 10))
 		if rep.err != "" {
 			q.Set("error", rep.err)
+		}
+		if tunnels != nil {
+			q.Set("tunnels", strconv.Itoa(tunnels()))
 		}
 	}
 	u := a.state.Server + path + "?" + q.Encode()

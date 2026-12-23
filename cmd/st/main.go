@@ -216,6 +216,7 @@ func runServer(args []string) error {
 	defer e.Close()
 	a := e.Addrs()
 	log.Info("embedded edge listening", "https", a.HTTPS, "quic", a.QUIC, "http", a.HTTP)
+	srv.AddMetrics(e.WriteMetrics)
 	srv.WatchEdgeConfig(ctx, e.Apply, func(ctx context.Context) error {
 		return edge.Probe(ctx, e.Addrs().HTTPS, srv.EdgeHostname())
 	})

@@ -160,7 +160,28 @@ The connector only dials out, to the edge on 443; it needs no published ports. E
 - **A site:** Delete site appears once it has no active connectors and no resources. Revoke its connectors and delete or move its resources first.
 - **An organization:** Delete next to its heading, for provider admins, after typing its short name. It removes everything in it, stops its connectors at once and signs its users out. Its audit history stays. It cannot be undone, so make a backup first (see below). Removing its admins' assignments in Entra is up to you or the customer.
 
-## 7. Backups
+## 7. Alerts
+
+The control plane checks every minute for:
+
+- a connector without contact for 5 minutes, or one that keeps in touch but has no tunnel to the edge (outbound 443 blocked);
+- an edge without contact, or the built-in edge failing 3 health checks in a row;
+- a connector that rejected its config;
+- a certificate within 6 hours of expiry that has not renewed;
+- an identity provider's client secret within 30 days of the date in **Secret expires** on the Sign-in page. Entra shows that date under Certificates & secrets; fill it in when you create or renew the secret.
+
+Open alerts are on the Alerts tab of the organization and of Provider, and as a count on the Organizations overview. Each alert notifies once when it opens and once when it resolves.
+
+Add channels under **Notifications**. Provider channels get every organization's alerts; an organization's admins can add their own channels, which get only theirs and must be public https addresses. **Send test** checks a channel; its last result is shown.
+
+- **Microsoft Teams:** in the Teams channel, open Workflows, choose **Post to a channel when a webhook request is received**, and paste the URL it gives. Alerts arrive as cards with a link to the console.
+- **Slack:** an incoming webhook URL.
+- **Webhook:** JSON to your PSA or tooling: `{"event":"alert.opened","alert":{...}}`, `alert.resolved` or `alert.test`. It is signed: `X-St-Signature` is `sha256=` and the hex HMAC-SHA256, keyed with the secret shown once when you add the channel, of `X-St-Timestamp`, a dot and the body.
+- **Email:** set up `smtp:` in `server.yaml` first (see the comments there); put the password in a file and mount it, or set `ST_SMTP_PASSWORD`.
+
+For Prometheus, set `metrics_listen: "127.0.0.1:9100"` (or a private address your Prometheus reaches) and scrape `/metrics`: organizations, connectors and edges by state, open alerts by kind, certificate expiry, and requests and denials per resource on the built-in edge. It has no authentication, so never expose it.
+
+## 8. Backups
 
 The database holds everything, including the CA and signing keys. A backup is a consistent copy, taken while the server runs:
 
@@ -180,7 +201,7 @@ docker compose up -d
 
 `restore` checks the backup and moves the current database aside (`securetunnel.db.before-restore-...`) instead of deleting it. ACME certificates are not in the backup; the edge requests them again.
 
-## 8. Upgrades
+## 9. Upgrades
 
 1. Read the release notes, and take a backup.
 2. Set the new version, for example `ST_VERSION=0.2` in a `.env` file next to `docker-compose.yml`, then run `docker compose pull && docker compose up -d`.
@@ -188,7 +209,7 @@ docker compose up -d
 
 The database schema only migrates forward. To go back to an older release, restore the backup you took before upgrading. Connectors and remote edges keep working across a control plane upgrade; upgrade them afterwards by replacing the binary and restarting the service, or for a connector in Docker, by changing the image tag and recreating the container. Ones too old to report their config show Not reported.
 
-## 9. When something is wrong
+## 10. When something is wrong
 
 | Symptom | Where to look |
 | --- | --- |
@@ -197,6 +218,8 @@ The database schema only migrates forward. To go back to an older release, resto
 | A connector does not connect | Its logs; port 9443 for config, 443 for tunnels; the clock on its machine |
 | A connector container is unhealthy or restarting | `docker logs` of it: no tunnel to the edge (443 out), or it could not enroll because the token was used or expired (1 hour), or the server or pin is wrong. Remove the volume and start again with a new token |
 | A connector is Behind | It cannot reach `cp.example.com:9443`, or it is stopped |
+| Connector without a tunnel | It reaches the control plane but not the edge: outbound 443 (TCP and UDP) is blocked, or `edge.example.com` resolves wrong |
+| A notification channel failed | Its last error is under Notifications. Teams: the workflow was deleted or turned off. Organization channels refuse private addresses and redirects |
 | A connector Rejected the latest | The reason is in the console; usually a target outside its allowlist or a bad address |
 | Sign-in loops or fails | The redirect URI at the identity provider, and `auth_url` / `console_url` matching DNS |
 

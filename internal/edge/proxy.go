@@ -102,6 +102,9 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		e.serveStream(w, req, rt)
 		return
 	}
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	w = rec
+	defer func() { e.counters.countHTTP(rt.Org, rt.Name, rec.status) }()
 	if rt.Access == "sso" {
 		var ok bool
 		if req, ok = e.authorize(w, req, rt); !ok {
@@ -109,6 +112,7 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 	} else if ap, _ := addrOf(req.RemoteAddr); !rt.allows(ap.Addr()) {
 		e.log.Info("access denied: address not allowed", "route", rt.displayName(), "client", req.RemoteAddr)
+		e.counters.countDenied(rt.Org, rt.Name)
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}

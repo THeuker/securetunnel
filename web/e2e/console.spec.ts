@@ -32,8 +32,8 @@ test('staff land on the organizations and can open one', async ({ page }) => {
 })
 
 test('every page loads for staff', async ({ page }) => {
-  const org = ['resources', 'sites', 'domains', 'policies', 'users', 'service-tokens', 'sign-in', 'admins', 'tokens', 'audit']
-  const provider = ['edges', 'staff', 'tokens', 'sign-in', 'audit']
+  const org = ['resources', 'sites', 'alerts', 'domains', 'policies', 'users', 'service-tokens', 'sign-in', 'notifications', 'admins', 'tokens', 'audit']
+  const provider = ['edges', 'alerts', 'notifications', 'staff', 'tokens', 'sign-in', 'audit']
   for (const p of [...org.map((t) => `/orgs/acme/${t}`), ...provider.map((t) => `/provider/${t}`)]) {
     await page.goto(`${as.staff}/#${p}`)
     await expect(page.locator('main h2').first()).toBeVisible()
@@ -102,6 +102,9 @@ test('viewers only read', async ({ page }) => {
   await expect(page.getByRole('link', { name: 'Admins' })).toHaveCount(0)
   await expect(page.getByRole('link', { name: 'Provider' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /Edit|Rename/ })).toHaveCount(0)
+  await page.goto(`${as.viewer}/#/orgs/acme/notifications`)
+  await expect(page.getByRole('heading', { name: 'Notifications' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Add channel|Send test/ })).toHaveCount(0)
   // Another organization's pages send them back to their own.
   await page.goto(`${as.viewer}/#/orgs/globex/resources`)
   await expect(page).toHaveURL(/#\/orgs\/acme\/resources$/)
@@ -345,4 +348,72 @@ test('organization admins rename their organization; only provider admins delete
   await expect(page.getByRole('heading', { name: 'Organizations' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'acme' })).toBeVisible()
   await expect(page.getByText('E2E Doomed Inc.')).toHaveCount(0)
+})
+
+test('open alerts show on the overview and lead to the alerts page', async ({ page }) => {
+  await page.goto(`${as.staff}/#/`)
+  await page.getByRole('link', { name: '1 open alert' }).click()
+  await expect(page).toHaveURL(/#\/orgs\/acme\/alerts$/)
+  const open = page.getByRole('region', { name: 'Open' })
+  await expect(open.getByRole('row').filter({ hasText: 'Sign-in secret expiring' })).toContainText('Sign-in for acme')
+  await open.getByRole('link', { name: 'Go to the page' }).click()
+  await expect(page).toHaveURL(/#\/orgs\/acme\/sign-in$/)
+  await expect(page.getByText('Secret expires')).toBeVisible()
+
+  // Staff see every organization's, with the organization.
+  await page.goto(`${as.staff}/#/provider/alerts`)
+  await expect(page.getByRole('region', { name: 'Open' }).getByRole('row').filter({ hasText: 'Sign-in secret expiring' })).toContainText('acme')
+  // Organizations without alerts get no count.
+  await page.goto(`${as.staff}/#/`)
+  await expect(page.getByRole('row').filter({ hasText: 'Globex' })).not.toContainText('alert')
+})
+
+test('provider channels are tested, and a webhook shows its signing secret once', async ({ page }) => {
+  await page.goto(`${as.staff}/#/provider/notifications`)
+  const noc = page.getByRole('row').filter({ hasText: 'NOC' })
+  await expect(noc).toContainText('Slack')
+  await expect(noc).toContainText('Sent')
+  await noc.getByRole('button', { name: 'Send a test to NOC' }).click()
+  await expect(noc.getByRole('status')).toHaveText('Test sent')
+
+  await page.getByRole('button', { name: 'Add channel' }).click()
+  await page.getByLabel('Name').fill('e2e-psa')
+  await page.getByLabel('Type').click()
+  await page.getByRole('option', { name: 'Webhook' }).click()
+  await page.getByLabel('Webhook URL').fill('http://127.0.0.1:9/hook')
+  await page.getByLabel('Certificate about to expire').uncheck()
+  await page.getByRole('button', { name: 'Add channel' }).last().click()
+  const secret = page.getByRole('region', { name: 'Signing secret for e2e-psa' })
+  await expect(secret.locator('code')).toHaveText(/^[0-9a-f]{64}$/)
+  await secret.getByRole('button', { name: 'Done' }).click()
+  await expect(secret).toHaveCount(0)
+  const row = page.getByRole('row').filter({ hasText: 'e2e-psa' })
+  await expect(row).toContainText('127.0.0.1:9')
+  await expect(row).toContainText('Connector offline, Connector without a tunnel, Edge offline, Config rejected, Sign-in secret expiring')
+  await expect(row).not.toContainText('Certificate')
+  await row.getByRole('button', { name: 'Delete e2e-psa' }).click()
+  await page.getByRole('button', { name: 'Delete channel' }).click()
+  await expect(row).toHaveCount(0)
+})
+
+test('organization admins add their own channels', async ({ page }) => {
+  await page.goto(`${as.admin}/#/orgs/acme/notifications`)
+  await expect(page.getByText('No channels yet')).toBeVisible()
+  await page.getByRole('button', { name: 'Add channel' }).click()
+  // The server has no mail set up, so email is not offered.
+  await page.getByLabel('Type').click()
+  await expect(page.getByRole('option')).toHaveText(['Microsoft Teams', 'Slack', 'Webhook'])
+  await page.keyboard.press('Escape')
+  await expect(page.getByText('It must be a public https address.')).toBeVisible()
+  await page.getByLabel('Name').fill('IT team')
+  await page.getByLabel('Webhook URL').fill('https://example.invalid/workflows/abc')
+  await page.getByRole('button', { name: 'Add channel' }).last().click()
+  const row = page.getByRole('row').filter({ hasText: 'IT team' })
+  await expect(row).toContainText('Microsoft Teams')
+  await expect(row).toContainText('example.invalid')
+  await expect(row).not.toContainText('abc')
+  await expect(row).toContainText('All')
+  await row.getByRole('button', { name: 'Delete IT team' }).click()
+  await page.getByRole('button', { name: 'Delete channel' }).click()
+  await expect(row).toHaveCount(0)
 })

@@ -86,6 +86,8 @@ function IdentityProviderPage({ path, title, description, missing, uris }: { pat
                   </dd>
                   <dt className="font-medium text-muted-foreground">Client secret</dt>
                   <dd>{p.client_secret_set ? 'Stored, never shown' : 'None (public client)'}</dd>
+                  <dt className="font-medium text-muted-foreground">Secret expires</dt>
+                  <dd>{p.secret_expires || <span className="text-muted-foreground">Not entered</span>}</dd>
                   <dt className="font-medium text-muted-foreground">Extra scopes</dt>
                   <dd>{p.scopes?.length ? p.scopes.join(', ') : 'None'}</dd>
                   <dt className="font-medium text-muted-foreground">Groups claim</dt>
@@ -129,6 +131,7 @@ function EditIdentityProvider({ path, current, onClose }: { path: string; curren
     secret: '',
     scopes: current?.scopes?.join(', ') ?? '',
     groups_claim: current?.groups_claim ?? '',
+    secret_expires: current?.secret_expires ?? '',
   })
   const save = useChange((p: IdentityProvider) => api('PUT', path, p), [path])
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value })
@@ -144,6 +147,7 @@ function EditIdentityProvider({ path, current, onClose }: { path: string; curren
         if (v.secret) p.client_secret = v.secret
         if (v.scopes) p.scopes = list(v.scopes)
         if (v.groups_claim) p.groups_claim = v.groups_claim
+        if (v.secret_expires) p.secret_expires = v.secret_expires
         save.mutate(p, { onSuccess: onClose })
       }}
     >
@@ -160,6 +164,14 @@ function EditIdentityProvider({ path, current, onClose }: { path: string; curren
       />
       <TextField id="idp-scopes" label="Extra scopes" placeholder="groups" value={v.scopes} onChange={set('scopes')} />
       <TextField id="idp-groups" label="Groups claim" placeholder="groups" value={v.groups_claim} onChange={set('groups_claim')} />
+      <TextField
+        id="idp-expires"
+        label="Secret expires"
+        type="date"
+        help="As the provider shows it, such as Entra under Certificates & secrets. An alert opens 30 days before."
+        value={v.secret_expires}
+        onChange={set('secret_expires')}
+      />
     </FormPanel>
   )
 }

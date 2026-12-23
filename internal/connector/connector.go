@@ -201,6 +201,11 @@ func New(cfg Config, log *slog.Logger) (*Connector, error) {
 		agent:   ag,
 		dialer:  net.Dialer{Timeout: cfg.DialTimeout, KeepAlive: 30 * time.Second},
 	}
+	if ag != nil {
+		// The control plane alerts when a connector keeps polling but has
+		// no tunnel to an edge.
+		ag.ReportTunnels(func() int { return int(c.tunnels.Load()) })
+	}
 	al := &allowlist{version: -1, targets: map[string]bool{}}
 	for _, a := range cfg.Allow {
 		al.targets[normalize(a)] = true

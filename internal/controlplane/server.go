@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"time"
 
 	"github.com/THeuker/securetunnel/internal/api"
+	"github.com/THeuker/securetunnel/internal/notify"
 	"github.com/THeuker/securetunnel/internal/pki"
 	"github.com/THeuker/securetunnel/internal/policy"
 	"github.com/THeuker/securetunnel/internal/store"
@@ -65,6 +67,20 @@ type Config struct {
 	// installs with a single organization: it lets one organization take
 	// hostnames under another's domain.
 	AllowUnverifiedHostnames bool `yaml:"allow_unverified_hostnames"`
+	// Alerts sets when alerts open.
+	Alerts AlertConfig `yaml:"alerts"`
+	// SMTP is the mail server for email notifications; without it there
+	// are none.
+	SMTP *notify.SMTP `yaml:"smtp"`
+	// MetricsListen serves Prometheus metrics on this address, without
+	// sign-in, such as 127.0.0.1:9100. Off when empty.
+	MetricsListen string `yaml:"metrics_listen"`
+	// AllowPrivateWebhooks lets organization webhooks reach private and
+	// local addresses. Tests set it.
+	AllowPrivateWebhooks bool `yaml:"-"`
+	// MaxPollWait shortens agents' long polls, so they report more often.
+	// Tests set it.
+	MaxPollWait time.Duration `yaml:"-"`
 	// HTTPClient talks to identity providers. Tests swap it.
 	HTTPClient *http.Client `yaml:"-"`
 	// Resolver looks up domain verification records. Tests swap it.
@@ -103,6 +119,12 @@ func (c *Config) setDefaults() error {
 	}
 	if c.Resolver == nil {
 		c.Resolver = net.DefaultResolver
+	}
+	c.Alerts.setDefaults()
+	if c.SMTP != nil {
+		if err := c.SMTP.Setup(); err != nil {
+			return err
+		}
 	}
 	c.DefaultDomain = strings.ToLower(strings.Trim(c.DefaultDomain, "."))
 	if c.DefaultDomain != "" && !validDomain(c.DefaultDomain, 1) {
@@ -148,10 +170,15 @@ type Server struct {
 	consoleHost string
 	providers   providerCache
 	stop        chan struct{}
+	alerts      alerter
+	sender      *notify.Sender
+	metrics     *http.Server
 
-	httpSrv *http.Server
-	mu      sync.Mutex
-	addr    string
+	httpSrv      *http.Server
+	mu           sync.Mutex
+	addr         string
+	metricsAddr  string
+	extraMetrics []func(io.Writer)
 	// AdminTokenFile is where the bootstrap admin token was written, if it
 	// was created on this start.
 	AdminTokenFile string
@@ -192,6 +219,7 @@ func Open(cfg Config, log *slog.Logger) (*Server, error) {
 		return nil, err
 	}
 	s.notify = newNotifier(v)
+	s.sender = notify.NewSender(cfg.SMTP, cfg.AllowPrivateWebhooks)
 	return s, nil
 }
 
@@ -393,6 +421,10 @@ func (s *Server) Start() error {
 		}
 	}()
 	go s.purgeLoop()
+	s.startAlerts()
+	if err := s.startMetrics(); err != nil {
+		return err
+	}
 	s.log.Info("control plane listening", "addr", s.addr)
 	return nil
 }
@@ -434,6 +466,10 @@ func (s *Server) Close() error {
 	if s.httpSrv != nil {
 		s.httpSrv.Close()
 	}
+	if s.metrics != nil {
+		s.metrics.Close()
+	}
+	s.alerts.wg.Wait()
 	return s.store.Close()
 }
 
@@ -561,6 +597,12 @@ func (b *builtinEdge) start(probe func(context.Context) error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.running, b.since, b.probe = true, time.Now().UTC(), probe
+}
+
+func (b *builtinEdge) isRunning() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.running
 }
 
 func (b *builtinEdge) stop() {

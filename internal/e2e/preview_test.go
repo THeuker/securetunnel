@@ -70,6 +70,13 @@ func TestConsolePreview(t *testing.T) {
 	cp.mustCall("POST", "/v1/orgs/acme/tokens", api.APIToken{Name: "terraform", Role: "operator", TTL: "2160h"}, nil, 201)
 	cp.mustCall("POST", "/v1/tokens", api.APIToken{Name: "backup-job", Role: "viewer"}, nil, 201)
 
+	// An alert: acme's sign-in secret expires soon, and a channel heard it.
+	hooks := newHookRecorder(t)
+	cp.mustCall("POST", "/v1/channels", api.Channel{Name: "NOC", Type: "slack", Target: hooks.srv.URL + "/slack"}, nil, 201)
+	cp.mustCall("PUT", "/v1/orgs/acme/identity-provider", api.IdentityProvider{Issuer: s.idp.Issuer, ClientID: s.idp.ClientID, ClientSecret: s.idp.ClientSecret,
+		SecretExpires: time.Now().AddDate(0, 0, 12).Format(time.DateOnly)}, nil, 200)
+	cp.checkAlerts()
+
 	// A user who signed in to a resource, so the users page has a row.
 	s.idp.SetUser(oidctest.User{Subject: "u-1", Email: "dana@acme.test", EmailVerified: true, Name: "Dana", Groups: []string{"ops", "staff"}})
 	fetch(t, ssoBrowser(t, cp, s.idp, edgeAddr, true), s.app("wiki.acme.test")+"/")

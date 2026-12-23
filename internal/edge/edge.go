@@ -40,9 +40,10 @@ type Addrs struct {
 
 // Edge serves browsers and connectors.
 type Edge struct {
-	cfg Config
-	log *slog.Logger
-	reg *registry
+	cfg      Config
+	log      *slog.Logger
+	reg      *registry
+	counters counters
 
 	connectorCAs *x509.CertPool
 	browserTLS   *tls.Config

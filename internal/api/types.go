@@ -20,6 +20,8 @@ type Organization struct {
 	Slug      string    `json:"slug"`
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"created_at"`
+	// OpenAlerts counts its open alerts, in the list of organizations.
+	OpenAlerts int `json:"open_alerts,omitempty"`
 }
 
 type Site struct {
@@ -38,6 +40,9 @@ type Connector struct {
 	CertNotAfter time.Time  `json:"cert_not_after,omitzero"`
 	LastSeen     *time.Time `json:"last_seen,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
+	// Tunnels is how many tunnels to edges it had at its last report;
+	// connectors from before v0.1.5 do not report it.
+	Tunnels *int `json:"tunnels,omitempty"`
 	AgentStatus
 }
 
@@ -221,6 +226,8 @@ type Settings struct {
 	// Version is the control plane's, so the console can name the matching
 	// image in a connector's docker command.
 	Version string `json:"version,omitempty"`
+	// Email says whether the server can send email, for email channels.
+	Email bool `json:"email,omitempty"`
 }
 
 // CLITokenRequest redeems a console sign-in for "st admin login".
@@ -296,8 +303,12 @@ type IdentityProvider struct {
 	RedirectURI  string   `json:"redirect_uri,omitempty"` // to register at the provider
 	// ConsoleRedirectURI is also to register, for admins who sign in to
 	// the console with this provider.
-	ConsoleRedirectURI string    `json:"console_redirect_uri,omitempty"`
-	CreatedAt          time.Time `json:"created_at,omitzero"`
+	ConsoleRedirectURI string `json:"console_redirect_uri,omitempty"`
+	// SecretExpires is when the client secret expires (YYYY-MM-DD), as
+	// the admin read it at the provider; OIDC does not tell. An alert
+	// opens 30 days before.
+	SecretExpires string    `json:"secret_expires,omitempty"`
+	CreatedAt     time.Time `json:"created_at,omitzero"`
 }
 
 type User struct {
@@ -547,4 +558,64 @@ type OrgContents struct {
 
 func (c OrgContents) String() string {
 	return fmt.Sprintf("%d sites, %d connectors, %d resources, %d users, %d admins", c.Sites, c.Connectors, c.Resources, c.Users, c.Admins)
+}
+
+// Alert kinds.
+const (
+	AlertConnectorOffline  = "connector.offline"
+	AlertConnectorNoTunnel = "connector.no_tunnel"
+	AlertEdgeOffline       = "edge.offline"
+	AlertConfigRejected    = "config.rejected"
+	AlertCertExpiring      = "certificate.expiring"
+	AlertSecretExpiring    = "secret.expiring"
+)
+
+// AlertKinds are every kind, in the order the console offers them.
+var AlertKinds = []string{AlertConnectorOffline, AlertConnectorNoTunnel, AlertEdgeOffline, AlertConfigRejected, AlertCertExpiring, AlertSecretExpiring}
+
+// Alert is something wrong that the control plane noticed. It is open until
+// ResolvedAt. Org is empty for the provider's own: edges and staff sign-in.
+type Alert struct {
+	ID      int64  `json:"id"`
+	Org     string `json:"org,omitempty"`
+	Kind    string `json:"kind"`
+	Subject string `json:"subject"`
+	Label   string `json:"label"`
+	Detail  string `json:"detail,omitempty"`
+	// Link is the console page about it, such as /orgs/acme/sites.
+	Link       string     `json:"link,omitempty"`
+	OpenedAt   time.Time  `json:"opened_at"`
+	ResolvedAt *time.Time `json:"resolved_at,omitempty"`
+}
+
+// Channel types.
+const (
+	ChannelTeams   = "teams"
+	ChannelSlack   = "slack"
+	ChannelWebhook = "webhook"
+	ChannelEmail   = "email"
+)
+
+// Channel is where alerts go. Target is the webhook URL or the email
+// addresses; it is only sent, never read back, apart from Hint. Secret is
+// the signing key of a generic webhook, returned once when it is created.
+type Channel struct {
+	ID          string     `json:"id"`
+	Org         string     `json:"org,omitempty"`
+	Name        string     `json:"name"`
+	Type        string     `json:"type"`
+	Target      string     `json:"target,omitempty"`
+	Hint        string     `json:"hint,omitempty"`
+	Kinds       []string   `json:"kinds,omitempty"` // empty: every kind
+	Secret      string     `json:"secret,omitempty"`
+	LastOK      *time.Time `json:"last_ok,omitempty"`
+	LastError   string     `json:"last_error,omitempty"`
+	LastErrorAt *time.Time `json:"last_error_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+// ChannelTest is the result of sending a test notification.
+type ChannelTest struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
 }

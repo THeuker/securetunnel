@@ -34,6 +34,7 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 - **Signed allowlists:** each connector's allowlist is derived from its site's resources and signed with the control plane's Ed25519 key; the connector rejects anything unsigned, for another site, or older than what it has.
 - **Revocation:** revoking a connector or edge refuses its renewal and pushes its certificate serials to edges, which drop its tunnels at once.
 - **Editing and cleaning up:** resources are edited in place (target, site, hostname or port, access rules) and take effect without an outage; their name and type stay fixed, because policies name resources. An organization's display name can change; its short name cannot. Empty sites can be deleted. Provider admins can delete an organization with everything in it: its connectors' certificates are revoked and its users' sessions stay refused, so nothing of it works again, even if a new organization takes the same short name. Its audit history is kept.
+- **Alerts and monitoring:** connectors offline or without a tunnel, edges down, rejected configs, certificates that did not renew and identity provider secrets about to expire. Alerts open and resolve on their own, show in the console, and notify Microsoft Teams (Workflows), Slack, signed JSON webhooks or email, once each way. Provider channels hear every organization; organizations can add their own, which may only reach public https addresses. An optional Prometheus endpoint exposes the same state and per-resource request counts.
 - **Remote edges:** `st edge enroll` and `state_dir` run more edges against one control plane. Connectors dial one edge, the control plane's by default, so a remote edge serves only the hostnames whose DNS points at it, for connectors set to dial it.
 - **Single sign-on (OIDC):** HTTP resources default to `access: sso`. Each organization brings its own OpenID Connect provider (Entra ID, Google, Okta, Keycloak, authentik, ...). Users sign in once on a central login host and are let into every app of that organization they are allowed to use; rules are any of `allow_emails`, `allow_domains` and `allow_groups` (empty means every signed-in user of the organization).
 - **Verified hostnames:** an organization can only publish hostnames under a domain it proved it controls with a DNS TXT record, or under its own `<org>.<default_domain>`. No two organizations can hold overlapping domains.
@@ -204,7 +205,7 @@ The JSON quoting above is for PowerShell 7; in Git Bash, set `MSYS_NO_PATHCONV=1
 | `GET/POST /v1/orgs/{org}/domains`, `POST .../domains/{name}/verify`, `DELETE .../domains/{name}` | Domains for resource hostnames, verified by DNS TXT record |
 | `GET /v1/orgs/{org}/audit`, `GET /v1/audit` | Audit log, newest first (`?limit=`) |
 | `GET /v1/edges`, `POST /v1/edges/enrollment-tokens`, `DELETE /v1/edges/{name}` | Edges |
-| `GET/PUT/DELETE /v1/orgs/{org}/identity-provider` | The organization's OIDC provider (`issuer`, `client_id`, `client_secret`, optional `scopes`, `groups_claim`); reads return the `redirect_uri` to register and never the secret |
+| `GET/PUT/DELETE /v1/orgs/{org}/identity-provider` | The organization's OIDC provider (`issuer`, `client_id`, `client_secret`, optional `scopes`, `groups_claim`, `secret_expires` as YYYY-MM-DD); reads return the `redirect_uri` to register and never the secret |
 | `GET /v1/orgs/{org}/users` | Users who have signed in |
 | `DELETE /v1/orgs/{org}/users/{id}/sessions` | Sign a user out everywhere |
 | `GET /v1/policy-schema` | The Cedar schema policies are checked against |
@@ -215,6 +216,9 @@ The JSON quoting above is for PowerShell 7; in Git Bash, set `MSYS_NO_PATHCONV=1
 | `GET/POST /v1/tokens`, `DELETE /v1/tokens/{id}` | Provider-wide API tokens (`name`, `role`, optional `ttl`) |
 | `GET/POST /v1/orgs/{org}/tokens`, `DELETE .../tokens/{id}` | An organization's API tokens |
 | `GET/PUT/DELETE /v1/provider/identity-provider` | The MSP's own identity provider, for staff sign-in |
+| `GET /v1/alerts`, `GET /v1/orgs/{org}/alerts` | Alerts, open first (`?limit=`); the provider's include every organization's |
+| `GET/POST /v1/channels`, `DELETE /v1/channels/{id}`, `POST .../{id}/test` | Provider notification channels (`name`, `type`: `teams`, `slack`, `webhook` or `email`, `target`, optional `kinds`); a webhook's signing `secret` is returned once |
+| `GET/POST /v1/orgs/{org}/channels`, `DELETE .../channels/{id}`, `POST .../{id}/test` | An organization's channels; webhooks must be public https |
 
 Each route needs a scope and a least role:
 
@@ -450,6 +454,7 @@ For a real deployment, see `examples/edge.yaml` (ACME on a public VPS) and `exam
 | `internal/oidc` | OIDC relying party, JWT signing and verification, and a fake provider for tests |
 | `internal/api` | JSON types shared by the API, CLI and agents; allowlist signing |
 | `internal/pki` | CA, identities, certificate requests |
+| `internal/notify` | Alert notifications: Teams, Slack, signed webhooks, email; the guard that keeps organization webhooks off private addresses |
 | `internal/e2e` | End-to-end tests |
 | `internal/version` | The build's version |
 | `examples` | Example configs |

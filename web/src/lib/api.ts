@@ -55,9 +55,10 @@ export const queryClient = new QueryClient({
 })
 
 // useGet reads a path; a null path waits.
-export function useGet<T>(path: string | null, opts: { orNull404?: boolean } = {}) {
+export function useGet<T>(path: string | null, opts: { orNull404?: boolean; refetchInterval?: number } = {}) {
   return useQuery<T>({
     queryKey: ['GET', path],
+    refetchInterval: opts.refetchInterval,
     enabled: path !== null,
     queryFn: async () => {
       try {
