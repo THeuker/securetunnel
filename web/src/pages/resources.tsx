@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { ArrowRight, Plus, Trash2 } from 'lucide-react'
+import { ArrowRight, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useQueries } from '@tanstack/react-query'
 import type { Connector, Resource, ServiceToken, Site } from '@/api/types.gen'
 import type { Scope } from '@/App'
@@ -39,7 +39,8 @@ export function ResourcesPage({ scope }: { scope: Scope }) {
     const c = connectors[i]?.data
     live[s.name] = c ? (c ?? []).filter((x) => x.status === 'active').length : undefined
   })
-  const [adding, setAdding] = useState(false)
+  // The form shows for a new resource (null) or one being edited.
+  const [form, setForm] = useState<Resource | null | undefined>(undefined)
   const [fresh, setFresh] = useState('')
   const del = useChange((name: string) => api('DELETE', `${scope.base}/resources/${enc(name)}`), [`${scope.base}/resources`])
   const edit = can(me, 'operator')
@@ -48,21 +49,23 @@ export function ResourcesPage({ scope }: { scope: Scope }) {
   return (
     <>
       <PageHeader title="Resources" description="What the edges publish, and where each request goes.">
-        {edit && !adding && (
-          <Button variant="outline" disabled={!sites.data?.length} onClick={() => setAdding(true)}>
+        {edit && form === undefined && (
+          <Button variant="outline" disabled={!sites.data?.length} onClick={() => setForm(null)}>
             <Plus />
             Add resource
           </Button>
         )}
       </PageHeader>
-      {adding && (
-        <AddResource
+      {form !== undefined && (
+        <ResourceForm
+          key={form?.name ?? ''}
           scope={scope}
           sites={sites.data ?? []}
-          onClose={() => setAdding(false)}
-          onAdded={(n) => {
+          existing={form ?? undefined}
+          onClose={() => setForm(undefined)}
+          onSaved={(n) => {
             setFresh(n)
-            setAdding(false)
+            setForm(undefined)
           }}
         />
       )}
@@ -135,7 +138,19 @@ export function ResourcesPage({ scope }: { scope: Scope }) {
                           <Sub>{sub}</Sub>
                         </TableCell>
                         {edit && (
-                          <TableCell className="text-right">
+                          <TableCell className="text-right whitespace-nowrap">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Edit ${r.name}`}
+                              onClick={() => {
+                                setForm(r)
+                                window.scrollTo({ top: 0 })
+                              }}
+                            >
+                              <Pencil />
+                              Edit
+                            </Button>
                             <Confirm
                               title={`Delete ${r.name}?`}
                               description="The edges stop serving it within a second. You can add it again later."
@@ -162,53 +177,87 @@ export function ResourcesPage({ scope }: { scope: Scope }) {
   )
 }
 
-function AddResource({ scope, sites, onClose, onAdded }: { scope: Scope & { kind: 'org' } | Scope; sites: Site[]; onClose: () => void; onAdded: (name: string) => void }) {
+// ResourceForm adds a resource or, given one, edits it. A resource keeps its
+// name and type: policies refer to it by name, and the type decides whether
+// it has a hostname or a port.
+function ResourceForm({
+  scope,
+  sites,
+  existing,
+  onClose,
+  onSaved,
+}: {
+  scope: Scope
+  sites: Site[]
+  existing?: Resource
+  onClose: () => void
+  onSaved: (name: string) => void
+}) {
   const { settings } = useSession()
   const org = scope.kind === 'org' ? scope.org : ''
+  const e = existing
+  const join = (l?: string[] | null) => (l ?? []).join(', ')
   const [v, setV] = useState({
-    type: 'http',
-    name: '',
-    hostname: '',
-    listen_port: '',
-    site: sites[0]?.name ?? '',
-    target: '',
-    scheme: 'http',
-    access: 'sso',
-    emails: '',
-    domains: '',
-    groups: '',
-    tokens: '',
-    ips: '',
-    policyOnly: false,
+    type: e?.type === 'tcp' ? 'tcp' : 'http',
+    name: e?.name ?? '',
+    hostname: e?.hostname ?? '',
+    listen_port: e?.listen_port ? String(e.listen_port) : '',
+    site: e?.site ?? sites[0]?.name ?? '',
+    target: e?.target ?? '',
+    scheme: e?.scheme === 'https' ? 'https' : 'http',
+    access: e?.access === 'public' ? 'public' : 'sso',
+    emails: join(e?.allow_emails),
+    domains: join(e?.allow_domains),
+    groups: join(e?.allow_groups),
+    tokens: join(e?.allow_service_tokens),
+    ips: join(e?.allow_ips),
+    policyOnly: e?.policy_only ?? false,
   })
   const tokens = useGet<ServiceToken[]>(`${scope.base}/service-tokens`)
   const tokenNames = (tokens.data ?? []).map((t) => t.name)
-  const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value })
-  const add = useChange((r: Resource) => api('POST', `${scope.base}/resources`, r), [`${scope.base}/resources`])
+  const set = (k: keyof typeof v) => (ev: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: ev.target.value })
+  const save = useChange(
+    (r: Resource) => (e ? api('PUT', `${scope.base}/resources/${enc(e.name)}`, r) : api('POST', `${scope.base}/resources`, r)),
+    [`${scope.base}/resources`],
+  )
   const http = v.type === 'http'
   const sso = v.access === 'sso'
   const named = http || sso // has a hostname; a public TCP resource has a port
   const dd = settings.default_domain
+  const siteOptions: [string, string][] = sites.map((s) => [s.name, s.name])
+  if (e && !sites.some((s) => s.name === e.site)) siteOptions.unshift([e.site, e.site])
   return (
     <FormPanel
-      title="Add a resource"
-      submit="Add resource"
-      pending={add.isPending}
-      error={add.error}
+      title={e ? `Edit ${e.name}` : 'Add a resource'}
+      submit={e ? 'Save changes' : 'Add resource'}
+      pending={save.isPending}
+      error={save.error}
       onCancel={onClose}
       onSubmit={() => {
-        const r: Resource = { name: v.name, type: v.type, site: v.site, target: v.target, access: v.access }
-        if (named) r.hostname = v.hostname.toLowerCase()
+        // Start from the resource as it is, so settings this form does not
+        // show, such as the TLS server name, are kept.
+        const r: Resource = { ...(e ?? {}), name: v.name, type: v.type, site: v.site, target: v.target, access: v.access }
+        Object.assign(r, { hostname: '', listen_port: 0, allow_emails: [], allow_domains: [], allow_groups: [], allow_service_tokens: [], allow_ips: [], policy_only: false })
+        if (named) r.hostname = v.hostname.trim().toLowerCase()
         else r.listen_port = Number(v.listen_port)
         if (http) r.scheme = v.scheme
         if (!sso) r.allow_ips = list(v.ips)
         else if (v.policyOnly) r.policy_only = true
         else Object.assign(r, { allow_emails: list(v.emails), allow_domains: list(v.domains), allow_groups: list(v.groups), allow_service_tokens: list(v.tokens) })
-        add.mutate(r, { onSuccess: () => onAdded(v.name) })
+        save.mutate(r, { onSuccess: () => onSaved(v.name) })
       }}
     >
-      <SelectField id="res-type" label="Type" value={v.type} onChange={(type) => setV({ ...v, type })} options={[['http', 'HTTP'], ['tcp', 'TCP: SSH, RDP, databases']]} />
-      <TextField id="res-name" label="Name" required pattern={NAME_PATTERN} help={NAME_HELP} placeholder="wiki" value={v.name} onChange={set('name')} autoFocus />
+      {e ? (
+        <>
+          <TextField id="res-type" label="Type" value={http ? 'HTTP' : 'TCP'} readOnly disabled help="Fixed. For another type, add a new resource." />
+          <TextField id="res-name" label="Name" value={v.name} readOnly disabled help="Fixed: policies refer to it by name." />
+        </>
+      ) : (
+        <>
+          <SelectField id="res-type" label="Type" value={v.type} onChange={(type) => setV({ ...v, type })} options={[['http', 'HTTP'], ['tcp', 'TCP: SSH, RDP, databases']]} />
+          <TextField id="res-name" label="Name" required pattern={NAME_PATTERN} help={NAME_HELP} placeholder="wiki" value={v.name} onChange={set('name')} autoFocus />
+        </>
+      )}
       {named ? (
         <TextField
           id="res-hostname"
@@ -218,11 +267,12 @@ function AddResource({ scope, sites, onClose, onAdded }: { scope: Scope & { kind
           help={(dd ? `Under ${org}.${dd}, or a verified domain.` : 'Under a verified domain.') + (http ? '' : ' Users connect with st access tcp.')}
           value={v.hostname}
           onChange={set('hostname')}
+          autoFocus={!!e}
         />
       ) : (
-        <TextField id="res-port" label="Port on the edges" type="number" required min={1} max={65535} inputMode="numeric" value={v.listen_port} onChange={set('listen_port')} />
+        <TextField id="res-port" label="Port on the edges" type="number" required min={1} max={65535} inputMode="numeric" value={v.listen_port} onChange={set('listen_port')} autoFocus={!!e} />
       )}
-      <SelectField id="res-site" label="Site" value={v.site} onChange={(site) => setV({ ...v, site })} options={sites.map((s) => [s.name, s.name])} />
+      <SelectField id="res-site" label="Site" value={v.site} onChange={(site) => setV({ ...v, site })} options={siteOptions} />
       <TextField id="res-target" label="Target in the site" required placeholder="10.0.0.5:8080" help="host:port, as the connector reaches it." value={v.target} onChange={set('target')} />
       {http && <SelectField id="res-scheme" label="Target speaks" value={v.scheme} onChange={(scheme) => setV({ ...v, scheme })} options={[['http', 'HTTP'], ['https', 'HTTPS']]} />}
       <SelectField
@@ -261,6 +311,9 @@ function AddResource({ scope, sites, onClose, onAdded }: { scope: Scope & { kind
             Only policies decide (no built-in rule)
           </Label>
         </div>
+      )}
+      {e && (e.hostname ?? '') !== (named ? v.hostname.trim().toLowerCase() : '') && e.hostname && (
+        <p className="col-span-full text-sm text-muted-foreground">Signed-in users sign in again on the new hostname. Links to {e.hostname} stop working.</p>
       )}
     </FormPanel>
   )

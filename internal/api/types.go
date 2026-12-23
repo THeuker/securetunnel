@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -532,4 +533,18 @@ func (s SignedAllowlist) Verify(pub ed25519.PublicKey) (Allowlist, error) {
 		return Allowlist{}, err
 	}
 	return a, nil
+}
+
+// OrgContents counts what an organization holds: the console shows it
+// before the organization is deleted.
+type OrgContents struct {
+	Sites      int `json:"sites"`
+	Connectors int `json:"connectors"` // active ones
+	Resources  int `json:"resources"`
+	Users      int `json:"users"`
+	Admins     int `json:"admins"`
+}
+
+func (c OrgContents) String() string {
+	return fmt.Sprintf("%d sites, %d connectors, %d resources, %d users, %d admins", c.Sites, c.Connectors, c.Resources, c.Users, c.Admins)
 }

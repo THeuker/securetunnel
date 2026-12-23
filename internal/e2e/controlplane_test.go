@@ -200,6 +200,28 @@ func (c *cpEnv) enrollConnector(org, site, name string, e *edge.Edge) (*connecto
 	if st.Org != org || st.Site != site || st.Name != name {
 		c.t.Fatalf("enrolled as %+v", st)
 	}
+	connectorDirs.Store(c.t.Name()+"/"+org+"/"+site+"/"+name, dir)
+	conn, stop := c.runConnector(dir, e)
+	eventually(c.t, "connector "+name+" online", func() bool { return len(e.Connectors(org, site)) > 0 })
+	return conn, stop
+}
+
+// connectorDirs remembers each enrolled connector's state, by test and name.
+var connectorDirs sync.Map
+
+// restartConnector runs an enrolled connector again from its state, without
+// waiting for it to be accepted.
+func (c *cpEnv) restartConnector(org, site, name string, e *edge.Edge) (*connector.Connector, func()) {
+	c.t.Helper()
+	dir, ok := connectorDirs.Load(c.t.Name()[:strings.Index(c.t.Name()+"/", "/")] + "/" + org + "/" + site + "/" + name)
+	if !ok {
+		c.t.Fatalf("no connector %s/%s/%s", org, site, name)
+	}
+	return c.runConnector(dir.(string), e)
+}
+
+func (c *cpEnv) runConnector(dir string, e *edge.Edge) (*connector.Connector, func()) {
+	c.t.Helper()
 	conn, err := connector.New(connector.Config{
 		StateDir:    dir,
 		Edge:        e.Addrs().HTTPS,
@@ -214,9 +236,9 @@ func (c *cpEnv) enrollConnector(org, site, name string, e *edge.Edge) (*connecto
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = conn.Run(ctx); close(done) }()
-	stop := func() { cancel(); <-done }
+	var once sync.Once
+	stop := func() { once.Do(func() { cancel(); <-done }) }
 	c.t.Cleanup(stop)
-	eventually(c.t, "connector "+name+" online", func() bool { return len(e.Connectors(org, site)) > 0 })
 	return conn, stop
 }
 

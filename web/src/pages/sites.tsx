@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { Plus } from 'lucide-react'
-import type { Connector, EnrollmentToken, Site } from '@/api/types.gen'
+import { Plus, Trash2 } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
+import type { Connector, EnrollmentToken, Resource, Site } from '@/api/types.gen'
 import type { Scope } from '@/App'
 import { Ago, ConfigState, Confirm, EmptyState, FormPanel, Loadable, NAME_HELP, NAME_PATTERN, PageHeader, SecretPanel, TextField, When } from '@/components/common'
 import { Button } from '@/components/ui/button'
@@ -81,7 +82,18 @@ function SiteBlock({ scope, site }: { scope: Scope; site: Site }) {
   const [token, setToken] = useState<EnrollmentToken | null>(null)
   const create = useChange((n: string) => api<EnrollmentToken>('POST', `${path}/enrollment-tokens`, { name: n }), [])
   const revoke = useChange((n: string) => api('DELETE', `${path}/connectors/${enc(n)}`), [`${path}/connectors`])
+  const resources = useGet<Resource[]>(`${scope.base}/resources`)
+  const qc = useQueryClient()
   const edit = can(me, 'operator')
+  // A site can go once nothing uses it: no active connector, no resource.
+  const empty = conns.isSuccess && resources.isSuccess && !conns.data?.some((c) => c.status === 'active') && !resources.data?.some((r) => r.site === site.name)
+  const remove = async () => {
+    await api('DELETE', path)
+    // Drop it from the list first, so nothing asks for its connectors again.
+    const key = ['GET', `${scope.base}/sites`]
+    qc.setQueryData<Site[]>(key, (old) => old?.filter((s) => s.name !== site.name))
+    await qc.invalidateQueries({ queryKey: key, exact: true })
+  }
   return (
     <section aria-labelledby={`site-${site.name}`}>
       <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
@@ -92,10 +104,25 @@ function SiteBlock({ scope, site }: { scope: Scope; site: Site }) {
           <p className="text-xs text-muted-foreground">Added {absolute(site.created_at)}</p>
         </div>
         {edit && !enrolling && (
-          <Button variant="outline" size="sm" onClick={() => setEnrolling(true)}>
-            <Plus />
-            New connector
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {empty && (
+              <Confirm
+                title={`Delete ${site.name}?`}
+                description="Nothing uses this site. Its revoked connectors are removed with it, and their certificates stay revoked."
+                confirm="Delete site"
+                onConfirm={remove}
+              >
+                <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" aria-label={`Delete site ${site.name}`}>
+                  <Trash2 />
+                  Delete site
+                </Button>
+              </Confirm>
+            )}
+            <Button variant="outline" size="sm" onClick={() => setEnrolling(true)}>
+              <Plus />
+              New connector
+            </Button>
+          </div>
         )}
       </div>
       {enrolling && (

@@ -211,6 +211,14 @@ export interface Settings {
   version?: string
 }
 
+export interface OrgContents {
+  sites: number
+  connectors: number
+  resources: number
+  users: number
+  admins: number
+}
+
 export interface Error {
   error: string
 }

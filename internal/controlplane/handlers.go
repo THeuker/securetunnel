@@ -87,13 +87,18 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 
 	// One organization: provider staff, or the organization's own admins.
 	route("GET /v1/orgs/{org}", scopeOrg, v, s.getOrg)
+	route("PATCH /v1/orgs/{org}", scopeOrg, o, s.renameOrg)
+	route("DELETE /v1/orgs/{org}", scopeProvider, a, s.deleteOrg)
+	route("GET /v1/orgs/{org}/contents", scopeOrg, v, s.orgContents)
 	route("GET /v1/orgs/{org}/sites", scopeOrg, v, s.listSites)
 	route("POST /v1/orgs/{org}/sites", scopeOrg, o, s.createSite)
+	route("DELETE /v1/orgs/{org}/sites/{site}", scopeOrg, o, s.deleteSite)
 	route("POST /v1/orgs/{org}/sites/{site}/enrollment-tokens", scopeOrg, o, s.createConnectorToken)
 	route("GET /v1/orgs/{org}/sites/{site}/connectors", scopeOrg, v, s.listConnectors)
 	route("DELETE /v1/orgs/{org}/sites/{site}/connectors/{name}", scopeOrg, o, s.revokeConnector)
 	route("GET /v1/orgs/{org}/resources", scopeOrg, v, s.listResources)
 	route("POST /v1/orgs/{org}/resources", scopeOrg, o, s.createResource)
+	route("PUT /v1/orgs/{org}/resources/{name}", scopeOrg, o, s.updateResource)
 	route("DELETE /v1/orgs/{org}/resources/{name}", scopeOrg, o, s.deleteResource)
 	route("GET /v1/orgs/{org}/audit", scopeOrg, v, s.listOrgAudit)
 	route("GET /v1/orgs/{org}/identity-provider", scopeOrg, v, s.getIdP)
@@ -351,6 +356,90 @@ func (s *Server) revokeConnector(w http.ResponseWriter, r *http.Request, actor s
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// renameOrg changes an organization's display name; its short name stays.
+func (s *Server) renameOrg(w http.ResponseWriter, r *http.Request, actor string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" || len(in.Name) > 200 {
+		writeErr(w, http.StatusBadRequest, "name must be 1 to 200 characters")
+		return
+	}
+	if in.Name != o.Name {
+		if err := s.store.RenameOrg(r.Context(), o, in.Name); err != nil {
+			storeErr(w, err, "organization")
+			return
+		}
+		s.audit(r.Context(), actor, o.ID, "org.update", o.Slug, "name "+orNone(o.Name)+" -> "+in.Name)
+	}
+	o.Name = in.Name
+	writeJSON(w, http.StatusOK, o)
+}
+
+// orgContents counts what an organization holds, for the console's warning
+// before it is deleted.
+func (s *Server) orgContents(w http.ResponseWriter, r *http.Request, _ string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	c, err := s.store.CountOrg(r.Context(), o)
+	if err != nil {
+		storeErr(w, err, "organization")
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+// deleteOrg deletes an organization and everything in it. Its connectors'
+// certificates are revoked and its sessions ended, so nothing of it works
+// again, even if a new organization takes the same short name.
+func (s *Server) deleteOrg(w http.ResponseWriter, r *http.Request, actor string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	c, err := s.store.DeleteOrg(r.Context(), o)
+	if err != nil {
+		storeErr(w, err, "organization")
+		return
+	}
+	s.audit(r.Context(), actor, "", "org.delete", o.Slug, orNone(o.Name)+": "+c.String())
+	s.changed(r.Context())
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteSite deletes an empty site.
+func (s *Server) deleteSite(w http.ResponseWriter, r *http.Request, actor string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	name := r.PathValue("site")
+	err := s.store.DeleteSite(r.Context(), o, name)
+	var inUse *store.SiteInUseError
+	if errors.As(err, &inUse) {
+		writeErr(w, http.StatusConflict, inUse.Error())
+		return
+	}
+	if err != nil {
+		storeErr(w, err, "site")
+		return
+	}
+	s.audit(r.Context(), actor, o.ID, "site.delete", name, "")
+	s.changed(r.Context())
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) listEdges(w http.ResponseWriter, r *http.Request, _ string) {
 	list, err := s.store.ListEdges(r.Context())
 	if err != nil {
@@ -552,33 +641,8 @@ func (s *Server) createResource(w http.ResponseWriter, r *http.Request, actor st
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := validateResource(&in); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if in.Access == "sso" && s.cfg.AuthURL == "" {
-		writeErr(w, http.StatusBadRequest, `access "sso" needs auth_url in the server config; use "public" or set it`)
-		return
-	}
-	if h := strings.ToLower(in.Hostname); h != "" && (h == strings.ToLower(hostOnly(strings.TrimPrefix(s.cfg.AuthURL, "https://"))) || h == s.consoleHost) {
-		writeErr(w, http.StatusBadRequest, "hostname is the login or console host")
-		return
-	}
-	if in.Hostname != "" {
-		in.Hostname = strings.ToLower(in.Hostname)
-		why, err := s.hostnameAllowed(r.Context(), o, in.Hostname)
-		if err != nil {
-			storeErr(w, err, "domain")
-			return
-		}
-		if why != "" {
-			writeErr(w, http.StatusForbidden, why)
-			return
-		}
-	}
-	st, err := s.store.GetSite(r.Context(), o, in.Site)
-	if err != nil {
-		storeErr(w, err, "site")
+	st, ok := s.checkResource(w, r, o, &in, "")
+	if !ok {
 		return
 	}
 	res, err := s.store.CreateResource(r.Context(), o, st, in)
@@ -589,6 +653,129 @@ func (s *Server) createResource(w http.ResponseWriter, r *http.Request, actor st
 	s.audit(r.Context(), actor, o.ID, "resource.create", res.Name, res.Type+" "+res.Hostname+" -> "+st.Name+" "+res.Target)
 	s.changed(r.Context())
 	writeJSON(w, http.StatusCreated, res)
+}
+
+// checkResource validates a resource to create or, with oldHost set to its
+// current hostname, to update, and finds its site. On failure it has
+// written the response.
+func (s *Server) checkResource(w http.ResponseWriter, r *http.Request, o api.Organization, in *api.Resource, oldHost string) (api.Site, bool) {
+	if err := validateResource(in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return api.Site{}, false
+	}
+	if in.Access == "sso" && s.cfg.AuthURL == "" {
+		writeErr(w, http.StatusBadRequest, `access "sso" needs auth_url in the server config; use "public" or set it`)
+		return api.Site{}, false
+	}
+	if h := strings.ToLower(in.Hostname); h != "" && (h == strings.ToLower(hostOnly(strings.TrimPrefix(s.cfg.AuthURL, "https://"))) || h == s.consoleHost) {
+		writeErr(w, http.StatusBadRequest, "hostname is the login or console host")
+		return api.Site{}, false
+	}
+	// A hostname the resource already has stays allowed, even if its
+	// domain was removed since: editing other fields must not break.
+	if in.Hostname != "" && in.Hostname != oldHost {
+		why, err := s.hostnameAllowed(r.Context(), o, in.Hostname)
+		if err != nil {
+			storeErr(w, err, "domain")
+			return api.Site{}, false
+		}
+		if why != "" {
+			writeErr(w, http.StatusForbidden, why)
+			return api.Site{}, false
+		}
+	}
+	st, err := s.store.GetSite(r.Context(), o, in.Site)
+	if err != nil {
+		storeErr(w, err, "site")
+		return api.Site{}, false
+	}
+	return st, true
+}
+
+// updateResource changes a resource in place. Its name and type stay:
+// policies name resources, and the type decides between hostname and port.
+func (s *Server) updateResource(w http.ResponseWriter, r *http.Request, actor string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	old, err := s.store.GetResource(r.Context(), o, r.PathValue("name"))
+	if err != nil {
+		storeErr(w, err, "resource")
+		return
+	}
+	var in api.Resource
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if in.Name != "" && in.Name != old.Name {
+		writeErr(w, http.StatusBadRequest, "a resource cannot be renamed: policies refer to it by name; add a new one instead")
+		return
+	}
+	if in.Type != "" && in.Type != old.Type {
+		writeErr(w, http.StatusBadRequest, "a resource cannot change type; add a new one instead")
+		return
+	}
+	in.Name, in.Type = old.Name, old.Type
+	in.Hostname = strings.ToLower(in.Hostname)
+	st, ok := s.checkResource(w, r, o, &in, old.Hostname)
+	if !ok {
+		return
+	}
+	res, err := s.store.UpdateResource(r.Context(), o, st, in)
+	if err != nil {
+		storeErr(w, err, "resource (hostname or listen port)")
+		return
+	}
+	changes := resourceChanges(old, res)
+	if changes == "" {
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	s.audit(r.Context(), actor, o.ID, "resource.update", res.Name, changes)
+	s.changed(r.Context())
+	writeJSON(w, http.StatusOK, res)
+}
+
+// resourceChanges says what an update changed, for the audit log.
+func resourceChanges(a, b api.Resource) string {
+	var out []string
+	add := func(field, from, to string) {
+		if from != to {
+			out = append(out, field+" "+orNone(from)+" -> "+orNone(to))
+		}
+	}
+	list := func(v []string) string { return strings.Join(v, ",") }
+	add("site", a.Site, b.Site)
+	add("hostname", a.Hostname, b.Hostname)
+	add("port", portString(a.ListenPort), portString(b.ListenPort))
+	add("target", a.Target, b.Target)
+	add("scheme", a.Scheme, b.Scheme)
+	add("server_name", a.ServerName, b.ServerName)
+	add("insecure_skip_verify", strconv.FormatBool(a.InsecureSkipVerify), strconv.FormatBool(b.InsecureSkipVerify))
+	add("access", a.Access, b.Access)
+	add("policy_only", strconv.FormatBool(a.PolicyOnly), strconv.FormatBool(b.PolicyOnly))
+	add("emails", list(a.AllowEmails), list(b.AllowEmails))
+	add("domains", list(a.AllowDomains), list(b.AllowDomains))
+	add("groups", list(a.AllowGroups), list(b.AllowGroups))
+	add("service_tokens", list(a.AllowServiceTokens), list(b.AllowServiceTokens))
+	add("ips", list(a.AllowIPs), list(b.AllowIPs))
+	return strings.Join(out, "; ")
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "(none)"
+	}
+	return s
+}
+
+func portString(p int) string {
+	if p == 0 {
+		return ""
+	}
+	return strconv.Itoa(p)
 }
 
 func (s *Server) deleteResource(w http.ResponseWriter, r *http.Request, actor string) {

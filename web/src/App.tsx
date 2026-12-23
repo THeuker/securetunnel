@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { can, isStaff, roleLabel, useGet, enc } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { cn } from '@/lib/utils'
+import { OrgActions } from '@/components/org-actions'
 import { OrganizationsPage } from '@/pages/organizations'
 import { ResourcesPage } from '@/pages/resources'
 import { SitesPage } from '@/pages/sites'
@@ -219,7 +220,12 @@ function OrgArea() {
         tabs={tabs}
         base={`/orgs/${enc(org)}`}
         label="Organization"
-        side={isStaff(me) ? <OrgSwitcher org={org} tab={current.id} /> : undefined}
+        side={
+          <div className="flex flex-wrap items-center gap-4">
+            <OrgActions org={org} name={name} />
+            {isStaff(me) && <OrgSwitcher org={org} tab={current.id} />}
+          </div>
+        }
       />
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
         <Page key={org + '/' + current.id} scope={{ kind: 'org', org, base: `/orgs/${enc(org)}` }} />

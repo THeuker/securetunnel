@@ -153,6 +153,13 @@ What it can reach, the targets of its resources:
 
 The connector only dials out, to the edge on 443; it needs no published ports. Each connector on a host needs its own name and volume. To upgrade, pull the new image and recreate the container (`docker compose pull && docker compose up -d`); the volume keeps it enrolled. To enroll it again, remove the volume and use a new token. The volume holds the connector's private key: anyone who copies it can act as that connector until you revoke it in the console.
 
+### Changing and removing
+
+- **A resource:** Edit on its row changes the target, site, hostname or port, and who gets in, within a second and without an outage. After a hostname change, users sign in again on the new one. The name and the type (HTTP or TCP) stay; for another, add a new resource.
+- **An organization's name:** Rename next to its heading changes the display name. The short name stays: it is in hostnames and connector certificates.
+- **A site:** Delete site appears once it has no active connectors and no resources. Revoke its connectors and delete or move its resources first.
+- **An organization:** Delete next to its heading, for provider admins, after typing its short name. It removes everything in it, stops its connectors at once and signs its users out. Its audit history stays. It cannot be undone, so make a backup first (see below). Removing its admins' assignments in Entra is up to you or the customer.
+
 ## 7. Backups
 
 The database holds everything, including the CA and signing keys. A backup is a consistent copy, taken while the server runs:

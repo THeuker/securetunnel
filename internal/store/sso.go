@@ -160,9 +160,12 @@ func (s *Store) RevokeUserSessions(ctx context.Context, org api.Organization, us
 	return res.RowsAffected()
 }
 
-// RevokedSessions lists unexpired revoked session IDs, for edges.
+// RevokedSessions lists unexpired revoked session IDs, for edges: signed
+// out or revoked, or of a deleted organization.
 func (s *Store) RevokedSessions(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id FROM sessions WHERE revoked = 1 AND expires_at > ? ORDER BY id", now())
+	t := now()
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM sessions WHERE revoked = 1 AND expires_at > ?
+		UNION SELECT id FROM ended_sessions WHERE expires_at > ? ORDER BY id`, t, t)
 	if err != nil {
 		return nil, err
 	}
