@@ -382,6 +382,10 @@ export function Confirm({
         <form
           onSubmit={async (e) => {
             e.preventDefault()
+            // The dialog is in a portal, but React still bubbles its submit
+            // to a form the trigger sits in, such as the policy editor's,
+            // which would save what is being deleted.
+            e.stopPropagation()
             if (!ready) return
             setBusy(true)
             setError(null)

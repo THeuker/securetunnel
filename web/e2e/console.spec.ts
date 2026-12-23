@@ -78,6 +78,8 @@ test('enrolling a connector shows the commands once', async ({ page }) => {
 
 test('text from the API is shown as text, never as markup', async ({ page }) => {
   const evil = '<img src=x onerror="window.__pwned=1">'
+  const calls: string[] = []
+  page.on('request', (r) => r.url().endsWith('/policies/e2e-escape') && calls.push(r.method()))
   await page.goto(`${as.admin}/#/orgs/acme/policies/+new`)
   await page.getByLabel('Name', { exact: true }).fill('e2e-escape')
   await page.getByLabel('Description').fill(evil)
@@ -88,6 +90,8 @@ test('text from the API is shown as text, never as markup', async ({ page }) => 
   await page.getByRole('button', { name: 'Delete', exact: true }).click()
   await page.getByRole('button', { name: 'Delete policy' }).click()
   await expect(page.getByRole('link', { name: /e2e-escape/ })).toHaveCount(0)
+  // Confirming the delete in its dialog must not also save the editor.
+  expect(calls).toEqual(['PUT', 'DELETE'])
 })
 
 test('viewers only read', async ({ page }) => {

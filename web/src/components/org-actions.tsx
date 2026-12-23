@@ -48,6 +48,7 @@ function Rename({ org, name }: { org: string; name: string }) {
           className="grid gap-4"
           onSubmit={(e) => {
             e.preventDefault()
+            e.stopPropagation()
             save.mutate(value.trim(), { onSuccess: () => setOpen(false) })
           }}
         >
