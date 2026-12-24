@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/THeuker/securetunnel/internal/api"
+	"github.com/THeuker/securetunnel/internal/notify"
 	"github.com/THeuker/securetunnel/internal/oidc"
 	"github.com/THeuker/securetunnel/internal/pki"
 	"github.com/THeuker/securetunnel/internal/policy"
@@ -418,16 +419,71 @@ type cachedProvider struct {
 	prov *oidc.Provider
 }
 
+// identityProvider returns the settings to sign in to an organization with,
+// or with orgID "" for staff. An organization without its own that is set to
+// use staff sign-in gets the provider's. own says the organization entered
+// them itself.
+func (s *Server) identityProvider(ctx context.Context, orgID string) (idp api.IdentityProvider, own bool, err error) {
+	if orgID != "" {
+		idp, err = s.store.IdentityProvider(ctx, orgID)
+		if !errors.Is(err, store.ErrNotFound) {
+			return idp, true, err
+		}
+		org, oerr := s.store.GetOrgByID(ctx, orgID)
+		if oerr != nil || !org.StaffSignIn {
+			return idp, true, err
+		}
+	}
+	idp, err = s.store.ProviderIdentityProvider(ctx)
+	return idp, false, err
+}
+
+// idpClient is the HTTP client for an identity provider. Ones that
+// organizations enter themselves are kept off private addresses.
+func (s *Server) idpClient(own bool) *http.Client {
+	if own && !s.cfg.AllowPrivateIdentityProviders {
+		return s.guarded
+	}
+	return s.cfg.HTTPClient
+}
+
+// warnPrivateProviders says at start which organizations cannot sign in
+// because their identity provider is on a private address, which releases
+// before 0.1.6 allowed.
+func (s *Server) warnPrivateProviders() {
+	if s.cfg.AllowPrivateIdentityProviders {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	orgs, err := s.store.ListOrgs(ctx)
+	if err != nil {
+		return
+	}
+	for _, o := range orgs {
+		idp, err := s.store.IdentityProvider(ctx, o.ID)
+		if err != nil {
+			continue
+		}
+		u, err := url.Parse(idp.Issuer)
+		if err != nil {
+			continue
+		}
+		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", u.Hostname())
+		if err != nil {
+			continue
+		}
+		if slices.ContainsFunc(addrs, notify.Blocked) {
+			s.log.Warn("sign-in is refused: this organization's identity provider is on a private address; if you trust it, set allow_private_identity_providers: true in the server config",
+				"org", o.Slug, "issuer", idp.Issuer)
+		}
+	}
+}
+
 // provider returns an organization's OIDC provider, or with orgID "" the
 // provider's own, for staff.
 func (s *Server) provider(ctx context.Context, orgID string) (*oidc.Provider, error) {
-	var idp api.IdentityProvider
-	var err error
-	if orgID == "" {
-		idp, err = s.store.ProviderIdentityProvider(ctx)
-	} else {
-		idp, err = s.store.IdentityProvider(ctx, orgID)
-	}
+	idp, own, err := s.identityProvider(ctx, orgID)
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +496,7 @@ func (s *Server) provider(ctx context.Context, orgID string) (*oidc.Provider, er
 	}
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	p, err := oidc.Discover(dctx, s.cfg.HTTPClient, cfg)
+	p, err := oidc.Discover(dctx, s.idpClient(own), cfg)
 	if err != nil {
 		return nil, err
 	}

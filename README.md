@@ -28,6 +28,7 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 - **Admin API** (JSON over HTTPS, bearer token) and **`st admin`**, a thin client for it. Organizations, sites, resources (HTTP and TCP), connectors, edges, enrollment tokens and an audit log.
 - **Admin roles and console sign-in:** MSP staff sign in with the MSP's own identity provider and act in every organization; customer admins sign in with their organization's provider and see only that organization. Roles are viewer, operator and admin, and API tokens carry a scope and a role. Every action is audited under the person's name, so customers see what MSP staff changed. `st admin login` signs the CLI in through the browser.
 - **Web console** on the console host: organizations, resources, sites and connector enrollment, domains with their TXT records, Cedar policies with a dry run, users, sign-in setup, admins, API tokens, edges and the audit log, each shown or offered according to the person's role. It is a React app built with Vite, embedded in the binary and served under a strict Content Security Policy with Trusted Types; there is no Node server.
+- **Setup in the browser:** with one domain (`domain` in `server.yaml`, or `ST_DOMAIN` without a file) every address has a default. `st server setup-link` prints a one-time link to a wizard that connects the identity provider and makes the first person who signs in a staff admin. The same command repairs staff sign-in later. A tour and a checklist help with the first network and app. See [the pilot guide](docs/pilot.md#quick-setup) and `deploy/install.sh`.
 - **Enrollment:** a one-time token (1 hour by default) plus the control plane's CA pin. The connector or edge generates its key locally and sends only a certificate request; the pin protects the first contact. A connector can also enroll on its first start (`st connector -state-dir DIR` with `ST_ENROLL_TOKEN`), so one `docker run` both enrolls and runs it; the console offers that command and a Compose file.
 - **Short-lived certificates:** 24 hours by default, renewed at two thirds of their lifetime over mutual TLS, and hot-swapped without dropping tunnels.
 - **Live config:** edges and connectors long-poll the control plane. Resources added, changed or removed take effect in about a second, TCP listeners open and close, and nothing restarts. The last config is cached on disk, so edges and connectors keep working while the control plane is down.
@@ -109,7 +110,7 @@ cd web; npm ci; npm run build
 go test ./internal/api -run TypeScript -update
 ```
 
-To look at the console with sample data, start the preview server, then open `http://127.0.0.1:8700` (provider staff), `:8701` (an organization admin) or `:8702` (an organization viewer):
+To look at the console with sample data, start the preview server, then open `http://127.0.0.1:8700` (provider staff), `:8701` (an organization admin) or `:8702` (an organization viewer). `:8704` to `:8706` are new servers to set up; `/preview/link` on them gives a setup link and what to enter:
 
 ```powershell
 $env:ST_CONSOLE_PREVIEW = "8700"; go test ./internal/e2e -run ConsolePreview -timeout 0 -v
@@ -241,6 +242,10 @@ Resources take `access`: `sso`, the default, or `public`. With `sso` they take t
    ```
 
 3. Create HTTP resources without `"access":"public"`, optionally limited, for example `"allow_groups":["engineering"]` (with Entra ID, group claims are object IDs unless you configure otherwise).
+
+The control plane refuses an organization's identity provider on a private or local address, unless `allow_private_identity_providers: true` is set. The provider's own (staff sign-in) may be private.
+
+An organization without its own identity provider can use staff sign-in: `PUT /v1/orgs/{org}/staff-sign-in` with `{"enabled":true}`, for provider admins. Setup does this for the provider's own organization. Never do it for a customer: everyone who can sign in as staff can then sign in there.
 
 ### Admins, the console and roles
 

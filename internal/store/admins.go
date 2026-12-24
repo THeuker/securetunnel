@@ -30,7 +30,7 @@ func (s *Store) AddAdmin(ctx context.Context, org *api.Organization, email, role
 	return a, mapErr(err)
 }
 
-const adminCols = `a.id, COALESCE(o.slug, ''), a.email, a.role, a.name, a.subject != '', a.created_at, a.last_login`
+const adminCols = `a.id, COALESCE(o.slug, ''), a.email, a.role, a.name, a.subject != '', a.created_at, a.last_login, a.tour_seen`
 
 func (s *Store) scanAdmins(ctx context.Context, where string, args ...any) ([]api.Admin, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+adminCols+" FROM admins a LEFT JOIN organizations o ON o.id = a.org_id WHERE "+where+" ORDER BY a.email", args...)
@@ -43,7 +43,7 @@ func (s *Store) scanAdmins(ctx context.Context, where string, args ...any) ([]ap
 		var a api.Admin
 		var created int64
 		var last sql.NullInt64
-		if err := rows.Scan(&a.ID, &a.Org, &a.Email, &a.Role, &a.Name, &a.Bound, &created, &last); err != nil {
+		if err := rows.Scan(&a.ID, &a.Org, &a.Email, &a.Role, &a.Name, &a.Bound, &created, &last, &a.TourSeen); err != nil {
 			return nil, err
 		}
 		a.CreatedAt = unix(created)
@@ -333,12 +333,14 @@ type ConsoleLogin struct {
 	OrgID, Nonce, Verifier string
 	CLIPort                int
 	CLIState, CLIChallenge string
+	// Setup finishes setup: whoever signs in becomes a staff admin.
+	Setup bool
 }
 
 func (s *Store) SaveConsoleLogin(ctx context.Context, state, browser string, l ConsoleLogin, ttl time.Duration) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO console_logins (state_hash, browser_hash, org_id, nonce, verifier, cli_port, cli_state, cli_challenge, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, hashSecret(state), hashSecret(browser), sql.NullString{String: l.OrgID, Valid: l.OrgID != ""},
-		l.Nonce, l.Verifier, l.CLIPort, l.CLIState, l.CLIChallenge, unix(now()).Add(ttl).Unix())
+	_, err := s.db.ExecContext(ctx, `INSERT INTO console_logins (state_hash, browser_hash, org_id, nonce, verifier, cli_port, cli_state, cli_challenge, setup, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, hashSecret(state), hashSecret(browser), sql.NullString{String: l.OrgID, Valid: l.OrgID != ""},
+		l.Nonce, l.Verifier, l.CLIPort, l.CLIState, l.CLIChallenge, l.Setup, unix(now()).Add(ttl).Unix())
 	return err
 }
 
@@ -348,8 +350,8 @@ func (s *Store) TakeConsoleLogin(ctx context.Context, state, browser string) (Co
 	var bh string
 	var org sql.NullString
 	err := s.db.QueryRowContext(ctx, `DELETE FROM console_logins WHERE state_hash = ? AND expires_at > ?
-		RETURNING browser_hash, org_id, nonce, verifier, cli_port, cli_state, cli_challenge`, hashSecret(state), now()).
-		Scan(&bh, &org, &l.Nonce, &l.Verifier, &l.CLIPort, &l.CLIState, &l.CLIChallenge)
+		RETURNING browser_hash, org_id, nonce, verifier, cli_port, cli_state, cli_challenge, setup`, hashSecret(state), now()).
+		Scan(&bh, &org, &l.Nonce, &l.Verifier, &l.CLIPort, &l.CLIState, &l.CLIChallenge, &l.Setup)
 	if err != nil {
 		return l, mapErr(err)
 	}

@@ -200,3 +200,22 @@
     background: color-mix(in oklab, var(--primary) 22%, transparent);
   }
 }
+
+/* A native progress bar in the theme's colors, for setup. */
+.progress {
+  appearance: none;
+  height: 0.375rem;
+  overflow: hidden;
+  border: 0;
+  border-radius: 999px;
+  background: var(--secondary);
+}
+.progress::-webkit-progress-bar {
+  background: var(--secondary);
+}
+.progress::-webkit-progress-value {
+  background: var(--primary);
+}
+.progress::-moz-progress-bar {
+  background: var(--primary);
+}

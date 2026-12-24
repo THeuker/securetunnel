@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/THeuker/securetunnel/internal/api"
+	"github.com/THeuker/securetunnel/internal/notify"
 	"github.com/THeuker/securetunnel/internal/oidc"
 	"github.com/THeuker/securetunnel/internal/pki"
 	"github.com/THeuker/securetunnel/internal/policy"
@@ -64,12 +65,15 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	// Anyone signed in.
 	route("GET /v1/me", scopeAny, v, s.whoami)
 	route("POST /v1/me/tokens", scopeAny, v, s.createPersonalToken)
+	route("POST /v1/me/tour", scopeAny, v, s.tourSeen)
 	route("GET /v1/policy-schema", scopeAny, v, s.policySchema)
 	route("GET /v1/settings", scopeAny, v, s.settings)
 	route("GET /v1/orgs", scopeAny, v, s.listOrgs)
 
 	// Provider staff.
 	route("POST /v1/orgs", scopeProvider, a, s.createOrg)
+	route("PATCH /v1/instance", scopeProvider, a, s.updateInstance)
+	route("GET /v1/checklist", scopeProvider, v, s.checklist)
 	route("GET /v1/audit", scopeProvider, v, s.listAudit)
 	route("GET /v1/edges", scopeProvider, v, s.listEdges)
 	route("POST /v1/edges/enrollment-tokens", scopeProvider, a, s.createEdgeToken)
@@ -88,6 +92,7 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	// One organization: provider staff, or the organization's own admins.
 	route("GET /v1/orgs/{org}", scopeOrg, v, s.getOrg)
 	route("PATCH /v1/orgs/{org}", scopeOrg, o, s.renameOrg)
+	route("PUT /v1/orgs/{org}/staff-sign-in", scopeProvider, a, s.setStaffSignIn)
 	route("DELETE /v1/orgs/{org}", scopeProvider, a, s.deleteOrg)
 	route("GET /v1/orgs/{org}/contents", scopeOrg, v, s.orgContents)
 	route("GET /v1/orgs/{org}/sites", scopeOrg, v, s.listSites)
@@ -226,6 +231,10 @@ func (s *Server) createOrg(w http.ResponseWriter, r *http.Request, actor string)
 	}
 	if !pki.ValidName(in.Slug) {
 		writeErr(w, http.StatusBadRequest, "slug must be lowercase letters, digits and dashes, up to 63 characters")
+		return
+	}
+	if s.reservedSlug(in.Slug) {
+		writeErr(w, http.StatusBadRequest, reservedMsg(in.Slug))
 		return
 	}
 	if in.Name == "" {
@@ -1023,12 +1032,12 @@ func (s *Server) getIdP(w http.ResponseWriter, r *http.Request, _ string) {
 	if !ok {
 		return
 	}
-	p, err := s.store.IdentityProvider(r.Context(), o.ID)
+	p, own, err := s.identityProvider(r.Context(), o.ID)
 	if err != nil {
 		storeErr(w, err, "identity provider")
 		return
 	}
-	p.ClientSecret = ""
+	p.ClientSecret, p.Staff = "", !own
 	p.RedirectURI = s.callbackURL()
 	if s.cfg.ConsoleURL != "" {
 		p.ConsoleRedirectURI = s.consoleCallbackURL()
@@ -1038,7 +1047,7 @@ func (s *Server) getIdP(w http.ResponseWriter, r *http.Request, _ string) {
 
 // checkIdP validates a provider and checks it answers before saving, so
 // typos show up now.
-func (s *Server) checkIdP(ctx context.Context, in *api.IdentityProvider) error {
+func (s *Server) checkIdP(ctx context.Context, in *api.IdentityProvider, own bool) error {
 	in.Issuer = strings.TrimSpace(in.Issuer)
 	in.SecretExpires = strings.TrimSpace(in.SecretExpires)
 	if in.SecretExpires != "" {
@@ -1051,7 +1060,10 @@ func (s *Server) checkIdP(ctx context.Context, in *api.IdentityProvider) error {
 	}
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, err := oidc.Discover(dctx, s.cfg.HTTPClient, oidc.Config{Issuer: in.Issuer, ClientID: in.ClientID})
+	_, err := oidc.Discover(dctx, s.idpClient(own), oidc.Config{Issuer: in.Issuer, ClientID: in.ClientID})
+	if errors.Is(err, notify.ErrBlocked) {
+		return errors.New("the issuer is on a private or local address: the provider must allow that first, with allow_private_identity_providers in the server config")
+	}
 	return err
 }
 
@@ -1069,7 +1081,7 @@ func (s *Server) putIdP(w http.ResponseWriter, r *http.Request, actor string) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.checkIdP(r.Context(), &in); err != nil {
+	if err := s.checkIdP(r.Context(), &in, true); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

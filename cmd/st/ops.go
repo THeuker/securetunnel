@@ -23,8 +23,8 @@ import (
 
 // dbPath reads a server config for where its database is.
 func dbPath(cfgPath string) (string, error) {
-	var f serverFile
-	if err := decodeYAML(cfgPath, &f); err != nil {
+	f, err := loadServer(cfgPath)
+	if err != nil {
 		return "", err
 	}
 	dir := f.DataDir

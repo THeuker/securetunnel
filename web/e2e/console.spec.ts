@@ -1,26 +1,5 @@
-import { expect, test as base, type Page } from '@playwright/test'
-
-const port = Number(process.env.ST_E2E_PORT ?? 8710)
-const as = { staff: `http://127.0.0.1:${port}`, admin: `http://127.0.0.1:${port + 1}`, viewer: `http://127.0.0.1:${port + 2}`, signedOut: `http://127.0.0.1:${port + 3}` }
-
-// Every test fails on a script error, a console error or a blocked
-// Content-Security-Policy or Trusted Types action.
-const test = base.extend<{ page: Page }>({
-  page: async ({ page }, use) => {
-    const problems: string[] = []
-    page.on('pageerror', (e) => problems.push('page error: ' + e.message))
-    page.on('console', (m) => {
-      // Signed out, the app's first look at /api/v1/me is answered 401.
-      if (m.type() !== 'error' || (page.url().startsWith(as.signedOut) && m.text().includes('status of 401'))) return
-      problems.push('console: ' + m.text())
-    })
-    await page.addInitScript(() => {
-      document.addEventListener('securitypolicyviolation', (e) => console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`))
-    })
-    await use(page)
-    expect(problems).toEqual([])
-  },
-})
+import type { Page } from '@playwright/test'
+import { as, expect, test } from './fixture'
 
 test('staff land on the organizations and can open one', async ({ page }) => {
   await page.goto(as.staff + '/')
@@ -254,19 +233,13 @@ for (const [name, start] of [
     const page = await context.newPage()
     const problems: string[] = []
     page.on('console', (m) => m.type() === 'error' && !m.text().includes('status of 401') && problems.push(m.text()))
-    let back: URL | undefined
-    await page.route(
-      (url) => url.pathname === '/callback',
-      (route) => {
-        back = new URL(route.request().url())
-        return route.fulfill({ contentType: 'text/plain', body: 'Back at the console' })
-      },
-    )
     await page.goto(`${as.signedOut}/`)
+    // Only watched: Playwright does not reliably intercept redirects.
+    const callback = page.waitForRequest((r) => new URL(r.url()).pathname === '/callback')
     await start(page)
-    await expect(page.getByText('Back at the console', { exact: true })).toBeVisible()
-    expect(back?.searchParams.get('code')).toBeTruthy()
-    expect(back?.searchParams.get('state')).toBeTruthy()
+    const back = new URL((await callback).url())
+    expect(back.searchParams.get('code')).toBeTruthy()
+    expect(back.searchParams.get('state')).toBeTruthy()
     expect(problems).toEqual([])
     await context.close()
   })
@@ -416,4 +389,29 @@ test('organization admins add their own channels', async ({ page }) => {
   await row.getByRole('button', { name: 'Delete IT team' }).click()
   await page.getByRole('button', { name: 'Delete channel' }).click()
   await expect(row).toHaveCount(0)
+})
+
+test('how it works opens from the menu, without what the provider runs', async ({ page }) => {
+  await page.goto(as.admin + '/')
+  await page.getByRole('button', { name: 'ana@acme.test' }).click()
+  await page.getByRole('menuitem', { name: 'How it works' }).click()
+  await expect(page.getByText('How it works, 1 of 5')).toBeVisible()
+  await expect(page.getByText('wiki.acme.test')).toBeVisible()
+  for (let i = 0; i < 4; i++) {
+    await expect(page.getByRole('heading', { name: 'The edge is the front door' })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Next' }).click()
+  }
+  await page.getByRole('button', { name: 'Go to the console' }).click()
+  await expect(page.getByRole('cell', { name: 'wiki', exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Getting started' })).toHaveCount(0)
+})
+
+test('staff let an organization use staff sign-in, and take it back', async ({ page }) => {
+  await page.goto(as.staff + '/#/orgs/globex/sign-in')
+  await page.getByRole('button', { name: 'Use staff sign-in' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Use staff sign-in' }).click()
+  await expect(page.getByRole('heading', { name: 'This organization uses staff sign-in' })).toBeVisible()
+  await page.getByRole('button', { name: 'Stop using it' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Stop using it' }).click()
+  await expect(page.getByText('No identity provider yet')).toBeVisible()
 })

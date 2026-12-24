@@ -9,6 +9,7 @@ export interface Organization {
   name: string
   created_at: string
   open_alerts?: number
+  staff_sign_in?: boolean
 }
 
 export interface Site {
@@ -121,6 +122,7 @@ export interface IdentityProvider {
   redirect_uri?: string
   console_redirect_uri?: string
   secret_expires?: string
+  staff?: boolean
   created_at?: string
 }
 
@@ -196,6 +198,7 @@ export interface ServiceToken {
 }
 
 export interface Whoami {
+  tour?: boolean
   actor: string
   kind: string
   org?: string
@@ -213,6 +216,7 @@ export interface Settings {
   default_domain?: string
   version?: string
   email?: boolean
+  instance: Instance
 }
 
 export interface OrgContents {
@@ -253,6 +257,39 @@ export interface Channel {
 export interface ChannelTest {
   ok: boolean
   error?: string
+}
+
+export interface Instance {
+  type: string
+  name?: string
+  org?: string
+  first?: string
+}
+
+export interface UpdateInstance {
+  type?: string
+  name?: string
+  checklist?: boolean
+}
+
+export interface Checklist {
+  network: boolean
+  app: boolean
+  user: boolean
+  notifications: boolean
+  staff: boolean
+  customer: boolean
+  dismissed: boolean
+}
+
+export interface SetupState {
+  needed: boolean
+  session: boolean
+  recover?: boolean
+  instance: Instance
+  identity_provider?: IdentityProvider
+  redirect_uris: string[]
+  default_domain?: string
 }
 
 export interface Error {

@@ -41,28 +41,40 @@ func Blocked(ip netip.Addr) bool {
 	return false
 }
 
-var errBlocked = errors.New("refused: the address is private or local")
+// ErrBlocked is why a guarded client did not connect.
+var ErrBlocked = errors.New("refused: the address is private or local")
+
+// GuardedClient is an HTTP client that refuses private and local addresses
+// when it dials, so names and redirects cannot lead it to one. The control
+// plane also uses it for the identity providers organizations enter.
+func GuardedClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: transport(true)}
+}
 
 func webhookClient(guarded bool) *http.Client {
+	return &http.Client{
+		Transport:     transport(guarded),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+func transport(guarded bool) *http.Transport {
 	d := &net.Dialer{Timeout: 10 * time.Second}
 	if guarded {
 		d.Control = func(_, address string, _ syscall.RawConn) error {
 			ap, err := netip.ParseAddrPort(address)
 			if err != nil || Blocked(ap.Addr()) {
-				return errBlocked
+				return ErrBlocked
 			}
 			return nil
 		}
 	}
-	return &http.Client{
-		Transport: &http.Transport{
-			Proxy:               nil, // a proxy would dial for us, past the guard
-			DialContext:         d.DialContext,
-			TLSHandshakeTimeout: 10 * time.Second,
-			MaxIdleConns:        4,
-			IdleConnTimeout:     30 * time.Second,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	return &http.Transport{
+		Proxy:               nil, // a proxy would dial for us, past the guard
+		DialContext:         d.DialContext,
+		TLSHandshakeTimeout: 10 * time.Second,
+		MaxIdleConns:        4,
+		IdleConnTimeout:     30 * time.Second,
 	}
 }
 

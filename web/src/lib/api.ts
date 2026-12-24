@@ -18,6 +18,17 @@ export function setSignedOutHandler(fn: () => void) {
 // api calls the admin API under /api with the session cookie. Changes carry
 // X-St-Console, which a cross-site form cannot send.
 export async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+  try {
+    return await request<T>(method, '/api/v1' + path, body)
+  } catch (err) {
+    if (!(err instanceof ApiError && err.status === 401)) throw err
+    onSignedOut()
+    throw new ApiError(401, 'Your session has ended. Sign in again.')
+  }
+}
+
+// request calls the server at any path; setup uses its own.
+export async function request<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (method !== 'GET') headers['X-St-Console'] = '1'
   const init: RequestInit = { method, credentials: 'same-origin', headers }
@@ -27,13 +38,9 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   }
   let res: Response
   try {
-    res = await fetch('/api/v1' + path, init)
+    res = await fetch(path, init)
   } catch {
     throw new ApiError(0, 'The control plane could not be reached. Check your connection and try again.')
-  }
-  if (res.status === 401) {
-    onSignedOut()
-    throw new ApiError(401, 'Your session has ended. Sign in again.')
   }
   const type = res.headers.get('Content-Type') ?? ''
   const data = type.includes('json') ? await res.json().catch(() => null) : await res.text()
@@ -96,6 +103,7 @@ export const roleLabel = (r: string) => ({ viewer: 'Viewer', operator: 'Operator
 export interface Session {
   me: Whoami
   settings: Settings
+  setSettings: (s: Settings) => void
 }
 
 export const can = (me: Whoami, need: Role) => (RANK[me.role as Role] ?? 0) >= RANK[need]

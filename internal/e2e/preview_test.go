@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +23,8 @@ import (
 //	ST_CONSOLE_PREVIEW=8700 go test ./internal/e2e -run ConsolePreview -timeout 0 -v
 //
 // http://127.0.0.1:8700 is provider staff, :8701 an organization admin,
-// :8702 an organization viewer and :8703 signed out. Each port is a proxy
+// :8702 an organization viewer and :8703 signed out. :8704 to :8706 are new
+// instances to set up. Each port is a proxy
 // that adds that person's session cookie, if any, and passes everything
 // else through to the real console host on the edge. It runs for ST_CONSOLE_PREVIEW_FOR (default
 // 30m) or until stopped.
@@ -126,9 +129,76 @@ func TestConsolePreview(t *testing.T) {
 		if p.org != "" {
 			who = p.org + " " + p.user.Email
 		}
+		c.want("POST", "/v1/me/tour", nil, 204) // show the console, not the tour
 		transport = c.b.Transport
 		serve(base+i, transport, c.b.Jar, who)
 	}
 	serve(base+len(people), transport, nil, "signed out")
+	// Three new instances that nobody set up yet, on the ports after those.
+	for i := range 3 {
+		serveNewInstance(t, base+len(people)+1+i)
+	}
 	time.Sleep(run)
+}
+
+// serveNewInstance serves the console of an empty instance on port, for the
+// setup wizard. The proxy keeps the cookies and signs in at the fake
+// identity provider itself, which browsers cannot reach. /preview/link
+// makes a setup link and tells what to enter.
+func serveNewInstance(t *testing.T, port int) {
+	s := newEmptyEnv(t, freePort(t), nil)
+	s.idp.SetUser(oidctest.User{Subject: "olga", Email: "olga@example.test", EmailVerified: true, Name: "Olga"})
+	b := ssoBrowser(t, s.cp, s.idp, s.edgeAddr(), false)
+	eventually(t, "console of a new instance", func() bool { c, _ := status(b, s.consoleURL+"/setup"); return c == 200 })
+	console, _ := url.Parse(s.consoleURL)
+	proxy := &httputil.ReverseProxy{
+		Transport: b.Transport,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(console)
+			pr.Out.Host = console.Host
+			pr.Out.Header.Del("Cookie")
+			for _, ck := range b.Jar.Cookies(&url.URL{Scheme: "https", Host: console.Host, Path: pr.In.URL.Path}) {
+				pr.Out.AddCookie(ck)
+			}
+			if pr.In.Header.Get("Origin") != "" {
+				pr.Out.Header.Set("Origin", s.consoleURL)
+			}
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			b.Jar.SetCookies(resp.Request.URL, resp.Cookies())
+			resp.Header.Del("Set-Cookie")
+			loc := resp.Header.Get("Location")
+			if strings.HasPrefix(loc, s.idp.Issuer) {
+				r, err := b.Get(loc)
+				if err != nil {
+					return err
+				}
+				r.Body.Close()
+				loc = r.Header.Get("Location")
+			}
+			if loc != "" {
+				resp.Header.Set("Location", strings.TrimPrefix(loc, s.consoleURL))
+			}
+			return nil
+		},
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", proxy)
+	mux.HandleFunc("GET /preview/link", func(w http.ResponseWriter, r *http.Request) {
+		link, err := s.cp.srv.SetupLink(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"link": strings.TrimPrefix(link, s.consoleURL),
+			"issuer": s.idp.Issuer, "client": s.idp.ClientID, "secret": s.idp.ClientSecret})
+	})
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	t.Logf("new instance: http://%s/ (setup link at /preview/link)", l.Addr())
 }

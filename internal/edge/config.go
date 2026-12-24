@@ -90,6 +90,7 @@ type TLS struct {
 
 // ACME configures automatic certificates.
 type ACME struct {
+	// Email is optional: for the CA to write about problems.
 	Email string `yaml:"email"`
 	// CA is the ACME directory URL. Empty means Let's Encrypt production.
 	CA string `yaml:"ca"`
@@ -185,9 +186,6 @@ func (c *Config) Validate() error {
 			return errors.New("tls.mode internal is only for an edge embedded in the control plane")
 		}
 	case "acme":
-		if c.TLS.ACME.Email == "" {
-			return errors.New("tls.acme.email is required")
-		}
 		if c.TLS.ACME.Storage == "" {
 			c.TLS.ACME.Storage = "data/certs"
 		}

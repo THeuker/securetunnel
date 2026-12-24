@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ import (
 
 // cpEnv is a control plane on loopback, optionally with an embedded edge.
 type cpEnv struct {
+	stop  func() // stops the edge and the control plane
 	t     *testing.T
 	srv   *controlplane.Server
 	url   string
@@ -94,6 +96,7 @@ func newCPFull(t *testing.T, embeddedEdge bool, sso *ssoOpts, configure func(*co
 		trusted = sso.trustedProxies
 		cfg.AuthURL = fmt.Sprintf("https://auth.test:%d", sso.edgePort)
 		cfg.HTTPClient = sso.idpClient
+		cfg.AllowPrivateIdentityProviders = true // the fake one is on 127.0.0.1
 		if sso.console {
 			cfg.ConsoleURL = fmt.Sprintf("https://console.test:%d", sso.edgePort)
 		}
@@ -109,14 +112,18 @@ func newCPFull(t *testing.T, embeddedEdge bool, sso *ssoOpts, configure func(*co
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { srv.Close() })
-	tok, err := os.ReadFile(srv.AdminTokenFile)
+	stop := func() { srv.Close() }
+	var once sync.Once
+	stopAll := func() { once.Do(func() { stop() }) }
+	t.Cleanup(stopAll)
+	tok, err := os.ReadFile(filepath.Join(cfg.DataDir, "admin-token"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := &cpEnv{
 		t:     t,
 		srv:   srv,
+		stop:  stopAll,
 		url:   "https://" + srv.Addr(),
 		token: strings.TrimSpace(string(tok)),
 		dns:   cfg.Resolver.(*fakeDNS),
@@ -147,7 +154,7 @@ func newCPFull(t *testing.T, embeddedEdge bool, sso *ssoOpts, configure func(*co
 			srv.WatchEdgeConfig(ctx, e.Apply, func(ctx context.Context) error { return edge.Probe(ctx, e.Addrs().HTTPS, srv.EdgeHostname()) })
 			close(done)
 		}()
-		t.Cleanup(func() { cancel(); <-done; e.Close() })
+		stop = func() { cancel(); <-done; e.Close(); srv.Close() }
 		c.edge = e
 	}
 	return c

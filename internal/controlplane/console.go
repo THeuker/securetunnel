@@ -48,6 +48,7 @@ var challengePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
 func (s *Server) consoleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{$}", s.consoleHome)
+	s.setupRoutes(mux)
 	mux.HandleFunc("GET /login", s.consoleLogin)
 	mux.HandleFunc("GET /login/org", s.consoleOrgLogin)
 	mux.HandleFunc("GET /callback", s.consoleCallback)
@@ -69,8 +70,18 @@ func (s *Server) consoleCallbackURL() string { return s.cfg.ConsoleURL + "/callb
 // and the app takes over.
 func (s *Server) consoleHome(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithValue(r.Context(), consoleKey{}, true)
+	_, err := s.authenticate(r.WithContext(ctx))
+	if err != nil && s.isEmpty(ctx) {
+		http.Redirect(w, r, "/setup", http.StatusFound)
+		return
+	}
+	s.serveIndex(w, err == nil)
+}
+
+// serveIndex sends the app's page, with the sign-in panel hidden or not.
+func (s *Server) serveIndex(w http.ResponseWriter, hideSignIn bool) {
 	doc := consoleIndex
-	if _, err := s.authenticate(r.WithContext(ctx)); err == nil {
+	if hideSignIn {
 		doc = strings.Replace(doc, `<section id="signin"`, `<section id="signin" hidden`, 1)
 	}
 	nonce := oidc.RandomString(18)
@@ -106,6 +117,13 @@ func (s *Server) consoleLogin(w http.ResponseWriter, r *http.Request) {
 		consolePage(w, http.StatusServiceUnavailable, "Sign-in unavailable", "No identity provider is set up for this sign-in, or it cannot be reached.")
 		return
 	}
+	s.startConsoleLogin(w, r, prov, l)
+}
+
+// startConsoleLogin remembers a sign-in and sends the browser to the
+// identity provider.
+func (s *Server) startConsoleLogin(w http.ResponseWriter, r *http.Request, prov *oidc.Provider, l store.ConsoleLogin) {
+	ctx := r.Context()
 	state, browser := oidc.RandomString(24), oidc.RandomString(24)
 	verifier, challenge := oidc.NewPKCE()
 	l.Verifier = verifier
@@ -145,6 +163,11 @@ func (s *Server) consoleCallback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
 	if e := q.Get("error"); e != "" {
+		if s.hasSetupSession(r) {
+			s.log.Warn("setup sign-in refused by the identity provider", "error", e, "description", q.Get("error_description"))
+			s.setupProblem(w, r, "refused")
+			return
+		}
 		consolePage(w, http.StatusUnauthorized, "Sign-in failed", "The identity provider reported: "+e+" "+q.Get("error_description"))
 		return
 	}
@@ -159,8 +182,16 @@ func (s *Server) consoleCallback(w http.ResponseWriter, r *http.Request) {
 		consolePage(w, http.StatusBadRequest, "Sign-in expired", "Your sign-in took too long or started in another browser. Start again.")
 		return
 	}
+	if l.Setup && !s.hasSetupSession(r) {
+		s.setupProblem(w, r, "session")
+		return
+	}
 	prov, err := s.provider(ctx, l.OrgID)
 	if err != nil {
+		if l.Setup {
+			s.setupProblem(w, r, "unreachable")
+			return
+		}
 		consolePage(w, http.StatusServiceUnavailable, "Sign-in unavailable", "The identity provider cannot be reached.")
 		return
 	}
@@ -168,7 +199,23 @@ func (s *Server) consoleCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.log.Warn("console sign-in rejected", "err", err)
 		s.audit(ctx, "anonymous", l.OrgID, "admin.login.failed", "", err.Error())
+		if l.Setup {
+			s.setupProblem(w, r, "rejected")
+			return
+		}
 		consolePage(w, http.StatusUnauthorized, "Sign-in failed", "The identity provider's answer could not be verified.")
+		return
+	}
+	if l.Setup {
+		a, err := s.finishSetup(ctx, claims)
+		if err != nil {
+			s.log.Error("finish setup", "err", err)
+			s.setupProblem(w, r, "failed")
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: setupCookie, Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+		s.audit(ctx, adminActor(a).Label, "", "admin.login", a.Email, a.Role)
+		s.startAdminSession(w, r, a)
 		return
 	}
 	a, err := s.store.AdminSignIn(ctx, l.OrgID, claims.Subject, claims.Email, claims.Name)
@@ -200,7 +247,11 @@ func (s *Server) consoleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, back.String(), http.StatusFound)
 		return
 	}
-	tok, exp, err := s.store.CreateAdminSession(ctx, a.ID, s.cfg.SessionLifetime)
+	s.startAdminSession(w, r, a)
+}
+
+func (s *Server) startAdminSession(w http.ResponseWriter, r *http.Request, a api.Admin) {
+	tok, exp, err := s.store.CreateAdminSession(r.Context(), a.ID, s.cfg.SessionLifetime)
 	if err != nil {
 		consolePage(w, http.StatusInternalServerError, "Error", "Could not start a session.")
 		return

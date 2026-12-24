@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/THeuker/securetunnel/internal/api"
@@ -37,6 +38,10 @@ import (
 
 // Config is the control plane's configuration.
 type Config struct {
+	// Domain gives every address below a default: console, auth, edge and
+	// api under it, and <org>.<domain> for organizations' hostnames. One
+	// wildcard DNS record covers them all.
+	Domain string `yaml:"domain"`
 	// DataDir holds the database and the bootstrap admin token.
 	DataDir string `yaml:"data_dir"`
 	// Listen is the HTTPS address of the API.
@@ -75,6 +80,13 @@ type Config struct {
 	// MetricsListen serves Prometheus metrics on this address, without
 	// sign-in, such as 127.0.0.1:9100. Off when empty.
 	MetricsListen string `yaml:"metrics_listen"`
+	// AllowPrivateIdentityProviders lets organizations use an identity
+	// provider on a private or local address, such as a Keycloak in the
+	// same network. Off, the control plane refuses to connect to one: an
+	// organization's admin chooses the address, and could otherwise make
+	// it reach into the provider's network. The provider's own identity
+	// provider may always be private.
+	AllowPrivateIdentityProviders bool `yaml:"allow_private_identity_providers"`
 	// AllowPrivateWebhooks lets organization webhooks reach private and
 	// local addresses. Tests set it.
 	AllowPrivateWebhooks bool `yaml:"-"`
@@ -90,6 +102,27 @@ type Config struct {
 // TXTResolver looks up DNS TXT records; *net.Resolver is one.
 type TXTResolver interface {
 	LookupTXT(ctx context.Context, name string) ([]string, error)
+}
+
+// FillFromDomain sets the addresses that are empty from Domain.
+func (c *Config) FillFromDomain() error {
+	c.Domain = strings.ToLower(strings.Trim(strings.TrimSpace(c.Domain), "."))
+	if !validDomain(c.Domain, 2) {
+		return fmt.Errorf("domain %q is not a valid DNS name, such as st.example.com", c.Domain)
+	}
+	def := func(v *string, d string) {
+		if *v == "" {
+			*v = d
+		}
+	}
+	if len(c.Hostnames) == 0 {
+		c.Hostnames = []string{"api." + c.Domain, "localhost", "127.0.0.1"}
+	}
+	def(&c.EdgeAddress, "edge."+c.Domain+":443")
+	def(&c.AuthURL, "https://auth."+c.Domain)
+	def(&c.ConsoleURL, "https://console."+c.Domain)
+	def(&c.DefaultDomain, c.Domain)
+	return nil
 }
 
 func (c *Config) setDefaults() error {
@@ -169,6 +202,8 @@ type Server struct {
 	consoleMux  *http.ServeMux
 	consoleHost string
 	providers   providerCache
+	isSetUp     atomic.Bool  // staff can sign in; never goes back
+	guarded     *http.Client // for identity providers organizations enter
 	stop        chan struct{}
 	alerts      alerter
 	sender      *notify.Sender
@@ -197,7 +232,7 @@ func Open(cfg Config, log *slog.Logger) (*Server, error) {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
 	s := &Server{cfg: cfg, log: log, store: st, authMux: http.NewServeMux(), consoleMux: http.NewServeMux(), stop: make(chan struct{}),
-		providers: providerCache{m: map[string]cachedProvider{}}}
+		providers: providerCache{m: map[string]cachedProvider{}}, guarded: notify.GuardedClient(15 * time.Second)}
 	s.authRoutes(s.authMux)
 	s.consoleRoutes(s.consoleMux)
 	if cfg.ConsoleURL != "" {
@@ -282,6 +317,9 @@ func (s *Server) loadOrCreateKeys(ctx context.Context) error {
 	return nil
 }
 
+// adminTokenFile, in the data directory, holds the bootstrap token.
+const adminTokenFile = "admin-token"
+
 // bootstrapAdminToken creates the first admin API token on first start and
 // writes it to a file only the owner can read.
 func (s *Server) bootstrapAdminToken(ctx context.Context) error {
@@ -296,7 +334,7 @@ func (s *Server) bootstrapAdminToken(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(s.cfg.DataDir, "admin-token")
+	path := filepath.Join(s.cfg.DataDir, adminTokenFile)
 	if err := os.WriteFile(path, []byte(tok+"\n"), 0o600); err != nil {
 		return err
 	}
@@ -386,6 +424,7 @@ func (s *Server) Addr() string {
 // Start binds the API port and serves in the background.
 func (s *Server) Start() error {
 	s.warnInvalidPolicies()
+	go s.warnPrivateProviders()
 	certPEM, keyPEM, err := s.ca.IssueServer(s.cfg.Hostnames, 30*24*time.Hour)
 	if err != nil {
 		return err

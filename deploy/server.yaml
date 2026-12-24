@@ -7,6 +7,12 @@ edge_address: "edge.example.com:443"   # what connectors dial
 auth_url: https://auth.example.com         # where users sign in to resources
 console_url: https://console.example.com   # the web console and admin sign-in
 default_domain: tunnel.example.com   # organization acme gets *.acme.tunnel.example.com
+# Or set one domain with a wildcard record, *.st.example.com, and leave out
+# whichever of the five settings above and the edge section below you like:
+# domain: st.example.com
+# Let organizations use an identity provider on a private address, such as a
+# Keycloak in your own network. Their admins choose the address.
+# allow_private_identity_providers: true
 session_lifetime: 12h
 cert_lifetime: 24h
 token_lifetime: 1h

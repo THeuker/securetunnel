@@ -39,13 +39,17 @@ import (
 const usage = `SecureTunnel
 
 Usage:
-  st server    -config server.yaml        run the control plane (optionally with an embedded edge)
+  st server    -config server.yaml        run the control plane (optionally with an embedded edge);
+                                          ST_DOMAIN=st.example.com can replace the file
   st edge      -config edge.yaml          run a public edge
   st connector -config connector.yaml     run a connector inside a private network
   st connector -state-dir DIR             run an enrolled connector without a config file
   st connector -state-dir DIR -server URL -ca-sha256 PIN  (token in ST_ENROLL_TOKEN)
       enroll on first start if DIR is empty, then run; later starts ignore the token
 
+  st server setup-link -config server.yaml
+      print a new one-time link to set the server up in the browser, or to
+      repair staff sign-in once it is set up
   st server backup -config server.yaml -out FILE
       copy the database (with the CA and all keys) while the server runs
   st server restore -config server.yaml -from FILE
@@ -95,6 +99,8 @@ func main() {
 			err = runBackup(args[1:])
 		} else if len(args) > 0 && args[0] == "restore" {
 			err = runRestore(args[1:])
+		} else if len(args) > 0 && args[0] == "setup-link" {
+			err = runSetupLink(args[1:])
 		} else {
 			err = runServer(args)
 		}
@@ -171,8 +177,8 @@ func runServer(args []string) error {
 	cfgPath := fs.String("config", "server.yaml", "config file")
 	debug := fs.Bool("debug", false, "verbose logs")
 	_ = fs.Parse(args)
-	var f serverFile
-	if err := decodeYAML(*cfgPath, &f); err != nil {
+	f, err := loadServer(*cfgPath)
+	if err != nil {
 		return err
 	}
 	log := logger(*debug)
@@ -187,6 +193,9 @@ func runServer(args []string) error {
 	log.Info("control plane CA", "ca_sha256", srv.CAPin())
 	if err := srv.Start(); err != nil {
 		return err
+	}
+	if srv.SetupNeeded(context.Background()) {
+		fmt.Fprint(os.Stderr, setupHint(*cfgPath))
 	}
 	ctx, cancel := signalContext()
 	defer cancel()

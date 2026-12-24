@@ -1,6 +1,6 @@
-import { useEffect, type ComponentType } from 'react'
+import { useEffect, useState, type ComponentType } from 'react'
 import { Navigate, NavLink, Outlet, useLocation, useNavigate, useParams, createHashRouter, RouterProvider } from 'react-router'
-import { ChevronDown, LogOut } from 'lucide-react'
+import { ChevronDown, CircleHelp, LogOut } from 'lucide-react'
 import type { Organization, Role } from '@/api/types.gen'
 import { Button } from '@/components/ui/button'
 import {
@@ -12,10 +12,13 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { can, isStaff, roleLabel, useGet, enc } from '@/lib/api'
+import { api, can, isStaff, roleLabel, useGet, enc } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { cn } from '@/lib/utils'
+import { Checklist } from '@/components/checklist'
 import { OrgActions } from '@/components/org-actions'
+import { Tour } from '@/components/tour'
+import { GeneralPage } from '@/pages/general'
 import { OrganizationsPage } from '@/pages/organizations'
 import { ResourcesPage } from '@/pages/resources'
 import { SitesPage } from '@/pages/sites'
@@ -63,11 +66,30 @@ const PROVIDER_TABS: Tab[] = [
   { id: 'staff', label: 'Staff', need: 'admin', page: AdminsPage },
   { id: 'tokens', label: 'API tokens', need: 'admin', page: TokensPage },
   { id: 'sign-in', label: 'Staff sign-in', need: 'admin', page: ProviderSignInPage },
+  { id: 'general', label: 'General', need: 'admin', page: GeneralPage },
   { id: 'audit', label: 'Audit log', need: 'viewer', page: AuditPage },
 ]
 
+// useOnlyOrg returns the organization of someone who set the server up for
+// themselves or their company and has just the one: they do not need a list
+// of organizations. undefined means it is not known yet.
+function useOnlyOrg(): Organization | null | undefined {
+  const { me, settings } = useSession()
+  const single = isStaff(me) && settings.instance.type !== 'msp'
+  const orgs = useGet<Organization[]>(single ? '/orgs' : null)
+  if (!single || orgs.isError) return null
+  if (!orgs.data) return undefined
+  return orgs.data.length === 1 ? orgs.data[0] : null
+}
+
 function Shell() {
   const { me } = useSession()
+  const only = useOnlyOrg()
+  const [tour, setTour] = useState(!!me.tour)
+  const endTour = () => {
+    setTour(false)
+    if (me.tour) void api('POST', '/me/tour').catch(() => {})
+  }
   return (
     <div className="min-h-dvh">
       <header className="sticky top-0 z-30 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
@@ -77,16 +99,16 @@ function Shell() {
           </NavLink>
           {isStaff(me) && (
             <nav aria-label="Sections" className="flex gap-1">
-              <TopLink to="/orgs" also="/" label="Organizations" />
-              <TopLink to="/provider" label="Provider" />
+              {only ? <TopLink to={`/orgs/${enc(only.slug)}`} also="/" label="Network" /> : <TopLink to="/orgs" also="/" label="Organizations" />}
+              <TopLink to="/provider" label={only ? 'Settings' : 'Provider'} />
             </nav>
           )}
           <div className="ml-auto">
-            <UserMenu />
+            <UserMenu onTour={() => setTour(true)} />
           </div>
         </div>
       </header>
-      <Outlet />
+      {tour ? <Tour onDone={endTour} /> : <Outlet />}
     </div>
   )
 }
@@ -109,7 +131,7 @@ function TopLink({ to, label, also }: { to: string; label: string; also?: string
   )
 }
 
-function UserMenu() {
+function UserMenu({ onTour }: { onTour: () => void }) {
   const { me } = useSession()
   return (
     <DropdownMenu>
@@ -127,6 +149,10 @@ function UserMenu() {
           </span>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={onTour}>
+          <CircleHelp />
+          How it works
+        </DropdownMenuItem>
         <DropdownMenuItem
           onSelect={() => {
             const f = document.getElementById('signout') as HTMLFormElement | null
@@ -206,6 +232,7 @@ function OrgSwitcher({ org, tab }: { org: string; tab: string }) {
 
 function OrgArea() {
   const { me } = useSession()
+  const only = useOnlyOrg()
   const { org = '', tab } = useParams()
   const tabs = ORG_TABS.filter((t) => can(me, t.need))
   const current = tabs.find((t) => t.id === tab)
@@ -229,11 +256,12 @@ function OrgArea() {
         side={
           <div className="flex flex-wrap items-center gap-4">
             <OrgActions org={org} name={name} />
-            {isStaff(me) && <OrgSwitcher org={org} tab={current.id} />}
+            {isStaff(me) && !only && <OrgSwitcher org={org} tab={current.id} />}
           </div>
         }
       />
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
+        {only && current.id === 'resources' && <Checklist />}
         <Page key={org + '/' + current.id} scope={{ kind: 'org', org, base: `/orgs/${enc(org)}` }} />
       </main>
     </>
@@ -242,18 +270,19 @@ function OrgArea() {
 
 function ProviderArea() {
   const { me } = useSession()
+  const title = useOnlyOrg() ? 'Settings' : 'Provider'
   const { tab } = useParams()
   const tabs = PROVIDER_TABS.filter((t) => can(me, t.need))
   const current = tabs.find((t) => t.id === tab)
   useEffect(() => {
-    document.title = `${current?.label ?? 'Provider'} - Provider - SecureTunnel console`
-  }, [current])
+    document.title = `${current?.label ?? title} - ${title} - SecureTunnel console`
+  }, [current, title])
   if (!isStaff(me)) return <Navigate to="/" replace />
   if (!current) return <Navigate to={`/provider/${tabs[0].id}`} replace />
   const Page = current.page
   return (
     <>
-      <ContextHeader title="Provider" subtitle="Edges, staff and settings for the whole instance" tabs={tabs} base="/provider" label="Provider" />
+      <ContextHeader title={title} subtitle="Edges, staff and settings for the whole instance" tabs={tabs} base="/provider" label={title} />
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
         <Page key={current.id} scope={{ kind: 'provider', base: '' }} />
       </main>
@@ -263,12 +292,16 @@ function ProviderArea() {
 
 function Home() {
   const { me } = useSession()
+  const only = useOnlyOrg()
   useEffect(() => {
     document.title = 'Organizations - SecureTunnel console'
   }, [])
   if (!isStaff(me)) return <Navigate to={`/orgs/${enc(me.org!)}/resources`} replace />
+  if (only === undefined) return null
+  if (only) return <Navigate to={`/orgs/${enc(only.slug)}/resources`} replace />
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
+      <Checklist />
       <OrganizationsPage />
     </main>
   )

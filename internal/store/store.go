@@ -55,8 +55,11 @@ var schemaV9 string
 //go:embed schema_v10.sql
 var schemaV10 string
 
+//go:embed schema_v11.sql
+var schemaV11 string
+
 // migrations[i] takes the schema from version i to i+1.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11}
 
 var (
 	ErrNotFound = errors.New("not found")
@@ -316,7 +319,7 @@ func (s *Store) CreateOrg(ctx context.Context, slug, name string) (api.Organizat
 }
 
 func (s *Store) ListOrgs(ctx context.Context) ([]api.Organization, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, slug, name, created_at,
+	rows, err := s.db.QueryContext(ctx, `SELECT id, slug, name, created_at, staff_sign_in,
 		(SELECT COUNT(*) FROM alerts a WHERE a.org_id = organizations.id AND a.resolved_at IS NULL) FROM organizations ORDER BY slug`)
 	if err != nil {
 		return nil, err
@@ -326,7 +329,7 @@ func (s *Store) ListOrgs(ctx context.Context) ([]api.Organization, error) {
 	for rows.Next() {
 		var o api.Organization
 		var c int64
-		if err := rows.Scan(&o.ID, &o.Slug, &o.Name, &c, &o.OpenAlerts); err != nil {
+		if err := rows.Scan(&o.ID, &o.Slug, &o.Name, &c, &o.StaffSignIn, &o.OpenAlerts); err != nil {
 			return nil, err
 		}
 		o.CreatedAt = unix(c)
@@ -338,8 +341,8 @@ func (s *Store) ListOrgs(ctx context.Context) ([]api.Organization, error) {
 func (s *Store) GetOrg(ctx context.Context, slug string) (api.Organization, error) {
 	var o api.Organization
 	var c int64
-	err := s.db.QueryRowContext(ctx, "SELECT id, slug, name, created_at FROM organizations WHERE slug = ?", slug).
-		Scan(&o.ID, &o.Slug, &o.Name, &c)
+	err := s.db.QueryRowContext(ctx, "SELECT id, slug, name, created_at, staff_sign_in FROM organizations WHERE slug = ?", slug).
+		Scan(&o.ID, &o.Slug, &o.Name, &c, &o.StaffSignIn)
 	o.CreatedAt = unix(c)
 	return o, mapErr(err)
 }
@@ -347,8 +350,8 @@ func (s *Store) GetOrg(ctx context.Context, slug string) (api.Organization, erro
 func (s *Store) GetOrgByID(ctx context.Context, id string) (api.Organization, error) {
 	var o api.Organization
 	var c int64
-	err := s.db.QueryRowContext(ctx, "SELECT id, slug, name, created_at FROM organizations WHERE id = ?", id).
-		Scan(&o.ID, &o.Slug, &o.Name, &c)
+	err := s.db.QueryRowContext(ctx, "SELECT id, slug, name, created_at, staff_sign_in FROM organizations WHERE id = ?", id).
+		Scan(&o.ID, &o.Slug, &o.Name, &c, &o.StaffSignIn)
 	o.CreatedAt = unix(c)
 	return o, mapErr(err)
 }

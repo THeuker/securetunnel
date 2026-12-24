@@ -3,7 +3,7 @@ import type { IdentityProvider } from '@/api/types.gen'
 import type { Scope } from '@/App'
 import { Confirm, CopyButton, EmptyState, FormPanel, Loadable, Mono, PageHeader, TextField, When } from '@/components/common'
 import { Button } from '@/components/ui/button'
-import { api, can, list, useChange, useGet } from '@/lib/api'
+import { api, can, isStaff, list, useChange, useGet } from '@/lib/api'
 import { useSession } from '@/lib/session'
 
 export function OrgSignInPage({ scope }: { scope: Scope }) {
@@ -40,6 +40,9 @@ function IdentityProviderPage({ path, title, description, missing, uris }: { pat
   const idp = useGet<IdentityProvider | null>(path, { orNull404: true })
   const [editing, setEditing] = useState(false)
   const remove = useChange(() => api('DELETE', path), [path])
+  // Staff may let an organization, such as their own, use staff sign-in.
+  const staffPath = path.startsWith('/orgs/') && isStaff(me) && can(me, 'admin') ? path.replace(/identity-provider$/, 'staff-sign-in') : null
+  const useStaff = useChange((enabled: boolean) => api('PUT', staffPath!, { enabled }), [path])
   const edit = can(me, 'admin')
   const register = (
     <section className="mt-10">
@@ -66,12 +69,56 @@ function IdentityProviderPage({ path, title, description, missing, uris }: { pat
       <Loadable query={idp} cols={2}>
         {(p) => (
           <>
-            {editing && <EditIdentityProvider path={path} current={p} onClose={() => setEditing(false)} />}
+            {editing && <EditIdentityProvider path={path} current={p?.staff ? null : p} onClose={() => setEditing(false)} />}
             {!p ? (
               !editing && (
-                <EmptyState title="No identity provider yet" action={edit && <Button onClick={() => setEditing(true)}>Set up</Button>}>
+                <EmptyState title="No identity provider yet" action={
+                    edit && (
+                      <div className="flex flex-wrap justify-center gap-2">
+                        <Button onClick={() => setEditing(true)}>Set up</Button>
+                        {staffPath && (
+                          <Confirm
+                            title="Use staff sign-in here?"
+                            description="Everyone who can sign in with the provider’s own identity provider can then sign in to this organization. Do this only for your own organization, never for a customer."
+                            confirm="Use staff sign-in"
+                            onConfirm={() => useStaff.mutateAsync(true)}
+                          >
+                            <Button variant="outline">Use staff sign-in</Button>
+                          </Confirm>
+                        )}
+                      </div>
+                    )
+                  }>
                   {missing}
                 </EmptyState>
+              )
+            ) : p.staff ? (
+              !editing && (
+                <section className="rounded-lg border p-5">
+                  <h3 className="font-semibold">This organization uses staff sign-in</h3>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    People sign in with the provider’s own identity provider, <Mono className="break-all">{p.issuer}</Mono>. An identity provider set up here takes over.
+                  </p>
+                  {edit && (
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      <Button variant="outline" onClick={() => setEditing(true)}>
+                        Set up its own
+                      </Button>
+                      {staffPath && (
+                        <Confirm
+                          title="Stop using staff sign-in?"
+                          description="Nobody can sign in to this organization any more until it has its own identity provider. Signed-in sessions stay until they expire."
+                          confirm="Stop using it"
+                          onConfirm={() => useStaff.mutateAsync(false)}
+                        >
+                          <Button variant="ghost" className="text-destructive hover:text-destructive">
+                            Stop using it
+                          </Button>
+                        </Confirm>
+                      )}
+                    </div>
+                  )}
+                </section>
               )
             ) : (
               <section>

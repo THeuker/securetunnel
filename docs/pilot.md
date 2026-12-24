@@ -1,6 +1,54 @@
 # Pilot guide
 
-This puts SecureTunnel on one Linux server: the control plane with an embedded edge, in Docker. Connectors run on machines in your customers' networks and only dial out to it. The steps below use `example.com`; use your own domain throughout.
+This puts SecureTunnel on one Linux server: the control plane with an embedded edge, in Docker. Connectors run on machines in your customers' networks and only dial out to it. There are two ways to set it up, with the same result:
+
+- [Quick setup](#quick-setup): one DNS record, one script, and the rest in the browser.
+- [By hand](#what-you-need): your own Compose file, `server.yaml` and commands. The steps use `example.com`; use your own domain throughout.
+
+You can mix them: setup in the browser saves the same settings as the commands.
+
+## Quick setup
+
+You need a Linux server with a public address, Docker Engine 24 or later with the Compose plugin, and a domain. Open ports 443 (TCP and UDP), 80 and 9443.
+
+1. Create one DNS record that points at the server, for a domain of its own such as `st.example.com`:
+
+   | Name | Type | Value |
+   | --- | --- | --- |
+   | `*.st.example.com` | A (and AAAA with IPv6) | The server's address |
+
+   It covers everything: `console`, `auth`, `edge` and `api` under it, and apps such as `wiki.acme.st.example.com`.
+
+2. On the server, run the installer. It asks for the domain, checks the DNS, writes `/opt/securetunnel` and starts:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/THeuker/securetunnel/main/deploy/install.sh -o install.sh
+   sudo sh install.sh
+   ```
+
+3. Open the link it prints. It works once, for 24 hours. Setup asks who the server is for, helps you connect Microsoft, Google or another identity provider, and has you sign in. You are then the first staff admin, with an organization of your own, and the bootstrap token is gone.
+
+The later sections use the names from the manual setup. With quick setup, read them as:
+
+| In this guide | With `st.example.com` |
+| --- | --- |
+| `cp.example.com` | `api.st.example.com` |
+| `edge.example.com`, `auth.example.com`, `console.example.com` | `edge.st.example.com`, `auth.st.example.com`, `console.st.example.com` |
+| `app.acme.tunnel.example.com` | `app.acme.st.example.com` |
+
+Commands with `-config /etc/securetunnel/server.yaml` also work without that file.
+
+The console shows how everything works, and a checklist for the first network and app. Continue at [A first customer](#6-a-first-customer), and set up [backups](#8-backups).
+
+To change a setting that is not in the console, add a `server.yaml` with only that setting, mounted as in `deploy/docker-compose.yml`. Addresses you leave out keep following from the domain.
+
+For a new setup link, or when staff can no longer sign in, for example because the client secret expired, run this on the server. Whoever signs in through the link becomes a staff admin, and the audit log records it:
+
+```bash
+cd /opt/securetunnel && docker compose exec securetunnel st server setup-link
+```
+
+With a `server.yaml`, add `-config /etc/securetunnel/server.yaml`. The server never writes the link itself to its log.
 
 ## What you need
 
@@ -77,7 +125,21 @@ Certificates are stored per CA, so the real ones are requested fresh. If browser
 
 ## 5. The first admin
 
-The bootstrap token is a provider-wide admin token. Use it once, inside the container, to set up staff sign-in. Replace `<pin>` with the `ca_sha256` from the logs:
+Do this once the real certificates are in, because the browser has to reach the console.
+
+### In the browser (recommended)
+
+```bash
+docker compose exec securetunnel st server setup-link -config /etc/securetunnel/server.yaml
+```
+
+Open the link it prints. It keeps your `server.yaml` and asks for the rest: who the server is for, the identity provider with its redirect addresses to copy, and your own sign-in. You also get an organization of your own and a checklist in the console. On a server without organizations it deletes the bootstrap token too; otherwise, delete `bootstrap-admin` under Provider, API tokens.
+
+Then go on at [Staff admins](#staff-admins).
+
+### With commands
+
+This gives the same staff sign-in, without an organization of your own or the checklist. The bootstrap token is a provider-wide admin token. Use it once, inside the container, to set up staff sign-in. Replace `<pin>` with the `ca_sha256` from the logs:
 
 ```bash
 sta() { docker compose exec -T -e ST_SERVER=https://127.0.0.1:9443 -e ST_TOKEN_FILE=/data/admin-token -e ST_CA_SHA256=<pin> securetunnel st admin "$@"; }
@@ -204,8 +266,9 @@ docker compose up -d
 ## 9. Upgrades
 
 1. Read the release notes, and take a backup.
-2. Set the new version, for example `ST_VERSION=0.2` in a `.env` file next to `docker-compose.yml`, then run `docker compose pull && docker compose up -d`.
-3. Check `docker compose logs` for the new version, `/v1/health`, and the Config column in the console.
+2. From 0.1.6 on, the control plane refuses an organization's identity provider on a private address, such as a customer's Keycloak on your own network: an organization's admin could otherwise make it connect to machines there. If you use one, set `allow_private_identity_providers: true` in `server.yaml` first. Without it, that organization cannot sign in, and the log names it at start. Your own staff sign-in may always be private.
+3. Set the new version, for example `ST_VERSION=0.2` in a `.env` file next to `docker-compose.yml`, then run `docker compose pull && docker compose up -d`.
+4. Check `docker compose logs` for the new version, `/v1/health`, and the Config column in the console.
 
 The database schema only migrates forward. To go back to an older release, restore the backup you took before upgrading. Connectors and remote edges keep working across a control plane upgrade; upgrade them afterwards by replacing the binary and restarting the service, or for a connector in Docker, by changing the image tag and recreating the container. Ones too old to report their config show Not reported.
 
@@ -221,6 +284,7 @@ The database schema only migrates forward. To go back to an older release, resto
 | Connector without a tunnel | It reaches the control plane but not the edge: outbound 443 (TCP and UDP) is blocked, or `edge.example.com` resolves wrong |
 | A notification channel failed | Its last error is under Notifications. Teams: the workflow was deleted or turned off. Organization channels refuse private addresses and redirects |
 | A connector Rejected the latest | The reason is in the console; usually a target outside its allowlist or a bad address |
+| Staff cannot sign in | Make a link with `st server setup-link` ([Quick setup](#quick-setup)) and enter the identity provider's settings again |
 | Sign-in loops or fails | The redirect URI at the identity provider, and `auth_url` / `console_url` matching DNS |
 
 Run with `-debug` for more detail: add it to `command` in `docker-compose.yml`.

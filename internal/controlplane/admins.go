@@ -37,6 +37,7 @@ type actor struct {
 	AdminID string
 	Email   string
 	Name    string
+	Tour    bool // has not seen the tour
 }
 
 func (a actor) provider() bool { return a.OrgSlug == "" }
@@ -54,7 +55,7 @@ func adminActor(a api.Admin) actor {
 	if a.Org != "" {
 		label = "admin:" + a.Email
 	}
-	return actor{Label: label, Kind: "admin", OrgSlug: a.Org, Role: a.Role, AdminID: a.ID, Email: a.Email, Name: a.Name}
+	return actor{Label: label, Kind: "admin", OrgSlug: a.Org, Role: a.Role, AdminID: a.ID, Email: a.Email, Name: a.Name, Tour: !a.TourSeen}
 }
 
 const (
@@ -156,7 +157,7 @@ func (s *Server) adminAuth(sc scope, need string, h func(http.ResponseWriter, *h
 
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request, _ string) {
 	a := actorOf(r)
-	writeJSON(w, http.StatusOK, api.Whoami{Actor: a.Label, Kind: a.Kind, Org: a.OrgSlug, Role: a.Role, Email: a.Email, Name: a.Name})
+	writeJSON(w, http.StatusOK, api.Whoami{Actor: a.Label, Kind: a.Kind, Org: a.OrgSlug, Role: a.Role, Email: a.Email, Name: a.Name, Tour: a.Tour})
 }
 
 // --- admins ---
@@ -438,7 +439,7 @@ func (s *Server) putProviderIdP(w http.ResponseWriter, r *http.Request, actor st
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.checkIdP(r.Context(), &in); err != nil {
+	if err := s.checkIdP(r.Context(), &in, false); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -459,8 +460,18 @@ func (s *Server) deleteProviderIdP(w http.ResponseWriter, r *http.Request, actor
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) settings(w http.ResponseWriter, _ *http.Request, _ string) {
+func (s *Server) settings(w http.ResponseWriter, r *http.Request, _ string) {
 	out := api.Settings{AuthURL: s.cfg.AuthURL, ConsoleURL: s.cfg.ConsoleURL, Server: s.apiURL(), DefaultDomain: s.cfg.DefaultDomain, Version: version.Get(), Email: s.cfg.SMTP != nil}
+	in, _, err := s.instance(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not read the settings")
+		return
+	}
+	if actorOf(r).provider() {
+		out.Instance = in
+	} else {
+		out.Instance.Type = in.Type
+	}
 	if s.cfg.AuthURL != "" {
 		out.RedirectURI = s.callbackURL()
 	}

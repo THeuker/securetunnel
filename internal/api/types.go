@@ -22,6 +22,9 @@ type Organization struct {
 	CreatedAt time.Time `json:"created_at"`
 	// OpenAlerts counts its open alerts, in the list of organizations.
 	OpenAlerts int `json:"open_alerts,omitempty"`
+	// StaffSignIn makes it sign in with the provider's own identity
+	// provider, when it has none itself.
+	StaffSignIn bool `json:"staff_sign_in,omitempty"`
 }
 
 type Site struct {
@@ -148,6 +151,7 @@ type Admin struct {
 	Bound     bool      `json:"signed_in_before"`
 	CreatedAt time.Time `json:"created_at,omitzero"`
 	LastLogin time.Time `json:"last_login,omitzero"`
+	TourSeen  bool      `json:"-"`
 }
 
 // APIToken is a bearer token for the admin API. A personal token (Admin
@@ -205,6 +209,8 @@ type ServiceTokensUsed struct {
 
 // Whoami describes the caller of the admin API.
 type Whoami struct {
+	// Tour says to show the tour: this is the admin's first time here.
+	Tour  bool   `json:"tour,omitempty"`
 	Actor string `json:"actor"`
 	Kind  string `json:"kind"` // "admin" or "token"
 	Org   string `json:"org,omitempty"`
@@ -228,6 +234,59 @@ type Settings struct {
 	Version string `json:"version,omitempty"`
 	// Email says whether the server can send email, for email channels.
 	Email bool `json:"email,omitempty"`
+	// Instance is who uses this server, as answered during setup.
+	Instance Instance `json:"instance"`
+}
+
+// Account types: who an instance is for. They only choose defaults and
+// what the console shows, never what anyone may do.
+const (
+	AccountSolo    = "solo"
+	AccountCompany = "company"
+	AccountMSP     = "msp"
+)
+
+// Instance is who uses this server.
+type Instance struct {
+	Type string `json:"type"` // solo, company or msp
+	Name string `json:"name,omitempty"`
+	// Org is the provider's own organization.
+	Org string `json:"org,omitempty"`
+	// First is what they want to reach first: web, ssh, database or
+	// unsure. It picks the tour's example.
+	First string `json:"first,omitempty"`
+}
+
+// UpdateInstance changes the instance's settings; nil leaves one as it is.
+type UpdateInstance struct {
+	Type      *string `json:"type,omitempty"`
+	Name      *string `json:"name,omitempty"`
+	Checklist *bool   `json:"checklist,omitempty"` // show the checklist
+}
+
+// Checklist is what exists of the first steps.
+type Checklist struct {
+	Network       bool `json:"network"`       // a connector had a tunnel
+	App           bool `json:"app"`           // a resource exists
+	User          bool `json:"user"`          // someone signed in to a resource
+	Notifications bool `json:"notifications"` // a channel exists
+	Staff         bool `json:"staff"`         // more than one staff admin
+	Customer      bool `json:"customer"`      // more than one organization
+	Dismissed     bool `json:"dismissed"`
+}
+
+// SetupState is where setup in the browser stands. Without a setup session
+// only Needed is filled in.
+type SetupState struct {
+	Needed  bool `json:"needed"`
+	Session bool `json:"session"`
+	// Recover says the instance is set up already: the session only
+	// repairs staff sign-in.
+	Recover          bool              `json:"recover,omitempty"`
+	Instance         Instance          `json:"instance"`
+	IdentityProvider *IdentityProvider `json:"identity_provider,omitempty"`
+	RedirectURIs     []string          `json:"redirect_uris"`
+	DefaultDomain    string            `json:"default_domain,omitempty"`
 }
 
 // CLITokenRequest redeems a console sign-in for "st admin login".
@@ -307,8 +366,11 @@ type IdentityProvider struct {
 	// SecretExpires is when the client secret expires (YYYY-MM-DD), as
 	// the admin read it at the provider; OIDC does not tell. An alert
 	// opens 30 days before.
-	SecretExpires string    `json:"secret_expires,omitempty"`
-	CreatedAt     time.Time `json:"created_at,omitzero"`
+	SecretExpires string `json:"secret_expires,omitempty"`
+	// Staff says these are the provider's own settings, which the
+	// organization uses because it has none itself.
+	Staff     bool      `json:"staff,omitempty"`
+	CreatedAt time.Time `json:"created_at,omitzero"`
 }
 
 type User struct {
