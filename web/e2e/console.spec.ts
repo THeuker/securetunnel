@@ -469,9 +469,9 @@ test('how it works opens from the menu, without what the provider runs', async (
   await page.goto(as.admin + '/')
   await page.getByRole('button', { name: 'ana@acme.test' }).click()
   await page.getByRole('menuitem', { name: 'How it works' }).click()
-  await expect(page.getByText('How it works, 1 of 3')).toBeVisible()
+  await expect(page.getByText('How it works, 1 of 2')).toBeVisible()
   await expect(page.getByText('wiki.acme.test')).toBeVisible()
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < 1; i++) {
     await expect(page.getByText('This server has an edge built in')).toHaveCount(0)
     await page.getByRole('button', { name: 'Next' }).click()
   }

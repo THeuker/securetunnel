@@ -52,8 +52,9 @@ test('just me: from the link to a console without organizations', async ({ page 
 
   await expect(page.getByRole('heading', { name: 'How people reach your services' })).toBeVisible()
   await expect(page.getByText('wiki.home-lab.test')).toBeVisible()
-  await expect(page.getByText('How it works, 1 of 3')).toBeVisible()
-  for (let i = 0; i < 2; i++) await page.getByRole('button', { name: 'Next' }).click()
+  await expect(page.getByText('How it works, 1 of 2')).toBeVisible()
+  await expect(page.getByText('takes care of HTTPS and asks them to authenticate. You decide who gets in.')).toBeVisible()
+  await page.getByRole('button', { name: 'Next' }).click()
   await page.getByRole('button', { name: 'Publish your first service' }).click()
 
   // One command connects the network, and the page notices by itself.
@@ -161,7 +162,8 @@ test('my customers: an own organization next to the customers', async ({ page })
   await expect(page.getByRole('alert')).toContainText('client secret')
   await page.unroute('**/setup/login')
   await page.getByRole('link', { name: 'Sign in with your provider' }).click()
-  for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Next' }).click()
+  await expect(page.getByText('How it works, 1 of 3')).toBeVisible()
+  for (let i = 0; i < 2; i++) await page.getByRole('button', { name: 'Next' }).click()
   await expect(page.getByRole('heading', { name: 'Every customer has an organization' })).toBeVisible()
   await page.getByRole('button', { name: 'Publish your first service' }).click()
   await expect(page).toHaveURL(/#\/orgs\/iautomation\/publish$/)

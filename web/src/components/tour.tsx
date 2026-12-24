@@ -29,7 +29,7 @@ export function tourScreens(me: Whoami, settings: Settings): Screen[] {
       body: (
         <>
           <p>
-            Someone opens <Mono className="break-all">{address}</Mono>. The edge, a public server, takes care of HTTPS and asks them to sign in.
+            Someone opens <Mono className="break-all">{address}</Mono>. The edge, a public server, takes care of HTTPS and asks them to authenticate. You decide who gets in.
           </p>
           <p>{staff ? 'This server has an edge built in, so there is nothing to set up. You can add more later, for example in another country.' : 'Your provider runs the edges for you.'}</p>
         </>
@@ -42,16 +42,6 @@ export function tourScreens(me: Whoami, settings: Settings): Screen[] {
         <>
           <p>It is a small program near your services, in Docker, on a server or on a NAS. It dials out to the edge, so your network needs no open ports, no VPN and no fixed address.</p>
           <p>It reaches the services you publish and nothing else. Each network is a site, with its own connectors.</p>
-        </>
-      ),
-    },
-    {
-      title: 'You decide who gets in',
-      at: ['visitor', 'edge'],
-      body: (
-        <>
-          <p>A new service asks people to sign in, and lets in everyone in your organization. You can choose the people, and the addresses they may come from.</p>
-          <p>Advanced adds groups, access for scripts, and policies such as office hours only.</p>
         </>
       ),
     },
