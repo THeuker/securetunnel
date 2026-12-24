@@ -110,8 +110,9 @@ type Resource struct {
 	// PolicyOnly drops the built-in rule made from the allow lists: only
 	// the organization's Cedar policies can let anyone in.
 	PolicyOnly bool `json:"policy_only,omitempty"`
-	// AllowIPs, for public resources, are the only client addresses or
-	// CIDRs let in; empty lets in everyone. SSO resources use policies.
+	// AllowIPs are the only client addresses or CIDRs let in; empty lets in
+	// every address. With sso, people still sign in, and no policy can let
+	// in another address.
 	AllowIPs  []string  `json:"allow_ips,omitempty"`
 	CreatedAt time.Time `json:"created_at,omitzero"`
 }
@@ -210,13 +211,16 @@ type ServiceTokensUsed struct {
 // Whoami describes the caller of the admin API.
 type Whoami struct {
 	// Tour says to show the tour: this is the admin's first time here.
-	Tour  bool   `json:"tour,omitempty"`
-	Actor string `json:"actor"`
-	Kind  string `json:"kind"` // "admin" or "token"
-	Org   string `json:"org,omitempty"`
-	Role  string `json:"role"`
-	Email string `json:"email,omitempty"`
-	Name  string `json:"name,omitempty"`
+	Tour bool `json:"tour,omitempty"`
+	// Address is where this request came from, to fill in as an allowed
+	// address: an IPv4 address, or an IPv6 /64, as devices change theirs.
+	Address string `json:"address,omitempty"`
+	Actor   string `json:"actor"`
+	Kind    string `json:"kind"` // "admin" or "token"
+	Org     string `json:"org,omitempty"`
+	Role    string `json:"role"`
+	Email   string `json:"email,omitempty"`
+	Name    string `json:"name,omitempty"`
 }
 
 // Settings are the server facts an admin needs to set things up: the
@@ -252,9 +256,6 @@ type Instance struct {
 	Name string `json:"name,omitempty"`
 	// Org is the provider's own organization.
 	Org string `json:"org,omitempty"`
-	// First is what they want to reach first: web, ssh, database or
-	// unsure. It picks the tour's example.
-	First string `json:"first,omitempty"`
 }
 
 // UpdateInstance changes the instance's settings; nil leaves one as it is.
@@ -263,6 +264,25 @@ type UpdateInstance struct {
 	Name      *string `json:"name,omitempty"`
 	Checklist *bool   `json:"checklist,omitempty"` // show the checklist
 }
+
+// ResourceCheck is what happened when the control plane's own edge reached
+// for a resource's target through a connector.
+type ResourceCheck struct {
+	Result string `json:"result"`           // one of the Check constants
+	Status int    `json:"status,omitempty"` // the HTTP status it answered with
+	Detail string `json:"detail,omitempty"` // the error, as the connector or edge saw it
+}
+
+const (
+	CheckOK          = "ok"
+	CheckPending     = "pending"      // the connector does not know the target yet
+	CheckNoConnector = "no_connector" // no tunnel from the site to this edge
+	CheckUnreachable = "unreachable"
+	CheckCertificate = "certificate" // the target's certificate is not trusted
+	CheckWantsHTTPS  = "wants_https"
+	CheckWantsHTTP   = "wants_http"
+	CheckUnavailable = "unavailable" // this control plane runs no edge
+)
 
 // Checklist is what exists of the first steps.
 type Checklist struct {

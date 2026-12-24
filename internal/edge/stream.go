@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -180,6 +181,9 @@ func (e *Edge) streamAuth(req *http.Request, rt *httpRoute, host string) (*strea
 	if !dec.Allowed {
 		e.log.Info("access denied", "org", rt.Org, "resource", rt.Name, "user", s.who, "method", "CONNECT",
 			"client", s.ip.String(), "policies", dec.Policies, "errors", dec.Errors)
+		if slices.Contains(dec.Policies, policy.AddressPolicyID(rt.Name)) {
+			return nil, http.StatusForbidden, host + " cannot be opened from this network"
+		}
 		return nil, http.StatusForbidden, "no access to " + host
 	}
 	return s, 0, ""

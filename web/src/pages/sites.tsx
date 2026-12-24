@@ -3,23 +3,14 @@ import { Plus, Trash2 } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { Connector, EnrollmentToken, Resource, Site } from '@/api/types.gen'
 import type { Scope } from '@/App'
-import { Ago, ConfigState, Confirm, EmptyState, FormPanel, Loadable, NAME_HELP, NAME_PATTERN, PageHeader, SecretPanel, Sub, TextField, When } from '@/components/common'
+import { Ago, ConfigState, Confirm, EmptyState, FormPanel, Loadable, NAME_HELP, NAME_PATTERN, PageHeader, Sub, TextField, When } from '@/components/common'
+import { EnrollPanel } from '@/components/enroll-panel'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api, can, enc, useChange, useGet } from '@/lib/api'
 import { absolute } from '@/lib/format'
-import { composeFile, dockerRun } from '@/lib/enroll'
+import { freeName } from '@/lib/target'
 import { useSession } from '@/lib/session'
-
-// enrollCommands are what to run on the new machine.
-export function enrollCommands(kind: 'connector' | 'edge', tok: EnrollmentToken, fallback?: string): string[] {
-  const server = tok.server || fallback || 'https://<control plane>:9443'
-  const dir = tok.name + '-state'
-  return [
-    `st ${kind} enroll -server ${server} -token ${tok.token} -ca-sha256 ${tok.ca_sha256} -dir ${dir}`,
-    kind === 'connector' ? `st connector -state-dir ${dir}` : 'st edge -config edge.yaml',
-  ]
-}
 
 export function SitesPage({ scope }: { scope: Scope }) {
   const { me } = useSession()
@@ -74,7 +65,7 @@ export function SitesPage({ scope }: { scope: Scope }) {
 }
 
 function SiteBlock({ scope, site }: { scope: Scope; site: Site }) {
-  const { me, settings } = useSession()
+  const { me } = useSession()
   const path = `${scope.base}/sites/${enc(site.name)}`
   const conns = useGet<Connector[]>(`${path}/connectors`)
   const [enrolling, setEnrolling] = useState(false)
@@ -118,7 +109,14 @@ function SiteBlock({ scope, site }: { scope: Scope; site: Site }) {
                 </Button>
               </Confirm>
             )}
-            <Button variant="outline" size="sm" onClick={() => setEnrolling(true)}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setName(freeName('connector', (conns.data ?? []).map((c) => c.name)))
+                setEnrolling(true)
+              }}
+            >
               <Plus />
               New connector
             </Button>
@@ -127,8 +125,8 @@ function SiteBlock({ scope, site }: { scope: Scope; site: Site }) {
       </div>
       {enrolling && (
         <FormPanel
-          title={`Enroll a connector in ${site.name}`}
-          submit="Create enrollment token"
+          title={`New connector in ${site.name}`}
+          submit="Get the command"
           pending={create.isPending}
           error={create.error}
           onCancel={() => setEnrolling(false)}
@@ -146,24 +144,7 @@ function SiteBlock({ scope, site }: { scope: Scope; site: Site }) {
         </FormPanel>
       )}
       {token && (
-        <SecretPanel
-          title={`Enroll ${token.name}`}
-          description={`Run this on a machine in ${site.name}. The token works once and expires ${absolute(token.expires_at)}.`}
-          variants={[
-            { label: 'st', note: 'Install st from the GitHub release, then enroll and run it.', lines: enrollCommands('connector', token, settings.server) },
-            {
-              label: 'docker run',
-              note: 'Enrolls on its first start and runs from then on; the volume keeps its identity.',
-              lines: [dockerRun(site.name, token, settings.server, settings.version)],
-            },
-            {
-              label: 'Docker Compose',
-              note: 'Save it as compose.yaml and run docker compose up -d.',
-              lines: [composeFile(site.name, token, settings.server, settings.version)],
-            },
-          ]}
-          onDone={() => setToken(null)}
-        />
+        <EnrollPanel scope={scope} site={site.name} token={token} onDone={() => setToken(null)} />
       )}
       <Loadable query={conns} cols={5}>
         {(cs) =>

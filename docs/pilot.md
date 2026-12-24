@@ -26,7 +26,8 @@ You need a Linux server with a public address, Docker Engine 24 or later with th
    sudo sh install.sh
    ```
 
-3. Open the link it prints. It works once, for 24 hours. Setup asks who the server is for, helps you connect Microsoft, Google or another identity provider, and has you sign in. You are then the first staff admin, with an organization of your own, and the bootstrap token is gone.
+3. Open the link it prints. It works once, for 24 hours. Setup asks who the server is for and how people sign in: Microsoft, Google or another identity provider. For Microsoft, it shows the same app registration steps as under [Microsoft Entra ID](#microsoft-entra-id), with your server's redirect addresses to copy. Then you sign in. You are now the first staff admin, with an organization of your own, and the bootstrap token is gone.
+4. **Publish your first service** follows. Run the one command it shows on a machine in your network, say where the service is, such as `192.168.1.10:8080`, and choose who can open it. The page notices the connector by itself, and tells you whether the service really answers.
 
 The later sections use the names from the manual setup. With quick setup, read them as:
 
@@ -38,7 +39,7 @@ The later sections use the names from the manual setup. With quick setup, read t
 
 Commands with `-config /etc/securetunnel/server.yaml` also work without that file.
 
-The console shows how everything works, and a checklist for the first network and app. Continue at [A first customer](#6-a-first-customer), and set up [backups](#8-backups).
+Then set up [backups](#8-backups). For a customer, continue at [A first customer](#6-a-first-customer).
 
 To change a setting that is not in the console, add a `server.yaml` with only that setting, mounted as in `deploy/docker-compose.yml`. Addresses you leave out keep following from the domain.
 
@@ -196,12 +197,23 @@ To remove someone, delete them under Staff, which ends their sessions, and remov
 In the console:
 
 1. Create an organization, such as `acme`. It may use hostnames under `acme.tunnel.example.com` without verifying a domain.
-2. Under Sites, add a site such as `office`, then create an enrollment token for a connector. The console shows the full enroll command.
-3. On a machine in that network, run the connector, either:
-   - with Docker: pick docker run or Docker Compose in the enroll panel and run that; see [Connector in Docker](#connector-in-docker);
+2. If you want people to sign in, set up the organization's identity provider first, on its Sign-in page. If the customer uses Entra, they register an app in their own tenant as in [Microsoft Entra ID](#microsoft-entra-id), with two Web redirect URIs: `https://auth.example.com/auth/callback` for their users, and `https://console.example.com/callback` for their admins. The page lists both.
+3. Under Resources, choose **Publish a service**. For a network without a connector it starts with that: name the place, such as `office`, and run the command it shows on a machine there, either:
+   - with Docker, as `docker run` or with Compose; see [Connector in Docker](#connector-in-docker);
    - or with `st`: on Linux, install the binary from the GitHub release (check it against `SHA256SUMS`), enroll it, and run it as a service with `deploy/systemd/securetunnel-connector.service`. On Windows or a Mac, enroll it the same way and run `st connector -state-dir DIR`.
-4. Under Resources, add an HTTP resource such as `app.acme.tunnel.example.com` with a target the connector can reach. Set up the organization's identity provider before you choose sign-in. If the customer uses Entra, they register an app in their own tenant as in [Microsoft Entra ID](#microsoft-entra-id), with two Web redirect URIs: `https://auth.example.com/auth/callback` for their users, and `https://console.example.com/callback` for their admins. The organization's Sign-in page in the console lists both.
-5. On the Edges page and the site's connector list, the Config column should say Up to date. Behind means an edge or connector has not picked up the latest change; Rejected the latest shows why it refused it.
+4. Say what to publish, where it is in that network, and who can open it; see [Who can open a service](#who-can-open-a-service). It gets an address such as `app.acme.tunnel.example.com`. The page then checks through the connector whether it answers. If not, it says why, and fixes a wrong protocol or a self-signed certificate with one click.
+5. On the Edges page and under Sites and connectors, the Config column should say Up to date. Behind means an edge or connector has not picked up the latest change; Rejected the latest shows why it refused it.
+
+### Who can open a service
+
+The Access page lists every service with who can open it. **Simple**, the default, has two switches that work alone or together:
+
+- **Ask people to sign in**, on for every new service: everyone in the organization, or only the email addresses and domains you list.
+- **Only allow certain addresses**, such as the office. From anywhere else nobody gets in, also after signing in. Use public addresses, because that is what the edge sees; Add mine fills in yours.
+
+With both off, anyone on the internet can open it, and the console says so.
+
+**Advanced** adds groups, service tokens and Cedar policies for the whole organization. Simple keeps such settings and says that they are there. No policy can let in an address that the service itself does not allow.
 
 ### Connector in Docker
 

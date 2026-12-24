@@ -202,7 +202,8 @@ type Server struct {
 	consoleMux  *http.ServeMux
 	consoleHost string
 	providers   providerCache
-	isSetUp     atomic.Bool  // staff can sign in; never goes back
+	isSetUp     atomic.Bool // staff can sign in; never goes back
+	localEdge   atomic.Pointer[LocalEdge]
 	guarded     *http.Client // for identity providers organizations enter
 	stop        chan struct{}
 	alerts      alerter
@@ -522,6 +523,17 @@ func (s *Server) changed(ctx context.Context) {
 	s.notify.publish(v)
 }
 
+// LocalEdge is what the control plane asks the edge in its own process.
+type LocalEdge interface {
+	// Check tries a resource's target through a connector.
+	Check(context.Context, api.Resource) api.ResourceCheck
+	// Tunnels counts a site's open tunnels to this edge by connector.
+	Tunnels(org, site string) map[string]int
+}
+
+// SetLocalEdge tells the server about the edge in its own process.
+func (s *Server) SetLocalEdge(e LocalEdge) { s.localEdge.Store(&e) }
+
 // EdgeConfig builds the current edge config snapshot.
 func (s *Server) EdgeConfig(ctx context.Context) (api.EdgeConfig, error) {
 	v, err := s.store.ConfigVersion(ctx)
@@ -560,6 +572,14 @@ func (s *Server) EdgeConfig(ctx context.Context) (api.EdgeConfig, error) {
 	tokens, err := s.store.AllServiceTokens(ctx)
 	if err != nil {
 		return api.EdgeConfig{}, err
+	}
+	// Behind sign-in, allowed addresses travel as policies: edges before
+	// v0.1.6 refuse a config with them on such a route.
+	policies = append(policies, policy.AddressRules(routes)...)
+	for i := range routes {
+		if routes[i].Access == "sso" {
+			routes[i].AllowIPs = nil
+		}
 	}
 	return api.EdgeConfig{Version: v, Routes: routes, RevokedSerials: revoked, AuthURL: s.cfg.AuthURL, ConsoleURL: s.cfg.ConsoleURL,
 		RevokedSessions: sessions, IdentityKeys: keys, Policies: policies, ServiceTokens: tokens}, nil

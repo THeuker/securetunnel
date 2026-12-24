@@ -23,7 +23,8 @@ import { OrganizationsPage } from '@/pages/organizations'
 import { ResourcesPage } from '@/pages/resources'
 import { SitesPage } from '@/pages/sites'
 import { DomainsPage } from '@/pages/domains'
-import { PoliciesPage } from '@/pages/policies'
+import { AccessPage } from '@/pages/access'
+import { PublishPage } from '@/pages/publish'
 import { UsersPage } from '@/pages/users'
 import { OrgSignInPage, ProviderSignInPage } from '@/pages/sign-in'
 import { AdminsPage } from '@/pages/admins'
@@ -46,10 +47,10 @@ interface Tab {
 
 const ORG_TABS: Tab[] = [
   { id: 'resources', label: 'Resources', need: 'viewer', page: ResourcesPage },
+  { id: 'policies', label: 'Access', need: 'viewer', page: AccessPage },
   { id: 'sites', label: 'Sites and connectors', need: 'viewer', page: SitesPage },
   { id: 'alerts', label: 'Alerts', need: 'viewer', page: AlertsPage },
   { id: 'domains', label: 'Domains', need: 'viewer', page: DomainsPage },
-  { id: 'policies', label: 'Policies', need: 'viewer', page: PoliciesPage },
   { id: 'users', label: 'Users', need: 'viewer', page: UsersPage },
   { id: 'service-tokens', label: 'Service tokens', need: 'viewer', page: ServiceTokensPage },
   { id: 'sign-in', label: 'Sign-in', need: 'viewer', page: OrgSignInPage },
@@ -58,6 +59,9 @@ const ORG_TABS: Tab[] = [
   { id: 'tokens', label: 'API tokens', need: 'admin', page: TokensPage },
   { id: 'audit', label: 'Audit log', need: 'viewer', page: AuditPage },
 ]
+
+// Publishing is a task, not a section, so it has no tab of its own.
+const PUBLISH: Tab = { id: 'publish', label: 'Publish a service', need: 'operator', page: PublishPage }
 
 const PROVIDER_TABS: Tab[] = [
   { id: 'edges', label: 'Edges', need: 'viewer', page: EdgesPage },
@@ -86,14 +90,26 @@ function Shell() {
   const { me } = useSession()
   const only = useOnlyOrg()
   const [tour, setTour] = useState(!!me.tour)
-  const endTour = () => {
+  // The tour stays until the page it leads to is there: the page under it
+  // may redirect by itself, and would win.
+  const [leaving, setLeaving] = useState('')
+  const { pathname } = useLocation()
+  const navigate = useNavigate()
+  useEffect(() => {
+    if (!leaving || pathname !== leaving) return
     setTour(false)
+    setLeaving('')
+  }, [leaving, pathname])
+  const endTour = (to?: string) => {
     if (me.tour) void api('POST', '/me/tour').catch(() => {})
+    if (!to) return setTour(false)
+    setLeaving(to)
+    void navigate(to)
   }
   return (
     <div className="min-h-dvh">
       <header className="sticky top-0 z-30 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
-        <div className="mx-auto flex h-14 max-w-7xl items-center gap-6 px-4 sm:px-6">
+        <div className="mx-auto flex h-14 max-w-7xl items-center gap-3 px-4 sm:gap-6 sm:px-6">
           <NavLink to="/" className="font-semibold tracking-tight whitespace-nowrap" aria-label="SecureTunnel console home">
             SecureTunnel
           </NavLink>
@@ -103,7 +119,7 @@ function Shell() {
               <TopLink to="/provider" label={only ? 'Settings' : 'Provider'} />
             </nav>
           )}
-          <div className="ml-auto">
+          <div className="ml-auto min-w-0">
             <UserMenu onTour={() => setTour(true)} />
           </div>
         </div>
@@ -136,7 +152,7 @@ function UserMenu({ onTour }: { onTour: () => void }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" className="max-w-[16rem] gap-2">
+        <Button variant="ghost" className="w-full max-w-[16rem] min-w-0 gap-2">
           <span className="truncate">{me.email || me.actor}</span>
           <ChevronDown className="opacity-60" />
         </Button>
@@ -235,7 +251,7 @@ function OrgArea() {
   const only = useOnlyOrg()
   const { org = '', tab } = useParams()
   const tabs = ORG_TABS.filter((t) => can(me, t.need))
-  const current = tabs.find((t) => t.id === tab)
+  const current = tab === PUBLISH.id ? PUBLISH : tabs.find((t) => t.id === tab)
   // Organization admins get only their own organization here.
   const orgs = useGet<Organization[]>('/orgs')
   const name = orgs.data?.find((o) => o.slug === org)?.name || org

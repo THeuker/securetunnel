@@ -7,7 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { api, can, enc, useChange, useGet } from '@/lib/api'
 import { absolute } from '@/lib/format'
 import { useSession } from '@/lib/session'
-import { enrollCommands } from '@/pages/sites'
+import { enrollCommands } from '@/lib/enroll'
 
 export function EdgesPage() {
   const { me, settings } = useSession()

@@ -13,6 +13,15 @@ function server(tok: EnrollmentToken, fallback?: string) {
   return tok.server || fallback || 'https://<control plane>:9443'
 }
 
+// enrollCommands are what to run on the new machine without Docker.
+export function enrollCommands(kind: 'connector' | 'edge', tok: EnrollmentToken, fallback?: string): string[] {
+  const dir = tok.name + '-state'
+  return [
+    `st ${kind} enroll -server ${server(tok, fallback)} -token ${tok.token} -ca-sha256 ${tok.ca_sha256} -dir ${dir}`,
+    kind === 'connector' ? `st connector -state-dir ${dir}` : 'st edge -config edge.yaml',
+  ]
+}
+
 // containerName names a connector's container and volume: one per
 // connector, so several fit on one host.
 export function containerName(site: string, tok: EnrollmentToken) {

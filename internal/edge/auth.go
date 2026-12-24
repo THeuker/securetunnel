@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -114,7 +115,11 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 			http.Error(w, "this service token may not use this resource", http.StatusForbidden)
 			return nil, false
 		}
-		authPage(w, http.StatusForbidden, "No access", "You are signed in as "+firstNonEmpty(claims.Email, claims.Name, claims.Subject)+", but you do not have access to this page on "+host+".")
+		why := "you do not have access to this page on " + host + "."
+		if slices.Contains(dec.Policies, policy.AddressPolicyID(rt.Name)) {
+			why = host + " cannot be opened from this network."
+		}
+		authPage(w, http.StatusForbidden, "No access", "You are signed in as "+firstNonEmpty(claims.Email, claims.Name, claims.Subject)+", but "+why)
 		return nil, false
 	}
 

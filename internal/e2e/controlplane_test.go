@@ -151,6 +151,7 @@ func newCPFull(t *testing.T, embeddedEdge bool, sso *ssoOpts, configure func(*co
 		}
 		done := make(chan struct{})
 		go func() {
+			srv.SetLocalEdge(e)
 			srv.WatchEdgeConfig(ctx, e.Apply, func(ctx context.Context) error { return edge.Probe(ctx, e.Addrs().HTTPS, srv.EdgeHostname()) })
 			close(done)
 		}()

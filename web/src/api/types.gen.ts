@@ -199,6 +199,7 @@ export interface ServiceToken {
 
 export interface Whoami {
   tour?: boolean
+  address?: string
   actor: string
   kind: string
   org?: string
@@ -263,7 +264,6 @@ export interface Instance {
   type: string
   name?: string
   org?: string
-  first?: string
 }
 
 export interface UpdateInstance {
@@ -280,6 +280,12 @@ export interface Checklist {
   staff: boolean
   customer: boolean
   dismissed: boolean
+}
+
+export interface ResourceCheck {
+  result: string
+  status?: number
+  detail?: string
 }
 
 export interface SetupState {

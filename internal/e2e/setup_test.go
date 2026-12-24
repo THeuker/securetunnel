@@ -127,7 +127,7 @@ func testBrowserSetup(t *testing.T, typ string) {
 	if st := b.state(); !st.Needed || st.Session || st.IdentityProvider != nil || len(st.RedirectURIs) != 0 || st.DefaultDomain != "" {
 		t.Fatalf("state without a session %+v", st)
 	}
-	inst := api.Instance{Type: typ, Name: "My MSP", Org: "mymsp", First: "ssh"}
+	inst := api.Instance{Type: typ, Name: "My MSP", Org: "mymsp"}
 	b.want("PUT", "/setup/api/instance", inst, 401)
 	b.want("PUT", "/setup/api/identity-provider", s.provider(), 401)
 	if out := b.want("GET", "/setup/login", nil, 200); !strings.HasPrefix(out, "/setup?problem=session") {

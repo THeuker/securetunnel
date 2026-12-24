@@ -185,13 +185,15 @@ export function SecretPanel({
   description,
   lines,
   variants,
+  status,
   onDone,
 }: {
   title: string
   description: ReactNode
+  status?: ReactNode // what came of it, under the commands
   lines?: string[]
   variants?: { label: string; note?: ReactNode; lines: string[] }[]
-  onDone: () => void
+  onDone?: () => void
 }) {
   const [pick, setPick] = useState(0)
   const shown = variants?.[pick] ?? { label: '', note: undefined, lines: lines ?? [] }
@@ -208,7 +210,7 @@ export function SecretPanel({
               aria-pressed={i === pick}
               onClick={() => setPick(i)}
               className={cn(
-                'rounded px-3 py-1 text-sm focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
+                'rounded-[calc(var(--radius-md)-2px)] px-3 py-1 text-sm focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
                 i === pick ? 'bg-graphite text-graphite-foreground' : 'text-graphite-muted hover:text-graphite-foreground',
               )}
             >
@@ -226,9 +228,12 @@ export function SecretPanel({
           </div>
         ))}
       </div>
-      <Button variant="outline" size="sm" className="mt-4 border-graphite-muted/40 bg-transparent text-graphite-foreground hover:bg-graphite-2 hover:text-graphite-foreground" onClick={onDone}>
-        Done
-      </Button>
+      {status && <div className="mt-4">{status}</div>}
+      {onDone && (
+        <Button variant="outline" size="sm" className="mt-4 border-graphite-muted/40 bg-transparent text-graphite-foreground hover:bg-graphite-2 hover:text-graphite-foreground" onClick={onDone}>
+          Done
+        </Button>
+      )}
     </section>
   )
 }

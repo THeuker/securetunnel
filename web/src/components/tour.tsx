@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowRight } from 'lucide-react'
-import type { Whoami, Settings } from '@/api/types.gen'
+import type { Resource, Whoami, Settings } from '@/api/types.gen'
 import { Mono } from '@/components/common'
 import { Button } from '@/components/ui/button'
-import { isStaff } from '@/lib/api'
+import { can, enc, isStaff, useGet } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { cn } from '@/lib/utils'
 
@@ -15,52 +15,33 @@ export interface Screen {
   body: ReactNode
 }
 
-// tourScreens explains how a visitor reaches an app, with what this person
-// wanted to reach first as the example. Organization admins skip what the
-// provider runs for them.
+// tourScreens explains how a visitor reaches a service, in as few screens
+// as it takes. Organization admins skip what the provider runs for them.
 export function tourScreens(me: Whoami, settings: Settings): Screen[] {
   const staff = isStaff(me)
-  const { type, org, first } = settings.instance ?? { type: 'msp' }
-  const msp = type === 'msp'
-  const domain = settings.default_domain
+  const { type, org } = settings.instance ?? { type: 'msp' }
   const slug = me.org || org || 'acme'
-  const [thing, app] = first === 'ssh' ? ['server', 'ssh'] : first === 'database' ? ['database', 'db'] : ['app', 'wiki']
-  const tcp = first === 'ssh' || first === 'database'
-  const address = `${app}.${slug}.${domain ?? 'example.com'}`
-
+  const address = `wiki.${slug}.${settings.default_domain ?? 'example.com'}`
   const screens: Screen[] = [
     {
-      title: `How people reach your ${thing}`,
-      at: ['visitor', 'edge', 'connector', 'app'],
+      title: 'How people reach your services',
+      at: ['visitor', 'edge'],
       body: (
         <>
           <p>
-            Someone opens <Mono className="break-all">{address}</Mono>. The edge signs them in and passes the request to a connector in your network, which hands it to your {thing}.
+            Someone opens <Mono className="break-all">{address}</Mono>. The edge, a public server, takes care of HTTPS and asks them to sign in.
           </p>
-          <p>Your network needs no open ports, no VPN and no fixed address.</p>
+          <p>{staff ? 'This server has an edge built in, so there is nothing to set up. You can add more later, for example in another country.' : 'Your provider runs the edges for you.'}</p>
         </>
       ),
     },
-  ]
-  if (staff)
-    screens.push({
-      title: 'The edge is the front door',
-      at: ['edge'],
-      body: (
-        <>
-          <p>An edge is a public server that receives visitors, takes care of certificates and asks people to sign in. This server already has one built in, so there is nothing to do.</p>
-          <p>Later you can add more, for example closer to people in another country.</p>
-        </>
-      ),
-    })
-  screens.push(
     {
-      title: 'The connector sits in your network',
-      at: ['connector'],
+      title: 'A connector sits in your network',
+      at: ['connector', 'app'],
       body: (
         <>
-          <p>A connector is a small program that you run near your {thing}, on a server, a NAS or in Docker. It only dials out to the edge.</p>
-          <p>It reaches the targets you publish and nothing else. Run two in one place, and one can stop without anybody noticing.</p>
+          <p>It is a small program near your services, in Docker, on a server or on a NAS. It dials out to the edge, so your network needs no open ports, no VPN and no fixed address.</p>
+          <p>It reaches the services you publish and nothing else. Each network is a site, with its own connectors.</p>
         </>
       ),
     },
@@ -69,59 +50,27 @@ export function tourScreens(me: Whoami, settings: Settings): Screen[] {
       at: ['visitor', 'edge'],
       body: (
         <>
-          <p>Unless you choose otherwise, everyone who can sign in to your organization can open a new {thing}. You can limit it to email addresses, domains or groups.</p>
-          <p>Policies add finer rules, such as office hours or read-only access. A rule that forbids always wins.</p>
-          {tcp && (
-            <p>
-              For a {thing}, people run <Mono>st access tcp</Mono> on their own computer. It signs them in through the browser first.
-            </p>
-          )}
+          <p>A new service asks people to sign in, and lets in everyone in your organization. You can choose the people, and the addresses they may come from.</p>
+          <p>Advanced adds groups, access for scripts, and policies such as office hours only.</p>
         </>
       ),
     },
-  )
-  if (staff && msp)
+  ]
+  if (staff && type === 'msp')
     screens.push({
       title: 'Every customer has an organization',
       at: [],
       body: (
         <>
-          <p>An organization has its own apps, sign-in, rules and admins. Customers never see each other. Yours is one of them.</p>
-          <p>Inside it, a site is one place with a network, such as an office. Connectors belong to a site.</p>
+          <p>An organization has its own services, sign-in, rules and admins. Customers never see each other.</p>
+          <p>Yours is one of them, for what you run yourself.</p>
         </>
       ),
     })
-  else
-    screens.push({
-      title: 'A site is one of your networks',
-      at: ['connector', 'app'],
-      body: (
-        <>
-          <p>Make a site for each place with a network, such as an office, a home or a data center. Connectors belong to a site.</p>
-          <p>Each {thing} you publish belongs to the site where it runs.</p>
-        </>
-      ),
-    })
-  screens.push({
-    title: 'Addresses work right away',
-    at: ['visitor'],
-    body: (
-      <>
-        {domain ? (
-          <p>
-            Everything under <Mono className="break-all">{`${slug}.${domain}`}</Mono> is yours to use, certificates included.
-          </p>
-        ) : (
-          <p>Your provider can tell you which addresses you can use.</p>
-        )}
-        <p>To use your own domain, add it under Domains and prove that it is yours with a DNS record.</p>
-      </>
-    ),
-  })
   return screens
 }
 
-const LABELS: Record<Node, string> = { visitor: 'Visitor', edge: 'Edge', connector: 'Connector', app: 'App' }
+const LABELS: Record<Node, string> = { visitor: 'Visitor', edge: 'Edge', connector: 'Connector', app: 'Service' }
 
 // Route draws the path of a request, with the part being explained lit.
 function Route({ at }: { at: Node[] }) {
@@ -142,8 +91,13 @@ function Route({ at }: { at: Node[] }) {
   )
 }
 
-export function Tour({ onDone }: { onDone: () => void }) {
+// Tour ends in the console or, for someone new whose organization has
+// nothing published yet, at publishing the first service.
+export function Tour({ onDone }: { onDone: (to?: string) => void }) {
   const { me, settings } = useSession()
+  const org = me.org || settings.instance.org
+  const resources = useGet<Resource[]>(me.tour && org && can(me, 'operator') ? `/orgs/${enc(org)}/resources` : null)
+  const start = resources.data !== undefined && !resources.data?.length ? `/orgs/${enc(org!)}/publish` : undefined
   const screens = tourScreens(me, settings)
   const [i, setI] = useState(0)
   const heading = useRef<HTMLHeadingElement>(null)
@@ -175,11 +129,11 @@ export function Tour({ onDone }: { onDone: () => void }) {
         </div>
         <div className="flex gap-2">
           {!last && (
-            <Button variant="ghost" onClick={onDone}>
+            <Button variant="ghost" onClick={() => onDone()}>
               Skip
             </Button>
           )}
-          <Button onClick={() => (last ? onDone() : setI(i + 1))}>{last ? 'Go to the console' : 'Next'}</Button>
+          <Button onClick={() => (last ? onDone(start) : setI(i + 1))}>{!last ? 'Next' : start ? 'Publish your first service' : 'Go to the console'}</Button>
         </div>
       </div>
     </main>

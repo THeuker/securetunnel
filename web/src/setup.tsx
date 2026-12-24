@@ -4,9 +4,9 @@ import type { Instance, SetupState } from '@/api/types.gen'
 import { Choices } from '@/components/choice'
 import { ActionError, CopyButton, ErrorState, Mono, NAME_HELP, NAME_PATTERN, TextField } from '@/components/common'
 import { Button } from '@/components/ui/button'
-import { ApiError, request } from '@/lib/api'
+import { request } from '@/lib/api'
 import { shortName } from '@/lib/names'
-import { ACCOUNT_TYPES, FIRST_APPS, providerBody, providerKind, tenantOf, type AccountType, type ProviderKind } from '@/lib/setup'
+import { ACCOUNT_TYPES, providerBody, providerKind, tenantOf, type AccountType, type ProviderKind } from '@/lib/setup'
 
 // Setup in the browser, at /setup. The one-time link puts its token in the
 // fragment; openSetup trades it for a session cookie before anything shows.
@@ -30,8 +30,10 @@ export async function openSetup(): Promise<{ state: SetupState | null; error: un
   }
 }
 
-type Step = 'type' | 'name' | 'first' | 'provider' | 'signin'
-const STEPS: Step[] = ['type', 'name', 'first', 'provider', 'signin']
+// signin only shows to someone who comes back after a sign-in that failed or
+// was left halfway; otherwise the provider step leads straight into it.
+type Step = 'who' | 'provider' | 'signin'
+const STEPS: Step[] = ['who', 'provider']
 
 const PROBLEMS: Record<string, string> = {
   session: 'This setup session has ended, or it was started in another browser.',
@@ -121,12 +123,12 @@ function NoSession({ needed, error }: { needed: boolean; error: unknown }) {
 function Wizard({ state, problem }: { state: SetupState; problem?: string }) {
   const saved = state.instance.org ? state.instance : null
   const idp = state.identity_provider
-  const [step, setStep] = useState<Step>(() => (state.recover ? (problem && idp ? 'signin' : 'provider') : !saved ? 'type' : idp ? 'signin' : 'provider'))
+  const [step, setStep] = useState<Step>(() => (state.recover ? (problem && idp ? 'signin' : 'provider') : !saved ? 'who' : idp ? 'signin' : 'provider'))
   const [type, setType] = useState<AccountType | ''>((saved?.type as AccountType) ?? '')
   const [name, setName] = useState(saved?.name ?? '')
   const [slug, setSlug] = useState(saved?.org ?? '')
   const [ownSlug, setOwnSlug] = useState(!!saved && saved.org !== shortName(saved.name ?? ''))
-  const [first, setFirst] = useState(saved?.first ?? '')
+  const [editSlug, setEditSlug] = useState(ownSlug || !state.default_domain)
   const [kind, setKind] = useState<ProviderKind | ''>(idp ? providerKind(idp.issuer) : '')
   const [form, setForm] = useState({
     tenant: idp ? tenantOf(idp.issuer) : '',
@@ -139,34 +141,36 @@ function Wizard({ state, problem }: { state: SetupState; problem?: string }) {
   const [error, setError] = useState<unknown>(null)
   const [note, setNote] = useState(problem)
 
-  const steps = state.recover ? STEPS.slice(3) : STEPS
-  const at = steps.indexOf(step)
+  const steps = state.recover ? STEPS.slice(1) : STEPS
+  const at = steps.indexOf(step === 'signin' ? 'provider' : step)
   const go = (s: Step) => {
     setError(null)
     setNote(undefined)
     setStep(s)
   }
-  const save = async (path: string, body: unknown, next: Step) => {
+  const save = async (path: string, body: unknown, next: () => void) => {
     setBusy(true)
     setError(null)
     try {
       await request('PUT', path, body)
-      go(next)
+      next()
     } catch (err) {
       setError(err)
-      // A name the server refuses is fixed where it was typed.
-      if (path.endsWith('/instance') && err instanceof ApiError && err.status === 400) setStep('name')
-    } finally {
+      // A short name the server refuses can be changed where it shows.
+      if (path.endsWith('/instance')) setEditSlug(true)
       setBusy(false)
     }
   }
   const submit = () => {
-    if (step === 'type') go('name')
-    if (step === 'name') go('first')
-    if (step === 'first') void save('/setup/api/instance', { type, name: name.trim() || slug, org: slug, first } satisfies Instance, 'provider')
-    if (step === 'provider' && kind) void save('/setup/api/identity-provider', providerBody(kind, form), 'signin')
+    if (step === 'who')
+      void save('/setup/api/instance', { type, name: name.trim() || slug, org: slug } satisfies Instance, () => {
+        setBusy(false)
+        go('provider')
+      })
+    // The button stays busy until the identity provider's page is there.
+    if (step === 'provider' && kind) void save('/setup/api/identity-provider', providerBody(kind, form), () => location.assign('/setup/login'))
   }
-  const ready = step === 'type' ? !!type : step === 'first' ? !!first : step === 'provider' ? !!kind : true
+  const ready = step === 'who' ? !!type && !!slug : !!kind
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: e.target.value })
 
   return (
@@ -177,64 +181,71 @@ function Wizard({ state, problem }: { state: SetupState; problem?: string }) {
           submit()
         }}
       >
-        {step === 'type' && (
+        {step === 'who' && (
           <>
-            <Heading title="Who is this for?">It decides what the console shows. You can change it later, and it never leaves this server.</Heading>
-            <Choices name="type" legend="Who is this for?" options={ACCOUNT_TYPES} value={type} onChange={setType} />
-          </>
-        )}
-        {step === 'name' && (
-          <>
-            <Heading title={type === 'solo' ? 'What should we call your network?' : 'What is your company called?'}>
-              {type === 'msp' ? 'You get an organization for your own apps. Your customers come next to it.' : 'Your apps, servers and rules live in an organization with this name.'}
-            </Heading>
-            <div className="grid gap-5">
-              <TextField
-                id="setup-name"
-                label={type === 'solo' ? 'Name' : 'Company name'}
-                required
-                maxLength={200}
-                placeholder={type === 'solo' ? 'Home' : 'Acme IT'}
-                value={name}
-                onChange={(e) => {
-                  setName(e.target.value)
-                  if (!ownSlug) setSlug(shortName(e.target.value))
-                }}
-              />
-              <TextField
-                id="setup-slug"
-                label="Short name"
-                required
-                pattern={NAME_PATTERN}
-                maxLength={63}
-                help={
-                  <>
-                    {NAME_HELP} It cannot be changed later.
-                    {state.default_domain && (
-                      <>
-                        {' '}
-                        Your apps get addresses such as{' '}
-                        <span className="font-mono break-all text-foreground">
-                          wiki.{slug || 'name'}.{state.default_domain}
-                        </span>
-                      </>
-                    )}
-                  </>
+            <Heading title="Who is this for?">You can change this later. It never leaves this server.</Heading>
+            <Choices
+              name="type"
+              legend="Who is this for?"
+              options={ACCOUNT_TYPES}
+              value={type}
+              onChange={(t) => {
+                setType(t)
+                if (t === 'solo' && !name) {
+                  setName('Home')
+                  setSlug('home')
                 }
-                value={slug}
-                onChange={(e) => {
-                  const v = e.target.value.toLowerCase()
-                  setSlug(v)
-                  setOwnSlug(v !== '' && v !== shortName(name))
-                }}
-              />
-            </div>
-          </>
-        )}
-        {step === 'first' && (
-          <>
-            <Heading title="What do you want to reach first?">We use it as the example when we show how everything works.</Heading>
-            <Choices name="first" legend="What do you want to reach first?" options={FIRST_APPS} value={first} onChange={setFirst} />
+                if (t !== 'solo' && name === 'Home') {
+                  setName('')
+                  if (!ownSlug) setSlug('')
+                }
+              }}
+            />
+            {type && (
+              <div className="mt-8 grid gap-3">
+                <TextField
+                  id="setup-name"
+                  label={type === 'solo' ? 'Name' : 'Company name'}
+                  required
+                  maxLength={200}
+                  placeholder={type === 'solo' ? 'Home' : 'Acme IT'}
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value)
+                    if (!ownSlug) setSlug(shortName(e.target.value))
+                  }}
+                />
+                {editSlug ? (
+                  <TextField
+                    id="setup-slug"
+                    label="Short name"
+                    required
+                    pattern={NAME_PATTERN}
+                    maxLength={63}
+                    help={`${NAME_HELP} It is part of your addresses and cannot be changed later.`}
+                    value={slug}
+                    onChange={(e) => {
+                      const v = e.target.value.toLowerCase()
+                      setSlug(v)
+                      setOwnSlug(v !== '' && v !== shortName(name))
+                    }}
+                  />
+                ) : (
+                  slug && (
+                    <p className="text-sm text-muted-foreground">
+                      Your services get addresses such as{' '}
+                      <span className="font-mono text-[0.8125rem] break-all text-foreground">
+                        wiki.{slug}.{state.default_domain}
+                      </span>
+                      . That part stays.{' '}
+                      <Button type="button" variant="link" className="h-auto p-0" onClick={() => setEditSlug(true)}>
+                        Shorten it
+                      </Button>
+                    </p>
+                  )
+                )}
+              </div>
+            )}
           </>
         )}
         {step === 'provider' && (
@@ -263,9 +274,9 @@ function Wizard({ state, problem }: { state: SetupState; problem?: string }) {
               <section className="mt-8 border-t pt-8">
                 <Instructions kind={kind} uris={state.redirect_uris} />
                 <div className="mt-6 grid gap-5">
-                  {kind === 'microsoft' && <TextField id="setup-tenant" label="Directory (tenant) ID" required pattern="[A-Za-z0-9.\-]+" value={form.tenant} onChange={set('tenant')} />}
                   {kind === 'other' && <TextField id="setup-issuer" label="Issuer URL" type="url" required placeholder="https://id.example.com/realms/main" value={form.issuer} onChange={set('issuer')} />}
                   <TextField id="setup-client" label={kind === 'microsoft' ? 'Application (client) ID' : 'Client ID'} required value={form.client} onChange={set('client')} />
+                  {kind === 'microsoft' && <TextField id="setup-tenant" label="Directory (tenant) ID" required pattern="[A-Za-z0-9.\-]+" value={form.tenant} onChange={set('tenant')} />}
                   <TextField
                     id="setup-secret"
                     label="Client secret"
@@ -320,19 +331,20 @@ function Wizard({ state, problem }: { state: SetupState; problem?: string }) {
             )}
             <Button type="submit" disabled={!ready || busy}>
               {busy && <Loader2 className="animate-spin" />}
-              {step === 'provider' ? 'Check and continue' : 'Continue'}
+              {step === 'provider' ? 'Continue to sign in' : 'Continue'}
             </Button>
           </div>
         )}
+        {step === 'provider' && kind && <p className="mt-3 text-right text-sm text-muted-foreground">{state.recover ? 'The account you sign in with becomes a staff admin.' : 'The account you sign in with becomes the first admin.'}</p>}
       </form>
     </Page>
   )
 }
 
 function Instructions({ kind, uris }: { kind: ProviderKind; uris: string[] }) {
-  const addresses = (
+  const list = (some: string[]) => (
     <ul className="mt-2 grid gap-2">
-      {uris.map((u) => (
+      {some.map((u) => (
         <li key={u} className="flex flex-wrap items-center gap-2">
           <Mono className="break-all">{u}</Mono>
           <CopyButton text={u} />
@@ -340,20 +352,35 @@ function Instructions({ kind, uris }: { kind: ProviderKind; uris: string[] }) {
       ))}
     </ul>
   )
+  const addresses = list(uris)
   const both = uris.length > 1 ? 'both addresses' : 'this address'
   return (
     <>
-      <h2 className="font-semibold">{kind === 'microsoft' ? 'In the Entra admin center' : kind === 'google' ? 'In the Google Cloud console' : 'At your provider'}</h2>
+      <h2 className="font-semibold">{kind === 'microsoft' ? 'Register an app in Microsoft Entra' : kind === 'google' ? 'In the Google Cloud console' : 'At your provider'}</h2>
       <ol className="mt-3 list-decimal space-y-3 pl-5 text-sm marker:text-muted-foreground">
         {kind === 'microsoft' && (
           <>
-            <li>Under App registrations, choose New registration. Keep “Accounts in this organizational directory only”.</li>
             <li>
-              Under Authentication, add the platform Web with {both}:{addresses}
+              In the{' '}
+              <a href="https://entra.microsoft.com" target="_blank" rel="noreferrer" className="font-medium text-primary underline underline-offset-4">
+                Entra admin center
+              </a>
+              , go to App registrations, New registration:
+              <ul className="mt-2 list-disc space-y-2 pl-5">
+                <li>Name: for example “SecureTunnel”.</li>
+                <li>Supported account types: accounts in this organizational directory only.</li>
+                <li>Redirect URI: platform Web, with this address:{list(uris.slice(0, 1))}</li>
+              </ul>
             </li>
-            <li>Under Certificates &amp; secrets, create a client secret and copy its Value. Entra shows it only once.</li>
+            {uris.length > 1 && (
+              <li>
+                Under Authentication, add {uris.length > 2 ? 'these redirect URIs' : 'a second redirect URI'} to Web:{list(uris.slice(1))}
+              </li>
+            )}
+            <li>On the Overview page, copy the Application (client) ID and the Directory (tenant) ID.</li>
+            <li>Under Certificates &amp; secrets, create a client secret and copy its Value, not its Secret ID. Entra shows it only once.</li>
             <li>Under Token configuration, add the optional claim “email” to the ID token.</li>
-            <li>Copy the two IDs from the Overview page.</li>
+            <li>Optional: under Enterprise applications, open the same app, set Assignment required to Yes, and assign who may sign in.</li>
           </>
         )}
         {kind === 'google' && (

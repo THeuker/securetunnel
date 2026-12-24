@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -157,7 +158,19 @@ func (s *Server) adminAuth(sc scope, need string, h func(http.ResponseWriter, *h
 
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request, _ string) {
 	a := actorOf(r)
-	writeJSON(w, http.StatusOK, api.Whoami{Actor: a.Label, Kind: a.Kind, Org: a.OrgSlug, Role: a.Role, Email: a.Email, Name: a.Name, Tour: a.Tour})
+	writeJSON(w, http.StatusOK, api.Whoami{Actor: a.Label, Kind: a.Kind, Org: a.OrgSlug, Role: a.Role, Email: a.Email, Name: a.Name, Tour: a.Tour, Address: ownAddress(s.clientIP(r))})
+}
+
+// ownAddress is what to allow for someone at ip.
+func ownAddress(ip netip.Addr) string {
+	ip = ip.Unmap().WithZone("")
+	if !ip.Is6() {
+		if !ip.IsValid() {
+			return ""
+		}
+		return ip.String()
+	}
+	return netip.PrefixFrom(ip, 64).Masked().String()
 }
 
 // --- admins ---

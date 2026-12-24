@@ -19,8 +19,8 @@ export function Checklist() {
   const type = settings.instance.type
   const base = `/orgs/${enc(org)}`
   const steps = [
-    { done: c.network, title: 'Connect a network', text: 'Add a site and run a connector there.', to: `${base}/sites` },
-    { done: c.app, title: 'Publish your first app', text: 'Give it an address and point it at the target.', to: `${base}/resources` },
+    { done: c.network, title: 'Connect a network', text: 'Run one command on a machine there.', to: `${base}/publish` },
+    { done: c.app, title: 'Publish your first service', text: 'Say where it is and who can open it.', to: `${base}/publish` },
     { done: c.user, title: 'Open it and sign in', text: 'Check that the right people get in, and others do not.', to: `${base}/resources` },
     { done: c.notifications, title: 'Get a message when something breaks', text: 'By email, Slack, Teams or a webhook.', to: '/provider/notifications' },
     ...(type === 'solo' ? [] : [{ done: c.staff, title: 'Add a colleague', text: 'So you are not the only one with access.', to: '/provider/staff' }]),

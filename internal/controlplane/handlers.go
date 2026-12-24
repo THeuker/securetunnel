@@ -103,6 +103,7 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	route("DELETE /v1/orgs/{org}/sites/{site}/connectors/{name}", scopeOrg, o, s.revokeConnector)
 	route("GET /v1/orgs/{org}/resources", scopeOrg, v, s.listResources)
 	route("POST /v1/orgs/{org}/resources", scopeOrg, o, s.createResource)
+	route("POST /v1/orgs/{org}/resources/{name}/check", scopeOrg, o, s.checkTarget)
 	route("PUT /v1/orgs/{org}/resources/{name}", scopeOrg, o, s.updateResource)
 	route("DELETE /v1/orgs/{org}/resources/{name}", scopeOrg, o, s.deleteResource)
 	route("GET /v1/orgs/{org}/audit", scopeOrg, v, s.listOrgAudit)
@@ -344,6 +345,17 @@ func (s *Server) listConnectors(w http.ResponseWriter, r *http.Request, _ string
 	for i := range list {
 		markCurrent(&list[i].AgentStatus, cur)
 	}
+	// A connector reports its tunnels about once a minute. The edge in this
+	// process knows its own at once, so a new connector shows right away.
+	if e := s.localEdge.Load(); e != nil {
+		live := (*e).Tunnels(o.Slug, st.Name)
+		for i := range list {
+			c := &list[i]
+			if n := live[c.Name]; c.Status == "active" && n > 0 && (c.Tunnels == nil || *c.Tunnels < n) {
+				c.Tunnels = &n
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, list)
 }
 
@@ -578,9 +590,6 @@ func validateResource(in *api.Resource) error {
 	if in.PolicyOnly && lists > 0 {
 		return errors.New("policy_only resources ignore allow lists; leave them out")
 	}
-	if len(in.AllowIPs) > 0 && in.Access != "public" {
-		return errors.New("allow_ips is for public resources; with sso, write a policy on context.ip")
-	}
 	for i, a := range in.AllowIPs {
 		p, err := parsePrefix(a)
 		if err != nil {
@@ -663,6 +672,26 @@ func (s *Server) createResource(w http.ResponseWriter, r *http.Request, actor st
 	s.audit(r.Context(), actor, o.ID, "resource.create", res.Name, res.Type+" "+res.Hostname+" -> "+st.Name+" "+res.Target)
 	s.changed(r.Context())
 	writeJSON(w, http.StatusCreated, res)
+}
+
+// checkTarget tries a resource's target through the built-in edge, so
+// whoever publishes it sees at once whether it answers.
+func (s *Server) checkTarget(w http.ResponseWriter, r *http.Request, _ string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	res, err := s.store.GetResource(r.Context(), o, r.PathValue("name"))
+	if err != nil {
+		storeErr(w, err, "resource")
+		return
+	}
+	e := s.localEdge.Load()
+	if e == nil {
+		writeJSON(w, http.StatusOK, api.ResourceCheck{Result: api.CheckUnavailable})
+		return
+	}
+	writeJSON(w, http.StatusOK, (*e).Check(r.Context(), res))
 }
 
 // checkResource validates a resource to create or, with oldHost set to its

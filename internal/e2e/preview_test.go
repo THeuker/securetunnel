@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/THeuker/securetunnel/internal/agent"
 	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/oidc/oidctest"
 )
@@ -182,8 +184,22 @@ func serveNewInstance(t *testing.T, port int) {
 			return nil
 		},
 	}
+	// Two services to publish: one plain, one with a self-signed certificate.
+	_, target := newRecorder(t)
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") }))
+	t.Cleanup(secure.Close)
 	mux := http.NewServeMux()
 	mux.Handle("/", proxy)
+	// /preview/connector does what the command on the page would: it runs a
+	// connector that enrolls with the token.
+	mux.HandleFunc("POST /preview/connector", func(w http.ResponseWriter, r *http.Request) {
+		dir := t.TempDir()
+		if _, err := agent.Enroll(r.Context(), s.cp.url, r.FormValue("token"), r.FormValue("pin"), dir); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		s.cp.runConnector(dir, s.cp.edge)
+	})
 	mux.HandleFunc("GET /preview/link", func(w http.ResponseWriter, r *http.Request) {
 		link, err := s.cp.srv.SetupLink(r.Context())
 		if err != nil {
@@ -191,7 +207,8 @@ func serveNewInstance(t *testing.T, port int) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"link": strings.TrimPrefix(link, s.consoleURL),
-			"issuer": s.idp.Issuer, "client": s.idp.ClientID, "secret": s.idp.ClientSecret})
+			"issuer": s.idp.Issuer, "client": s.idp.ClientID, "secret": s.idp.ClientSecret,
+			"target": target, "secure": strings.TrimPrefix(secure.URL, "https://")})
 	})
 	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {

@@ -109,7 +109,7 @@ func TestTCPAccessEndToEnd(t *testing.T) {
 		"no hostname: sign-in is the default": {Name: "x", Type: "tcp", ListenPort: freePort(t), Site: "home", Target: echo},
 		"a port and sign-in":                  {Name: "x", Type: "tcp", Access: "sso", Hostname: "x.acme.test", ListenPort: freePort(t), Site: "home", Target: echo},
 		"a public port with a hostname":       {Name: "x", Type: "tcp", Access: "public", Hostname: "x.acme.test", ListenPort: freePort(t), Site: "home", Target: echo},
-		"allowed addresses behind sign-in":    {Name: "x", Type: "tcp", Hostname: "x.acme.test", Site: "home", Target: echo, AllowIPs: []string{"10.0.0.0/8"}},
+		"a bad address behind sign-in":        {Name: "x", Type: "tcp", Hostname: "x.acme.test", Site: "home", Target: echo, AllowIPs: []string{"office"}},
 		"an allowed address that is not one":  {Name: "x", Type: "tcp", Access: "public", ListenPort: freePort(t), Site: "home", Target: echo, AllowIPs: []string{"office"}},
 		"a hostname outside verified domains": {Name: "x", Type: "tcp", Hostname: "ssh.globex.example", Site: "home", Target: echo},
 	} {

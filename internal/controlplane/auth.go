@@ -227,7 +227,11 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, ss store.Se
 	}
 	if !dec.Allowed {
 		s.audit(r.Context(), "user:"+userLabel(ss.User), ss.OrgID, "access.denied", res.Name, res.Hostname+" "+strings.Join(dec.Policies, ","))
-		page(w, http.StatusForbidden, "No access", "You are signed in as "+userLabel(ss.User)+", but you do not have access to "+res.Hostname+".")
+		why := "you do not have access to " + res.Hostname + "."
+		if slices.Contains(dec.Policies, policy.AddressPolicyID(res.Name)) {
+			why = res.Hostname + " cannot be opened from this network."
+		}
+		page(w, http.StatusForbidden, "No access", "You are signed in as "+userLabel(ss.User)+", but "+why)
 		return
 	}
 	code, err := s.store.CreateAuthCode(r.Context(), ss.ID, res.Hostname, challenge, codeLifetime)
@@ -310,7 +314,7 @@ func (s *Server) orgEngine(ctx context.Context, org api.Organization, drafts []a
 			saved = append(saved, d)
 		}
 	}
-	return policy.Build(resources, saved)
+	return policy.Build(resources, append(saved, policy.AddressRules(resources)...))
 }
 
 // clientIP is the browser's address. Behind a remote edge it is the last

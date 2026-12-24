@@ -1,7 +1,6 @@
 import type { IdentityProvider } from '@/api/types.gen'
 
-// What setup asks, and what each answer changes. Shared by the wizard, the
-// tour and the General page.
+// What setup asks. Shared by the wizard and the General page.
 
 export type AccountType = 'solo' | 'company' | 'msp'
 
@@ -9,13 +8,6 @@ export const ACCOUNT_TYPES: { id: AccountType; title: string; text: string }[] =
   { id: 'solo', title: 'Just me', text: 'My own apps and servers, at home or in the cloud.' },
   { id: 'company', title: 'My company', text: 'Apps and servers that colleagues need to reach.' },
   { id: 'msp', title: 'My customers', text: 'I manage networks for other companies. Each customer gets an organization of its own.' },
-]
-
-export const FIRST_APPS = [
-  { id: 'web', title: 'A web app', text: 'Such as a wiki, a dashboard or an ERP.' },
-  { id: 'ssh', title: 'SSH or remote desktop', text: 'Servers and workstations, without an open port.' },
-  { id: 'database', title: 'A database', text: 'Such as PostgreSQL or SQL Server.' },
-  { id: 'unsure', title: 'Not sure yet', text: 'You can publish any of these later.' },
 ]
 
 export type ProviderKind = 'microsoft' | 'google' | 'other'

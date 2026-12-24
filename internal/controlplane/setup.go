@@ -217,9 +217,6 @@ func (s *Server) setupInstance(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, reservedMsg(in.Org))
 		return
 	}
-	if !slices.Contains([]string{"web", "ssh", "database", "unsure"}, in.First) {
-		in.First = "unsure"
-	}
 	if err := s.saveInstance(r.Context(), in); err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not save this")
 		return

@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { AlertCircle, Loader2, Plus } from 'lucide-react'
+import { AlertCircle, Loader2 } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import type { Policy, PolicyTest, PolicyTestResult, Resource, ServiceToken } from '@/api/types.gen'
 import type { Scope } from '@/App'
 import { CedarEditor } from '@/components/cedar-editor'
-import { ActionError, Confirm, EmptyState, Field, Loadable, Mono, NAME_HELP, NAME_PATTERN, PageHeader, SelectField, TextField } from '@/components/common'
+import { ActionError, Confirm, EmptyState, Field, Loadable, Mono, NAME_HELP, NAME_PATTERN, SelectField, TextField } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
@@ -15,7 +15,8 @@ import { cn } from '@/lib/utils'
 
 const EXAMPLE = '// Contractors may read, not write, anywhere.\nforbid (principal in Group::"contractors", action, resource)\nwhen { context.method != "GET" && context.method != "HEAD" };'
 
-export function PoliciesPage({ scope }: { scope: Scope }) {
+// Policies is the Advanced side of the Access page.
+export function Policies({ scope }: { scope: Scope }) {
   const { me } = useSession()
   const selected = useParams()['*'] || ''
   const policies = useGet<Policy[]>(`${scope.base}/policies`)
@@ -24,16 +25,6 @@ export function PoliciesPage({ scope }: { scope: Scope }) {
   const link = (name: string) => `${scope.base}/policies/${enc(name)}`
   return (
     <>
-      <PageHeader title="Policies" description="Cedar rules on top of each resource’s own rule. A request needs a permit and no forbid.">
-        {can(me, 'operator') && (
-          <Button variant="outline" asChild>
-            <Link to={link('+new')}>
-              <Plus />
-              New policy
-            </Link>
-          </Button>
-        )}
-      </PageHeader>
       <Loadable query={policies} cols={3}>
         {(ps) => {
           const all = ps ?? []

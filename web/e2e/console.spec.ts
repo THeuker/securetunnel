@@ -1,6 +1,14 @@
 import type { Page } from '@playwright/test'
 import { as, expect, test } from './fixture'
 
+// A service gets an address by itself where there is a default domain; this
+// types one either way.
+async function setAddress(page: Page, address: string) {
+  const own = page.getByRole('button', { name: 'Use another address' })
+  if (await own.count()) await own.click()
+  await page.getByLabel('Public address').fill(address)
+}
+
 test('staff land on the organizations and can open one', async ({ page }) => {
   await page.goto(as.staff + '/')
   await expect(page.getByRole('heading', { name: 'Organizations' })).toBeVisible()
@@ -34,13 +42,12 @@ test('the policy dry run uses the policies in force', async ({ page }) => {
 test('enrolling a connector shows the commands once', async ({ page }) => {
   await page.goto(`${as.admin}/#/orgs/acme/sites`)
   await page.getByRole('button', { name: 'New connector' }).first().click()
+  await expect(page.getByLabel('Connector name')).toHaveValue('connector')
   await page.getByLabel('Connector name').fill('e2e-1')
-  await page.getByRole('button', { name: 'Create enrollment token' }).click()
-  await expect(page.getByText(/st connector enroll -server https:\/\/\S+ -token \S+ -ca-sha256 [0-9a-f]{64} -dir e2e-1-state/)).toBeVisible()
-  // Or with Docker: one command that enrolls on first start, with the image
+  await page.getByRole('button', { name: 'Get the command' }).click()
+  // Docker first: one command that enrolls on first start, with the image
   // of this control plane (a development build has none, so latest).
-  await page.getByRole('button', { name: 'docker run', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'docker run', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('button', { name: 'Docker', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(
     page.getByText(
       /^docker run -d --name st-home-e2e-1 --restart unless-stopped -v st-home-e2e-1:\/data -e ST_ENROLL_TOKEN=\S+ ghcr\.io\/theuker\/securetunnel:latest connector -state-dir \/data -server https:\/\/\S+ -ca-sha256 [0-9a-f]{64}$/,
@@ -50,6 +57,9 @@ test('enrolling a connector shows the commands once', async ({ page }) => {
   await page.getByRole('button', { name: 'Docker Compose', exact: true }).click()
   await expect(page.getByText(/ST_ENROLL_TOKEN: \S+/)).toBeVisible()
   await expect(page.getByText(/read_only: true/)).toBeVisible()
+  await page.getByRole('button', { name: 'Without Docker', exact: true }).click()
+  await expect(page.getByText(/st connector enroll -server https:\/\/\S+ -token \S+ -ca-sha256 [0-9a-f]{64} -dir e2e-1-state/)).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: 'Waiting for e2e-1' })).toBeVisible()
   await page.getByRole('button', { name: 'Done' }).click()
   await expect(page.getByText('ST_ENROLL_TOKEN')).toHaveCount(0)
   await expect(page.getByText('st connector enroll')).toHaveCount(0)
@@ -76,7 +86,7 @@ test('text from the API is shown as text, never as markup', async ({ page }) => 
 test('viewers only read', async ({ page }) => {
   await page.goto(`${as.viewer}/#/orgs/acme/resources`)
   await expect(page.getByRole('cell', { name: 'wiki', exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Add resource' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Publish a service' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /Delete/ })).toHaveCount(0)
   await expect(page.getByRole('link', { name: 'Admins' })).toHaveCount(0)
   await expect(page.getByRole('link', { name: 'Provider' })).toHaveCount(0)
@@ -84,6 +94,11 @@ test('viewers only read', async ({ page }) => {
   await page.goto(`${as.viewer}/#/orgs/acme/notifications`)
   await expect(page.getByRole('heading', { name: 'Notifications' })).toBeVisible()
   await expect(page.getByRole('button', { name: /Add channel|Send test/ })).toHaveCount(0)
+  await page.goto(`${as.viewer}/#/orgs/acme/policies`)
+  await expect(page.getByText('Everyone who signs in').first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Change/ })).toHaveCount(0)
+  await page.goto(`${as.viewer}/#/orgs/acme/publish`)
+  await expect(page).toHaveURL(/#\/orgs\/acme\/resources$/)
   // Another organization's pages send them back to their own.
   await page.goto(`${as.viewer}/#/orgs/globex/resources`)
   await expect(page).toHaveURL(/#\/orgs\/acme\/resources$/)
@@ -113,6 +128,7 @@ test('service tokens are shown once and can be tried in the dry run', async ({ p
   await expect(page.getByText(/^sts_/)).toHaveCount(0)
 
   await page.goto(`${as.admin}/#/orgs/acme/policies`)
+  await page.getByRole('button', { name: 'Advanced', exact: true }).click()
   await page.getByLabel('Resource').click()
   await page.getByRole('option', { name: /grafana/ }).click()
   await page.getByLabel('As', { exact: true }).click()
@@ -132,18 +148,30 @@ test('service tokens are shown once and can be tried in the dry run', async ({ p
 test('TCP resources sit behind sign-in unless made public', async ({ page }) => {
   await page.goto(`${as.admin}/#/orgs/acme/resources`)
   await expect(page.getByRole('row').filter({ hasText: 'ssh.acme.test' })).toContainText('TCP, with st access tcp')
-  await expect(page.getByRole('row').filter({ hasText: 'backup' })).toContainText('Only from 198.51.100.7/32')
-  await page.getByRole('button', { name: 'Add resource' }).click()
-  await page.getByLabel('Type').click()
-  await page.getByRole('option', { name: /^TCP/ }).click()
-  await page.getByLabel('Name', { exact: true }).fill('e2e-db')
-  await page.getByLabel('Hostname').fill('db.acme.test')
-  await page.getByLabel('Target in the site').fill('10.0.0.40:5432')
-  await page.getByLabel('Allow groups').fill('dba')
-  await page.getByRole('button', { name: 'Add resource' }).last().click()
+  await expect(page.getByRole('row').filter({ hasText: 'backup' })).toContainText('From 198.51.100.7')
+  await page.getByRole('link', { name: 'Publish a service' }).click()
+  await expect(page.getByRole('heading', { name: 'What do you want to publish?' })).toBeVisible()
+  await page.getByRole('radio', { name: /^Something else/ }).check()
+  await page.getByLabel('Address inside your network').fill('10.0.0.40')
+  await page.getByLabel('Name', { exact: true }).fill('E2E DB')
+  await page.getByRole('button', { name: 'Publish', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('Add the port')
+  await page.getByLabel('Address inside your network').fill('10.0.0.40:5432')
+  await setAddress(page, 'db.acme.test')
+  // Without sign-in it gets an open port instead of an address.
+  await page.getByLabel('Ask people to sign in').uncheck()
+  await expect(page.getByText('Anyone on the internet can open this.')).toBeVisible()
+  await expect(page.getByLabel('Port on the edges')).toBeVisible()
+  await page.getByLabel('Ask people to sign in').check()
+  await page.getByRole('button', { name: 'Advanced', exact: true }).click()
+  await page.getByRole('radio', { name: 'Only these people' }).check()
+  await page.getByLabel('Groups', { exact: true }).fill('dba')
+  await page.getByRole('button', { name: 'Publish', exact: true }).click()
+  await expect(page.getByText('st access tcp db.acme.test -listen 127.0.0.1:15432')).toBeVisible()
+  await page.getByRole('link', { name: 'See all services' }).click()
   const row = page.getByRole('row').filter({ hasText: 'e2e-db' })
   await expect(row).toContainText('db.acme.test')
-  await expect(row).toContainText('groups dba')
+  await expect(row).toContainText('Group dba')
   await row.getByRole('button', { name: 'Delete e2e-db' }).click()
   await page.getByRole('button', { name: 'Delete resource' }).click()
   await expect(page.getByRole('row').filter({ hasText: 'e2e-db' })).toHaveCount(0)
@@ -246,12 +274,12 @@ for (const [name, start] of [
 }
 
 test('a resource is edited in place, keeping its name and type', async ({ page }) => {
-  await page.goto(`${as.admin}/#/orgs/acme/resources`)
-  await page.getByRole('button', { name: 'Add resource' }).click()
+  await page.goto(`${as.admin}/#/orgs/acme/publish`)
+  await page.getByLabel('Address inside your network').fill('10.0.0.50')
   await page.getByLabel('Name', { exact: true }).fill('e2e-edit')
-  await page.getByLabel('Hostname').fill('edit.acme.test')
-  await page.getByLabel('Target in the site').fill('10.0.0.50:80')
-  await page.getByRole('button', { name: 'Add resource' }).last().click()
+  await setAddress(page, 'edit.acme.test')
+  await page.getByRole('button', { name: 'Publish', exact: true }).click()
+  await page.getByRole('link', { name: 'See all services' }).click()
   const row = page.getByRole('row').filter({ hasText: 'e2e-edit' })
   await expect(row).toContainText('10.0.0.50:80')
 
@@ -259,21 +287,67 @@ test('a resource is edited in place, keeping its name and type', async ({ page }
   await expect(page.getByRole('heading', { name: 'Edit e2e-edit' })).toBeVisible()
   await expect(page.getByLabel('Name', { exact: true })).toBeDisabled()
   await expect(page.getByLabel('Name', { exact: true })).toHaveValue('e2e-edit')
-  await expect(page.getByLabel('Type')).toBeDisabled()
-  await expect(page.getByLabel('Hostname')).toBeFocused()
-  await page.getByLabel('Target in the site').fill('10.0.0.51:8080')
-  await page.getByLabel('Hostname').fill('edited.acme.test')
-  await expect(page.getByText('Signed-in users sign in again on the new hostname.')).toBeVisible()
-  await page.getByLabel('Allow groups').fill('ops')
+  await expect(page.getByLabel('Address inside your network')).toBeFocused()
+  await page.getByLabel('Address inside your network').fill('https://10.0.0.51:8080/login')
+  await page.getByLabel('Accept a self-signed certificate').check()
+  await page.getByLabel('Public address').fill('edited.acme.test')
+  await expect(page.getByText('Signed-in users sign in again on the new address.')).toBeVisible()
   await page.getByRole('button', { name: 'Save changes' }).click()
   await expect(page.getByRole('heading', { name: 'Edit e2e-edit' })).toHaveCount(0)
   await expect(row).toContainText('10.0.0.51:8080')
+  await expect(row).toContainText('HTTPS to the target')
   await expect(row).toContainText('edited.acme.test')
-  await expect(row).toContainText('groups ops')
 
   await row.getByRole('button', { name: 'Delete e2e-edit' }).click()
   await page.getByRole('button', { name: 'Delete resource' }).click()
   await expect(row).toHaveCount(0)
+})
+
+test('simple access: sign-in, people and addresses, kept apart from what Advanced holds', async ({ page }) => {
+  await page.goto(`${as.admin}/#/orgs/acme/policies`)
+  await expect(page.getByText('2 policies also apply')).toBeVisible()
+  const wiki = page.getByRole('listitem').filter({ hasText: 'wiki.acme.test' })
+  await expect(wiki).toContainText('Everyone who signs in')
+  await wiki.getByRole('button', { name: 'Change who can open wiki' }).click()
+  await page.getByRole('radio', { name: 'Only these people' }).check()
+  await page.getByLabel('People', { exact: true }).fill('ana@acme.test, acme.test')
+  await page.getByLabel('Only allow certain addresses').check()
+  await page.getByRole('button', { name: /^Add mine: / }).click()
+  await expect(page.getByLabel('IP addresses')).toHaveValue(/^(127\.0\.0\.1|::\/64)$/)
+  await page.getByLabel('IP addresses').fill('203.0.113.7')
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(wiki).toContainText('Ana@acme.test, anyone at acme.test')
+  await expect(wiki).toContainText('From 203.0.113.7')
+  // The dry run agrees: sign-in alone is no longer enough.
+  const tryFrom = async (ip: string) =>
+    (await page.request.post(`${as.admin}/api/v1/orgs/acme/policies/test`, { headers: { 'X-St-Console': '1' }, data: { resource: 'wiki', email: 'ana@acme.test', ip } })).json()
+  expect((await tryFrom('203.0.113.7')).allowed).toBe(true)
+  expect((await tryFrom('203.0.113.8')).allowed).toBe(false)
+  // Turning both off restores what it was.
+  await wiki.getByRole('button', { name: 'Change who can open wiki' }).click()
+  await page.getByRole('radio', { name: 'Everyone in acme' }).check()
+  await page.getByLabel('Only allow certain addresses').uncheck()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(wiki).toContainText('From any address')
+
+  // A service with groups and tokens opens with them, and saving in Simple
+  // keeps them.
+  await page.goto(`${as.admin}/#/orgs/acme/resources`)
+  await page.getByRole('button', { name: 'Edit grafana' }).click()
+  await expect(page.getByLabel('Groups', { exact: true })).toHaveValue('ops')
+  await page.getByRole('button', { name: 'Simple', exact: true }).click()
+  await expect(page.getByText('Also lets in groups ops and service tokens uptime-monitor.')).toBeVisible()
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByRole('row').filter({ hasText: 'grafana.acme.test' })).toContainText('Group ops, and tokens uptime-monitor')
+
+  // The choice of Advanced stays, and leads to the policies.
+  await page.goto(`${as.admin}/#/orgs/acme/policies`)
+  await page.getByRole('button', { name: 'See them in Advanced' }).click()
+  await expect(page.getByRole('link', { name: /contractors-read-only/ })).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('link', { name: 'New policy' })).toBeVisible()
+  await page.getByRole('button', { name: 'Simple', exact: true }).click()
+  await expect(page.getByRole('link', { name: 'New policy' })).toHaveCount(0)
 })
 
 test('a site can be deleted once nothing uses it', async ({ page }) => {
@@ -395,10 +469,10 @@ test('how it works opens from the menu, without what the provider runs', async (
   await page.goto(as.admin + '/')
   await page.getByRole('button', { name: 'ana@acme.test' }).click()
   await page.getByRole('menuitem', { name: 'How it works' }).click()
-  await expect(page.getByText('How it works, 1 of 5')).toBeVisible()
+  await expect(page.getByText('How it works, 1 of 3')).toBeVisible()
   await expect(page.getByText('wiki.acme.test')).toBeVisible()
-  for (let i = 0; i < 4; i++) {
-    await expect(page.getByRole('heading', { name: 'The edge is the front door' })).toHaveCount(0)
+  for (let i = 0; i < 2; i++) {
+    await expect(page.getByText('This server has an edge built in')).toHaveCount(0)
     await page.getByRole('button', { name: 'Next' }).click()
   }
   await page.getByRole('button', { name: 'Go to the console' }).click()
