@@ -186,6 +186,7 @@ func (c *Config) setDefaults() error {
 // Server is a running control plane.
 type Server struct {
 	domainMu sync.Mutex // serializes domain verification and deletion
+	resetMu  sync.Mutex // one reset request at a time
 	cfg      Config
 	log      *slog.Logger
 	store    *store.Store
@@ -228,7 +229,7 @@ func Open(cfg Config, log *slog.Logger) (*Server, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, err
 	}
-	st, err := store.Open(filepath.Join(cfg.DataDir, "securetunnel.db"))
+	st, err := store.Open(DatabasePath(cfg.DataDir))
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}

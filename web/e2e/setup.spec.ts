@@ -199,3 +199,27 @@ test('setup fits a phone', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'This server is set up' })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
 })
+
+test('a reset leads back to setup', async ({ page }) => {
+  // The company of the test above.
+  const l = await newLink(page, fresh.company)
+  // It asks for this server's name, and setup opens
+  // by itself on a server that remembers nothing.
+  await page.goto(fresh.company + '/#/provider/general')
+  await page.getByRole('button', { name: 'Reset this server' }).click()
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog.getByText('You can undo the reset with it.')).toBeVisible()
+  await dialog.getByLabel('Keep a copy on the server').uncheck()
+  await expect(dialog.getByText('The reset cannot be undone.')).toBeVisible()
+  await dialog.getByLabel('Keep a copy on the server').check()
+  const erase = dialog.getByRole('button', { name: 'Erase and reset' })
+  await expect(erase).toBeDisabled()
+  await dialog.getByLabel('Type console.test to confirm').fill('console.test')
+  await erase.click()
+  await expect(page.getByRole('heading', { name: 'Resetting the server' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Who is this for?' })).toBeVisible({ timeout: 20_000 })
+  await answer(page, 'Just me', 'Second Life')
+  await connect(page, l)
+  await expect(page.getByRole('heading', { name: 'How people reach your services' })).toBeVisible()
+  await expect(page.getByText('wiki.second-life.test')).toBeVisible()
+})

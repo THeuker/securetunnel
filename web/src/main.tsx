@@ -6,6 +6,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import type { Settings, Whoami } from '@/api/types.gen'
 import { App } from '@/App'
 import { api, queryClient, setSignedOutHandler } from '@/lib/api'
+import { Resetting } from '@/components/reset-server'
 import { SessionContext } from '@/lib/session'
 import { openSetup, Setup } from '@/setup'
 
@@ -26,9 +27,11 @@ setSignedOutHandler(signedOut)
 
 function SignedIn({ me, initial }: { me: Whoami; initial: Settings }) {
   const [settings, setSettings] = useState(initial)
+  const [reset, setReset] = useState('')
+  if (reset) return <Resetting to={reset} />
   return (
     <QueryClientProvider client={queryClient}>
-      <SessionContext.Provider value={{ me, settings, setSettings }}>
+      <SessionContext.Provider value={{ me, settings, setSettings, onReset: setReset }}>
         <App />
       </SessionContext.Provider>
     </QueryClientProvider>

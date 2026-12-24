@@ -54,6 +54,10 @@ Usage:
       copy the database (with the CA and all keys) while the server runs
   st server restore -config server.yaml -from FILE
       with the server stopped: put a backup in place, setting the current database aside
+  st server reset -config server.yaml
+      erase everything and start over, as after installing; asks first, and
+      keeps a copy of the database to undo it with, unless -no-copy
+
   st health URL                   check a /v1/health or /.st/health URL; for container health checks
   st health [-dir DIR]            check what runs from DIR (default .): a connector's tunnels, or the local control plane
 
@@ -99,6 +103,8 @@ func main() {
 			err = runBackup(args[1:])
 		} else if len(args) > 0 && args[0] == "restore" {
 			err = runRestore(args[1:])
+		} else if len(args) > 0 && args[0] == "reset" {
+			err = runReset(args[1:], os.Stdin)
 		} else if len(args) > 0 && args[0] == "setup-link" {
 			err = runSetupLink(args[1:])
 		} else {
@@ -177,11 +183,78 @@ func runServer(args []string) error {
 	cfgPath := fs.String("config", "server.yaml", "config file")
 	debug := fs.Bool("debug", false, "verbose logs")
 	_ = fs.Parse(args)
-	f, err := loadServer(*cfgPath)
-	if err != nil {
-		return err
-	}
 	log := logger(*debug)
+	ctx, cancel := signalContext()
+	defer cancel()
+	return serve(ctx, *cfgPath, log)
+}
+
+// serve runs the server until ctx ends, starting it again after a reset.
+func serve(ctx context.Context, cfgPath string, log *slog.Logger) error {
+	for {
+		f, err := loadServer(cfgPath)
+		if err != nil {
+			return err
+		}
+		if f.DataDir == "" {
+			f.DataDir = "data"
+		}
+		if controlplane.ResetRequested(f.DataDir) {
+			certs, names := certStorage(f)
+			if err := controlplane.Reset(f.Config, certs, names, log.With("component", "controlplane")); err != nil {
+				return err
+			}
+		}
+		run, stop := context.WithCancel(ctx)
+		err = serveOnce(run, stop, f, cfgPath, log)
+		stop()
+		if err != nil || ctx.Err() != nil {
+			return err
+		}
+	}
+}
+
+// certStorage is where the embedded edge keeps certificates from ACME, and
+// the edge's own name, or "" if it gets none.
+func certStorage(f serverFile) (string, []string) {
+	if f.Edge == nil {
+		return "", nil
+	}
+	ec := *f.Edge
+	if ec.TLS.Mode != "acme" {
+		return "", nil
+	}
+	if ec.TLS.ACME.Storage == "" {
+		ec.TLS.ACME.Storage = "data/certs" // edge.Config.Validate's default
+	}
+	return ec.TLS.ACME.Storage, []string{ec.Hostname}
+}
+
+// watchReset ends the running server once a reset is requested. It first
+// takes everything down, and leaves a moment for remote edges to hear of it
+// and for the console to get its answer.
+func watchReset(ctx context.Context, stop func(), srv *controlplane.Server, dataDir string) {
+	t := time.NewTicker(500 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if controlplane.ResetRequested(dataDir) {
+			srv.Retire(ctx)
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+			}
+			stop()
+			return
+		}
+	}
+}
+
+func serveOnce(ctx context.Context, stop func(), f serverFile, cfgPath string, log *slog.Logger) error {
 	srv, err := controlplane.Open(f.Config, log.With("component", "controlplane"))
 	if err != nil {
 		return err
@@ -195,10 +268,11 @@ func runServer(args []string) error {
 		return err
 	}
 	if srv.SetupNeeded(context.Background()) {
-		fmt.Fprint(os.Stderr, setupHint(*cfgPath))
+		fmt.Fprint(os.Stderr, setupHint(cfgPath))
 	}
-	ctx, cancel := signalContext()
-	defer cancel()
+	watching := make(chan struct{})
+	go func() { watchReset(ctx, stop, srv, f.DataDir); close(watching) }()
+	defer func() { stop(); <-watching }()
 	if f.Edge == nil {
 		<-ctx.Done()
 		return nil
@@ -277,7 +351,7 @@ func runEdge(args []string) error {
 	go func() { defer wg.Done(); ag.RunRenewal(ctx) }()
 	go func() {
 		defer wg.Done()
-		ag.Watch(ctx, "/v1/edge/config", "edge-config.json", func(b []byte) (int64, error) {
+		ag.Watch(ctx, "/v1/edge/config", agent.EdgeCache, func(b []byte) (int64, error) {
 			var c api.EdgeConfig
 			if err := json.Unmarshal(b, &c); err != nil {
 				return 0, err

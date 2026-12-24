@@ -288,6 +288,16 @@ export interface ResourceCheck {
   detail?: string
 }
 
+export interface ResetRequest {
+  confirm: string
+  keep_copy: boolean
+}
+
+export interface ResetResult {
+  setup_url: string
+  copy?: string
+}
+
 export interface SetupState {
   needed: boolean
   session: boolean

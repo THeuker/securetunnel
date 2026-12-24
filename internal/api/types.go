@@ -265,6 +265,20 @@ type UpdateInstance struct {
 	Checklist *bool   `json:"checklist,omitempty"` // show the checklist
 }
 
+// ResetRequest takes the server back to its first start. Confirm is the
+// console's hostname; KeepCopy keeps a copy of the database on the server.
+type ResetRequest struct {
+	Confirm  string `json:"confirm"`
+	KeepCopy bool   `json:"keep_copy"`
+}
+
+// ResetResult says where to set the server up again once it is back, and
+// the name of the copy in its data directory.
+type ResetResult struct {
+	SetupURL string `json:"setup_url"`
+	Copy     string `json:"copy,omitempty"`
+}
+
 // ResourceCheck is what happened when the control plane's own edge reached
 // for a resource's target through a connector.
 type ResourceCheck struct {

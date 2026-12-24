@@ -275,6 +275,39 @@ docker compose up -d
 
 `restore` checks the backup and moves the current database aside (`securetunnel.db.before-restore-...`) instead of deleting it. ACME certificates are not in the backup; the edge requests them again.
 
+### Starting over
+
+A reset takes the server back to where it was right after installing: no organizations, connectors, services, users, admins, settings or audit log, a new CA with new keys, and setup waiting in the browser. It takes a few seconds and stays in the same container. There are two ways:
+
+- **In the console:** Provider (or Settings), General, **Reset this server**. Only a staff admin who is signed in can do it, not an API token, and must type the console's hostname. Setup then opens by itself.
+- **On the server**, also when nobody can sign in anymore. It asks the same and prints a new setup link:
+
+  ```bash
+  cd /opt/securetunnel && docker compose exec securetunnel st server reset
+  ```
+
+  With a `server.yaml`, add `-config /etc/securetunnel/server.yaml`.
+
+These stay: the domain, `.env` and `server.yaml`, your own backups, and the certificates of the server's own names, because Let's Encrypt issues only a few a week for the same name.
+
+By default a copy of the old database stays in the data volume. To undo the reset, put it back:
+
+```bash
+docker compose stop securetunnel
+docker compose run --rm securetunnel server restore -from /data/securetunnel-before-reset-<date>.db
+docker compose up -d
+```
+
+The copy holds every secret. When you hand the server to someone else, clear **Keep a copy on the server** (`-no-copy` in the terminal): then the reset also deletes the copies of earlier resets and restores. Delete your own files in `backups` yourself.
+
+Afterwards:
+
+- **Connectors** have to be enrolled again. On each machine, remove the old container first, for example `docker rm -f st-office-connector`, and run the new command from the console. The old volume may stay.
+- **Remote edges** stop serving your services at once. Enroll them again too.
+- **Microsoft Entra or another identity provider** keeps the app registration. Use the same one again; you only need a client secret whose Value you still know, or a new one.
+
+To remove SecureTunnel altogether, run `docker compose down -v` in `/opt/securetunnel`, which deletes the data and certificates for good, and then delete the folder.
+
 ## 9. Upgrades
 
 1. Read the release notes, and take a backup.

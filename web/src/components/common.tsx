@@ -356,6 +356,7 @@ export function Confirm({
   description,
   confirm,
   typed,
+  extra,
   onConfirm,
   children,
 }: {
@@ -363,6 +364,7 @@ export function Confirm({
   description: ReactNode
   confirm: string
   typed?: string
+  extra?: ReactNode
   onConfirm: () => Promise<unknown>
   children: ReactNode
 }) {
@@ -409,6 +411,7 @@ export function Confirm({
             <AlertDialogTitle>{title}</AlertDialogTitle>
             <AlertDialogDescription>{description}</AlertDialogDescription>
           </AlertDialogHeader>
+          {extra}
           {typed && <TextField id="confirm-typed" label={`Type ${typed} to confirm`} value={text} onChange={(e) => setText(e.target.value)} autoFocus />}
           <ActionError error={error} />
           <AlertDialogFooter>

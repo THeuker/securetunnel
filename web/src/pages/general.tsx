@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { Checklist, Instance, UpdateInstance } from '@/api/types.gen'
 import { ActionError, FormPanel, PageHeader, SelectField, TextField } from '@/components/common'
+import { ResetServer } from '@/components/reset-server'
 import { Button } from '@/components/ui/button'
 import { api, useChange, useGet } from '@/lib/api'
 import { useSession } from '@/lib/session'
@@ -36,6 +37,7 @@ export function GeneralPage() {
           </Button>
         </section>
       )}
+      <ResetServer />
     </>
   )
 }

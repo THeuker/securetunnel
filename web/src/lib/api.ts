@@ -104,6 +104,7 @@ export interface Session {
   me: Whoami
   settings: Settings
   setSettings: (s: Settings) => void
+  onReset: (to: string) => void // the server is resetting; to is its setup link
 }
 
 export const can = (me: Whoami, need: Role) => (RANK[me.role as Role] ?? 0) >= RANK[need]

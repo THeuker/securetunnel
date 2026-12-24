@@ -43,6 +43,12 @@ const (
 	keyFile   = "key.pem"
 )
 
+// Where connectors and edges cache their config, in the state directory.
+const (
+	ConnectorCache = "allowlist.json"
+	EdgeCache      = "edge-config.json"
+)
+
 // State is what enrollment established.
 type State struct {
 	Server      string `json:"server"` // control plane base URL
@@ -139,6 +145,13 @@ func Enroll(ctx context.Context, server, token, caPin, dir string) (State, error
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return State{}, err
 	}
+	// Nothing of an earlier enrollment may stay: its cached configs carry
+	// another server's versions, which can be higher than this one's.
+	for _, f := range []string{stateFile, ConnectorCache, EdgeCache} {
+		if err := os.Remove(filepath.Join(dir, f)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return State{}, err
+		}
+	}
 	sb, _ := json.MarshalIndent(st, "", "  ")
 	for _, f := range []struct {
 		name string
@@ -233,16 +246,32 @@ func Kind(dir string) string {
 	return st.Kind
 }
 
+// enrolledWith says whether the identity in dir is from the control plane
+// with this CA pin.
+func enrolledWith(dir, caPin string) bool {
+	b, err := os.ReadFile(filepath.Join(dir, caFile))
+	if err != nil {
+		return false
+	}
+	c := pemCert(b)
+	return c != nil && strings.EqualFold(CAPin(c.Raw), strings.TrimSpace(caPin))
+}
+
 // EnsureEnrolled lets an agent enroll on its first start, so one command,
 // or one container, both enrolls and runs it. If dir holds no identity yet
 // it trades token for one of kind there and reports true. If it does, the
-// token is spent and not needed: it returns false and leaves dir alone.
+// token is spent and not needed: it returns false and leaves dir alone,
+// unless caPin is another control plane's: then it enrolls there instead.
 func EnsureEnrolled(ctx context.Context, dir, kind, server, token, caPin string) (bool, error) {
 	if Enrolled(dir) {
 		if k := Kind(dir); k != kind {
 			return false, fmt.Errorf("%s holds a %s identity, not a %s", dir, k, kind)
 		}
-		return false, nil
+		if token == "" || server == "" || caPin == "" || enrolledWith(dir, caPin) {
+			return false, nil
+		}
+		// The token is from another control plane, or from the same one
+		// after a reset, which knows nothing of the old identity.
 	}
 	if token == "" {
 		return false, fmt.Errorf("%s holds no enrolled %s: give an enrollment token (ST_ENROLL_TOKEN) with the server (ST_SERVER) and CA pin (ST_CA_SHA256), or run st %s enroll", dir, kind, kind)

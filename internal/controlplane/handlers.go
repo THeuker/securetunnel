@@ -73,6 +73,7 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	// Provider staff.
 	route("POST /v1/orgs", scopeProvider, a, s.createOrg)
 	route("PATCH /v1/instance", scopeProvider, a, s.updateInstance)
+	route("POST /v1/reset", scopeProvider, a, s.reset)
 	route("GET /v1/checklist", scopeProvider, v, s.checklist)
 	route("GET /v1/audit", scopeProvider, v, s.listAudit)
 	route("GET /v1/edges", scopeProvider, v, s.listEdges)

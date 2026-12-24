@@ -139,7 +139,13 @@ func New(cfg Config, log *slog.Logger) (*Edge, error) {
 			certmagic.DefaultACME.CA = cfg.TLS.ACME.CA
 		}
 		certmagic.Default.Storage = &certmagic.FileStorage{Path: cfg.TLS.ACME.Storage}
-		e.magic = certmagic.NewDefault()
+		// Its own cache, not the package's: a server that resets starts
+		// a new edge in the same process, without the old certificates.
+		cache := certmagic.NewCache(certmagic.CacheOptions{
+			GetConfigForCert: func(certmagic.Certificate) (*certmagic.Config, error) { return e.magic, nil },
+		})
+		e.magic = certmagic.New(cache, certmagic.Default)
+		e.addCloser(func() error { cache.Stop(); return nil })
 		e.browserTLS = e.magic.TLSConfig()
 		e.browserTLS.MinVersion = tls.VersionTLS12
 		e.browserTLS.NextProtos = append([]string{"h2", "http/1.1"}, e.browserTLS.NextProtos...)

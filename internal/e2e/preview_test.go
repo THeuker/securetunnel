@@ -11,11 +11,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/THeuker/securetunnel/internal/agent"
 	"github.com/THeuker/securetunnel/internal/api"
+	"github.com/THeuker/securetunnel/internal/controlplane"
 	"github.com/THeuker/securetunnel/internal/oidc/oidctest"
 )
 
@@ -143,18 +145,48 @@ func TestConsolePreview(t *testing.T) {
 	time.Sleep(run)
 }
 
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // serveNewInstance serves the console of an empty instance on port, for the
 // setup wizard. The proxy keeps the cookies and signs in at the fake
 // identity provider itself, which browsers cannot reach. /preview/link
 // makes a setup link and tells what to enter.
 func serveNewInstance(t *testing.T, port int) {
-	s := newEmptyEnv(t, freePort(t), nil)
+	var cfg controlplane.Config
+	configure := func(c *controlplane.Config) {
+		if cfg.DataDir != "" {
+			c.DataDir = cfg.DataDir
+		}
+		cfg = *c
+	}
+	s := newEmptyEnv(t, freePort(t), configure)
 	s.idp.SetUser(oidctest.User{Subject: "olga", Email: "olga@example.test", EmailVerified: true, Name: "Olga"})
 	b := ssoBrowser(t, s.cp, s.idp, s.edgeAddr(), false)
 	eventually(t, "console of a new instance", func() bool { c, _ := status(b, s.consoleURL+"/setup"); return c == 200 })
+	// The server is another one after a reset; mu guards the change.
+	var mu sync.RWMutex
+	transport := b.Transport
+	go func() {
+		for ; ; time.Sleep(200 * time.Millisecond) {
+			if !controlplane.ResetRequested(cfg.DataDir) {
+				continue
+			}
+			time.Sleep(500 * time.Millisecond)
+			mu.Lock()
+			s.resetNow(t, cfg, configure)
+			transport = ssoBrowser(t, s.cp, s.idp, s.edgeAddr(), false).Transport
+			mu.Unlock()
+		}
+	}()
 	console, _ := url.Parse(s.consoleURL)
 	proxy := &httputil.ReverseProxy{
-		Transport: b.Transport,
+		Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			mu.RLock()
+			defer mu.RUnlock()
+			return transport.RoundTrip(r)
+		}),
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(console)
 			pr.Out.Host = console.Host

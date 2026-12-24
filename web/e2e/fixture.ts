@@ -17,8 +17,9 @@ export const test = base.extend<{ page: Page }>({
       if (m.type() !== 'error' || (page.url().startsWith(as.signedOut) && m.text().includes('status of 401'))) return
       // An organization without an identity provider answers 404 for it.
       if (m.text().includes('status of 404') && m.location().url.endsWith('/identity-provider')) return
-      // Setup tests make the server refuse things on purpose.
-      if (Object.values(fresh).some((u) => page.url().startsWith(u)) && /status of 40[03]/.test(m.text())) return
+      // Setup tests make the server refuse things, and go away for a
+      // moment to reset, on purpose.
+      if (Object.values(fresh).some((u) => page.url().startsWith(u)) && /status of (40[013]|502)/.test(m.text())) return
       problems.push('console: ' + m.text())
     })
     await page.addInitScript(() => {

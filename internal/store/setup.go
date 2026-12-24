@@ -54,8 +54,24 @@ func (s *Store) EndSetup(ctx context.Context) error {
 }
 
 func (s *Store) putSetupSecret(ctx context.Context, key, prefix string, ttl time.Duration) (string, error) {
-	tok := NewSecret(prefix)
-	return tok, s.SetMeta(ctx, key, hashSecret(tok)+" "+strconv.FormatInt(unix(now()).Add(ttl).Unix(), 10))
+	tok, stored := newExpiring(prefix, ttl)
+	return tok, s.SetMeta(ctx, key, stored)
+}
+
+// newExpiring returns a secret and what to store of it: a hash and when it
+// expires.
+func newExpiring(prefix string, ttl time.Duration) (secret, stored string) {
+	secret = NewSecret(prefix)
+	return secret, hashSecret(secret) + " " + strconv.FormatInt(unix(now()).Add(ttl).Unix(), 10)
+}
+
+// NewSetupSecret makes a setup link's token for a database that does not
+// exist yet; PutSetupToken puts its stored form there.
+func NewSetupSecret(ttl time.Duration) (token, stored string) { return newExpiring("setup", ttl) }
+
+// PutSetupToken installs a token made with NewSetupSecret.
+func (s *Store) PutSetupToken(ctx context.Context, stored string) error {
+	return s.SetMeta(ctx, metaSetupToken, stored)
 }
 
 func (s *Store) setupSecret(ctx context.Context, key, token string) (string, error) {
