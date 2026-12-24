@@ -134,6 +134,9 @@ type Connector struct {
 	allow   atomic.Pointer[allowlist]
 	dialer  net.Dialer
 	tunnels atomic.Int32 // open tunnels, for StatusFile
+	// statusMu keeps writers of StatusFile apart: the timer and each tunnel
+	// that opens or closes. The last one then notes the latest count.
+	statusMu sync.Mutex
 }
 
 type allowlist struct {

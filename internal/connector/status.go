@@ -31,6 +31,8 @@ func (c *Connector) writeStatus() {
 	if c.cfg.StateDir == "" {
 		return
 	}
+	c.statusMu.Lock()
+	defer c.statusMu.Unlock()
 	b, _ := json.Marshal(Status{Tunnels: int(c.tunnels.Load()), Updated: time.Now().UTC()})
 	path := filepath.Join(c.cfg.StateDir, StatusFile)
 	tmp := path + ".tmp"
@@ -38,7 +40,13 @@ func (c *Connector) writeStatus() {
 		c.log.Debug("write status", "err", err)
 		return
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	// Windows refuses this while someone reads the file, for a moment.
+	err := os.Rename(tmp, path)
+	for i := 0; err != nil && i < 10; i++ {
+		time.Sleep(20 * time.Millisecond)
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
 		c.log.Debug("write status", "err", err)
 	}
 }
