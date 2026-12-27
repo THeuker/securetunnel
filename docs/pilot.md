@@ -209,7 +209,7 @@ In the console:
 The Access page lists every service with who can open it. **Simple**, the default, has two switches that work alone or together:
 
 - **Ask people to sign in**, on for every new service: everyone in the organization, or only the email addresses and domains you list.
-- **Only allow certain addresses**, such as the office. From anywhere else nobody gets in, also after signing in. Use public addresses, because that is what the edge sees; Add mine fills in yours.
+- **Only allow certain addresses**, such as the office. From anywhere else people get "No access - 403 forbidden" at once, without being asked to sign in. Use public addresses, because that is what the edge sees; Add mine fills in yours.
 
 With both off, anyone on the internet can open it, and the console says so.
 

@@ -58,10 +58,17 @@ func (e *Edge) serveStream(w http.ResponseWriter, req *http.Request, rt *httpRou
 	switch req.URL.Path {
 	case CLILoginPath:
 		e.mu.RLock()
-		authURL := e.authURL
+		authURL, eng := e.authURL, e.engines[rt.Org]
 		e.mu.RUnlock()
 		if e.cfg.Auth == nil || authURL == "" {
 			authPage(w, http.StatusServiceUnavailable, "Sign-in unavailable", "This edge has no sign-in service configured.")
+			return
+		}
+		var ip netip.Addr
+		if ap, ok := addrOf(req.RemoteAddr); ok {
+			ip = ap.Addr()
+		}
+		if e.refusesEveryone(rt, streamRequest(ip, time.Now()), eng, w, host) {
 			return
 		}
 		// The control plane checks the loopback port, state and challenge,
@@ -169,6 +176,10 @@ func (e *Edge) streamAuth(req *http.Request, rt *httpRoute, host string) (*strea
 		tok, _ := bearer(req.Header)
 		cl, err := api.VerifySession(e.cfg.SessionKey, tok)
 		if err != nil || cl.Kind != api.SessionApp || cl.Host != host || cl.Org != rt.Org || sessRevoked[cl.SID] {
+			// Without this, st access would open the browser to sign in.
+			if why := e.whyNobody(rt, streamRequest(s.ip, now), eng, host); why != "" {
+				return nil, http.StatusForbidden, strings.TrimSuffix(why, ".")
+			}
 			return nil, http.StatusUnauthorized, "sign-in required: run st access login " + host
 		}
 		s.sid, s.who, s.expires = cl.SID, firstNonEmpty(cl.Email, cl.Subject), time.Unix(cl.Expires, 0)

@@ -196,6 +196,23 @@
     overflow-wrap: break-word;
     min-width: 0;
   }
+  /* Tailwind leaves buttons with the default cursor. */
+  button,
+  summary,
+  select,
+  [role="button"],
+  [type="checkbox"],
+  [type="radio"],
+  ::-webkit-calendar-picker-indicator,
+  label:has([role="checkbox"], [type="radio"]),
+  [role="checkbox"] ~ label,
+  [role="checkbox"] ~ * > label {
+    cursor: pointer;
+  }
+  :disabled,
+  [role="checkbox"]:disabled ~ label {
+    cursor: not-allowed;
+  }
   ::selection {
     background: color-mix(in oklab, var(--primary) 22%, transparent);
   }

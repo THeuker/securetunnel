@@ -2,9 +2,11 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -77,6 +79,76 @@ func TestAllowedAddressesBehindSignIn(t *testing.T) {
 	cp.mustCall("GET", "/v1/me", nil, &me, 200)
 	if me.Address != "127.0.0.1" && me.Address != "::/64" {
 		t.Errorf("own address %q", me.Address)
+	}
+}
+
+// Nobody is sent to sign in where no user could get in.
+func TestRefusedBeforeSignIn(t *testing.T) {
+	s := newSSOEnv(t, true)
+	cp, edgeAddr := s.cp, s.cp.edge.Addrs().HTTPS
+	_, target := newRecorder(t)
+	cp.enrollConnector("acme", "home", "c1", cp.edge)
+	add := func(r api.Resource) {
+		r.Site = "home"
+		cp.mustCall("POST", "/v1/orgs/acme/resources", r, nil, 201)
+	}
+	elsewhere := []string{"192.0.2.0/24"}
+	add(api.Resource{Name: "app", Hostname: "app.acme.test", Target: target})
+	add(api.Resource{Name: "listed", Hostname: "listed.acme.test", Target: target, AllowIPs: elsewhere})
+	add(api.Resource{Name: "open", Hostname: "open.acme.test", Target: target, Access: "public", AllowIPs: elsewhere})
+	add(api.Resource{Name: "ssh", Type: "tcp", Hostname: "ssh.acme.test", Target: echoTarget(t), AllowIPs: elsewhere})
+	raw := ssoBrowser(t, cp, s.idp, edgeAddr, false)
+	const title, network = "<h1>No access - 403 forbidden</h1>", "cannot be opened from this network."
+	refused := func(u, why string) {
+		t.Helper()
+		var r *http.Response
+		var body string
+		eventually(t, "refusal of "+u, func() bool { r, body = fetch(t, raw, u); return r.StatusCode == 403 })
+		if !strings.Contains(body, title) || !strings.Contains(body, why) || r.Header.Get("Location") != "" || len(r.Cookies()) != 0 {
+			t.Errorf("%s: %v %s", u, r.Header, body)
+		}
+	}
+	toSignIn := func(u string) {
+		t.Helper()
+		eventually(t, "sign-in for "+u, func() bool {
+			r, _ := fetch(t, raw, u)
+			return r.StatusCode == 302 && strings.Contains(r.Header.Get("Location"), "/auth/start")
+		})
+	}
+	put := func(text string, want int) {
+		t.Helper()
+		cp.mustCall("PUT", "/v1/orgs/acme/policies/office", api.Policy{Text: text}, nil, want)
+	}
+	app := s.app("app.acme.test") + "/"
+	toSignIn(app)
+	refused(s.app("listed.acme.test")+"/some/page", network)
+	refused(s.app("open.acme.test")+"/", network)
+	refused(s.app("ssh.acme.test")+"/.st/auth/cli?port=50000", network)
+	// The control plane says so too, for edges that do not check yet.
+	refused(s.authURL+"/auth/start?rd="+url.QueryEscape(s.app("listed.acme.test")+"/"), network)
+
+	put(`forbid (principal, action, resource == Resource::"app") unless { context.ip.isInRange(ip("192.0.2.0/24")) };`, 201)
+	refused(app, network)
+	if r, err := raw.Post(app, "text/plain", strings.NewReader("x")); err != nil || r.StatusCode != 403 {
+		t.Errorf("POST: %v %v", r, err)
+	} else {
+		r.Body.Close()
+	}
+	// Staff may work from anywhere, so who it is matters.
+	put(`forbid (principal, action, resource == Resource::"app") unless { principal in Group::"staff" || context.ip.isInRange(ip("192.0.2.0/24")) };`, 200)
+	toSignIn(app)
+	put(`forbid (principal, action, resource == Resource::"app");`, 200)
+	refused(app, "You do not have access to this page on app.acme.test.")
+	put(`forbid (principal, action, resource == Resource::"app") unless { context.ip.isLoopback() };`, 200)
+	toSignIn(app)
+
+	// st access hears it at once, and does not open the browser to sign in.
+	d := accessDialer(cp, edgeAddr, access.Target{Host: "ssh.acme.test", Addr: "ssh.acme.test:443"})
+	if c, err := d.Dial(context.Background()); !errors.Is(err, access.ErrNoAccess) || !strings.Contains(err.Error(), "from this network") {
+		if c != nil {
+			c.Close()
+		}
+		t.Errorf("st access: %v", err)
 	}
 }
 

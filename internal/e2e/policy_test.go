@@ -43,6 +43,13 @@ func TestPoliciesEndToEnd(t *testing.T) {
 	if c := status("GET", admin+"/"); c != 403 {
 		t.Fatalf("policy_only without policies: %d", c)
 	}
+	// With a policy for others, the user signs in first, and that is audited.
+	cp.mustCall("PUT", "/v1/orgs/acme/policies/others", api.Policy{Text: `permit (principal in Group::"others", action, resource == Resource::"admin");`}, nil, 201)
+	eventually(t, "refusal by name", func() bool {
+		r, body := fetch(t, b, admin+"/")
+		return r.StatusCode == 403 && strings.Contains(body, "You are signed in as")
+	})
+	cp.mustCall("DELETE", "/v1/orgs/acme/policies/others", nil, nil, 204)
 
 	put := func(name, text string, want int) {
 		t.Helper()

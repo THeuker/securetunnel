@@ -58,6 +58,7 @@ const (
 	codeLifetime  = 60 * time.Second
 	stateLifetime = 10 * time.Minute
 	maxGroups     = 64 // keeps session cookies well under browser limits
+	noAccess      = "No access - 403 forbidden"
 )
 
 // The __Host- prefix makes browsers refuse the cookie unless it is Secure,
@@ -105,6 +106,18 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 				s.finishLogin(w, r, ss, res, rd)
 				return
 			}
+		}
+	}
+	// Signing in cannot help when nobody gets in from here. Edges check this
+	// too; ones before v0.1.8 do not. An error shows after sign-in.
+	if eng, err := s.orgEngine(ctx, org, nil); err == nil {
+		if refused, network := eng.RefusesEveryone(res.Name, s.accessRequest(r, rd)); refused {
+			why := "You do not have access to " + res.Hostname + "."
+			if network {
+				why = res.Hostname + " cannot be opened from this network."
+			}
+			page(w, http.StatusForbidden, noAccess, why)
+			return
 		}
 	}
 	prov, err := s.provider(ctx, org.ID)
@@ -195,7 +208,7 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 // app host.
 func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, ss store.Session, res api.Resource, rd *url.URL) {
 	if res.Org != ss.OrgSlug {
-		page(w, http.StatusForbidden, "No access", "This application belongs to another organization.")
+		page(w, http.StatusForbidden, noAccess, "This application belongs to another organization.")
 		return
 	}
 	cli := rd.Path == cliLoginPath
@@ -215,11 +228,7 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, ss store.Se
 			return
 		}
 	}
-	req := policy.Request{Method: http.MethodGet, Path: rd.Path, IP: s.clientIP(r), Time: time.Now()}
-	if cli {
-		req.Method, req.Path = "CONNECT", "/"
-	}
-	dec, err := s.decide(r.Context(), ss, res, req)
+	dec, err := s.decide(r.Context(), ss, res, s.accessRequest(r, rd))
 	if err != nil {
 		s.log.Error("policy evaluation", "org", ss.OrgSlug, "err", err)
 		page(w, http.StatusServiceUnavailable, "Access check failed", "Access rules for this organization could not be evaluated.")
@@ -231,7 +240,7 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, ss store.Se
 		if slices.Contains(dec.Policies, policy.AddressPolicyID(res.Name)) {
 			why = res.Hostname + " cannot be opened from this network."
 		}
-		page(w, http.StatusForbidden, "No access", "You are signed in as "+userLabel(ss.User)+", but "+why)
+		page(w, http.StatusForbidden, noAccess, "You are signed in as "+userLabel(ss.User)+", but "+why)
 		return
 	}
 	code, err := s.store.CreateAuthCode(r.Context(), ss.ID, res.Hostname, challenge, codeLifetime)
@@ -273,6 +282,15 @@ func (s *Server) redirectTarget(ctx context.Context, w http.ResponseWriter, raw 
 		return nil, api.Resource{}, false
 	}
 	return u, res, true
+}
+
+// accessRequest is the request to the resource that a sign-in is for.
+func (s *Server) accessRequest(r *http.Request, rd *url.URL) policy.Request {
+	req := policy.Request{Method: http.MethodGet, Path: rd.Path, IP: s.clientIP(r), Time: time.Now()}
+	if rd.Path == cliLoginPath {
+		req.Method, req.Path = "CONNECT", "/"
+	}
+	return req
 }
 
 // decide evaluates the organization's policies for a signed-in user.

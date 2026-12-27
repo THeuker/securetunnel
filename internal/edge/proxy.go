@@ -113,7 +113,7 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	} else if ap, _ := addrOf(req.RemoteAddr); !rt.allows(ap.Addr()) {
 		e.log.Info("access denied: address not allowed", "route", rt.displayName(), "client", req.RemoteAddr)
 		e.counters.countDenied(rt.Org, rt.Name)
-		http.Error(w, "forbidden", http.StatusForbidden)
+		authPage(w, http.StatusForbidden, noAccess, host+" cannot be opened from this network.")
 		return
 	}
 	rt.proxy.ServeHTTP(w, req)

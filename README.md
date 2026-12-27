@@ -334,7 +334,7 @@ permit (principal == ServiceToken::"uptime-monitor", action, resource == Resourc
 when { context.path == "/health" };
 ```
 
-Save one with `PUT /v1/orgs/acme/policies/office-only` and `{"text": "..."}`. Edges apply changes within a second. Before saving, `POST /v1/orgs/acme/policies/test` shows how a request would be decided and which policies decided it, with your drafts in `with_policies`. A denial is logged at the edge with the deciding policies and audited at sign-in. If an organization's policies ever fail to compile on an edge, its SSO resources are refused rather than opened.
+Save one with `PUT /v1/orgs/acme/policies/office-only` and `{"text": "..."}`. Edges apply changes within a second. Before saving, `POST /v1/orgs/acme/policies/test` shows how a request would be decided and which policies decided it, with your drafts in `with_policies`. A request that the rules refuse whoever signs in, for example from the wrong address, gets the 403 page at once instead of the sign-in page; it is logged at the edge and counted in the metrics, not audited, because it has no user. When it depends on who the user is, they sign in first. A denial is logged at the edge with the deciding policies and audited at sign-in. If an organization's policies ever fail to compile on an edge, its SSO resources are refused rather than opened.
 
 ### Service tokens
 

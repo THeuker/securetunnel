@@ -272,6 +272,24 @@ func (e *Engine) Authorize(p Principal, resource string, req Request) Decision {
 			}),
 		}
 	}
+	dec, diag := e.set.IsAuthorized(entities, types.Request{
+		Principal: principal,
+		Action:    actionAccess,
+		Resource:  addResource(entities, r),
+		Context:   types.NewRecord(contextOf(req)),
+	})
+	out := Decision{Allowed: dec == types.Allow}
+	for _, r := range diag.Reasons {
+		out.Policies = append(out.Policies, string(r.PolicyID))
+	}
+	for _, e := range diag.Errors {
+		out.Errors = append(out.Errors, e.String())
+	}
+	return out
+}
+
+// addResource adds a resource and its site to entities.
+func addResource(entities types.EntityMap, r api.Resource) types.EntityUID {
 	site := types.NewEntityUID(typeSite, types.String(r.Site))
 	entities[site] = types.Entity{UID: site}
 	res := types.NewEntityUID(typeResource, types.String(r.Name))
@@ -282,6 +300,10 @@ func (e *Engine) Authorize(p Principal, resource string, req Request) Decision {
 			"name": types.String(r.Name), "hostname": types.String(r.Hostname), "site": types.String(r.Site),
 		}),
 	}
+	return res
+}
+
+func contextOf(req Request) types.RecordMap {
 	ip := req.IP
 	if !ip.IsValid() {
 		ip = netip.IPv4Unspecified()
@@ -290,23 +312,10 @@ func (e *Engine) Authorize(p Principal, resource string, req Request) Decision {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	dec, diag := e.set.IsAuthorized(entities, types.Request{
-		Principal: principal,
-		Action:    actionAccess,
-		Resource:  res,
-		Context: types.NewRecord(types.RecordMap{
-			"method": types.String(strings.ToUpper(req.Method)),
-			"path":   types.String(req.Path),
-			"ip":     types.IPAddr(netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen())),
-			"now":    types.NewDatetime(now),
-		}),
-	})
-	out := Decision{Allowed: dec == types.Allow}
-	for _, r := range diag.Reasons {
-		out.Policies = append(out.Policies, string(r.PolicyID))
+	return types.RecordMap{
+		"method": types.String(strings.ToUpper(req.Method)),
+		"path":   types.String(req.Path),
+		"ip":     types.IPAddr(netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen())),
+		"now":    types.NewDatetime(now),
 	}
-	for _, e := range diag.Errors {
-		out.Errors = append(out.Errors, e.String())
-	}
-	return out
 }

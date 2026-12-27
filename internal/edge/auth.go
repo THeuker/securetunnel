@@ -29,6 +29,8 @@ const (
 	identityLifetime = 60 * time.Second
 	callbackPath     = "/.st/auth/callback"
 	logoutPath       = "/.st/auth/logout"
+
+	noAccess = "No access - 403 forbidden" // the title of a refusal
 )
 
 type identityCtxKey struct{}
@@ -88,6 +90,10 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 			claims = cl
 		}
 		if !ok {
+			// Signing in cannot help when nobody gets in from here.
+			if e.refusesEveryone(rt, policy.Request{Method: req.Method, Path: req.URL.Path, IP: ip, Time: now}, eng, w, host) {
+				return nil, false
+			}
 			if req.Method != http.MethodGet && req.Method != http.MethodHead || req.Header.Get("Upgrade") != "" {
 				http.Error(w, "sign-in required", http.StatusUnauthorized)
 				return nil, false
@@ -119,7 +125,7 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 		if slices.Contains(dec.Policies, policy.AddressPolicyID(rt.Name)) {
 			why = host + " cannot be opened from this network."
 		}
-		authPage(w, http.StatusForbidden, "No access", "You are signed in as "+firstNonEmpty(claims.Email, claims.Name, claims.Subject)+", but "+why)
+		authPage(w, http.StatusForbidden, noAccess, "You are signed in as "+firstNonEmpty(claims.Email, claims.Name, claims.Subject)+", but "+why)
 		return nil, false
 	}
 
@@ -145,6 +151,35 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 	// The app never sees the session cookie.
 	removeCookie(req.Header, sessionCookie)
 	return req.WithContext(context.WithValue(req.Context(), identityCtxKey{}, tok)), true
+}
+
+// refusesEveryone answers a request without a session that the rules refuse
+// whoever signs in, and says whether it did.
+func (e *Edge) refusesEveryone(rt *httpRoute, req policy.Request, eng *policy.Engine, w http.ResponseWriter, host string) bool {
+	why := e.whyNobody(rt, req, eng, host)
+	if why == "" {
+		return false
+	}
+	authPage(w, http.StatusForbidden, noAccess, why)
+	return true
+}
+
+// whyNobody returns why the rules refuse a request whoever signs in, or ""
+// when that depends on the user.
+func (e *Edge) whyNobody(rt *httpRoute, req policy.Request, eng *policy.Engine, host string) string {
+	if eng == nil {
+		return ""
+	}
+	refused, network := eng.RefusesEveryone(rt.Name, req)
+	if !refused {
+		return ""
+	}
+	e.counters.countDenied(rt.Org, rt.Name)
+	e.log.Info("access denied before sign-in", "org", rt.Org, "resource", rt.Name, "method", req.Method, "path", req.Path, "client", req.IP.String())
+	if network {
+		return host + " cannot be opened from this network."
+	}
+	return "You do not have access to this page on " + host + "."
 }
 
 func (e *Edge) authCallback(w http.ResponseWriter, req *http.Request, host string) {
