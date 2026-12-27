@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -141,6 +142,18 @@ func TestRefusedBeforeSignIn(t *testing.T) {
 	refused(app, "You do not have access to this page on app.acme.test.")
 	put(`forbid (principal, action, resource == Resource::"app") unless { context.ip.isLoopback() };`, 200)
 	toSignIn(app)
+	// A form sent without a session cannot go to sign-in and come back.
+	form, _ := http.NewRequest("POST", app, strings.NewReader("x"))
+	form.Header.Set("Accept", "text/html")
+	if r, err := raw.Do(form); err != nil {
+		t.Error(err)
+	} else {
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.StatusCode != 401 || !strings.Contains(string(b), "<h1>Sign-in required - 401 unauthorized</h1>") {
+			t.Errorf("a form without a session: %d %s", r.StatusCode, b)
+		}
+	}
 
 	// st access hears it at once, and does not open the browser to sign in.
 	d := accessDialer(cp, edgeAddr, access.Target{Host: "ssh.acme.test", Addr: "ssh.acme.test:443"})

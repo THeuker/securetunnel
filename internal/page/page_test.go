@@ -37,6 +37,25 @@ func TestWrite(t *testing.T) {
 	}
 }
 
+func TestError(t *testing.T) {
+	for accept, page := range map[string]bool{
+		"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8": true,
+		"": false, "*/*": false, "application/json": false,
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Accept", accept)
+		w := httptest.NewRecorder()
+		Error(w, r, 503, "Not available", "It is {{Title}} offline.", "Service Unavailable")
+		body := w.Body.String()
+		if w.Code != 503 || strings.Contains(body, "<h1>Not available</h1>") != page || (!page && body != "Service Unavailable\n") {
+			t.Errorf("Accept %q: %d %s", accept, w.Code, body)
+		}
+		if page && !strings.Contains(body, "<p>It is {{Title}} offline.</p>") {
+			t.Errorf("the message changed: %s", body)
+		}
+	}
+}
+
 func TestFaviconIsTheConsoles(t *testing.T) {
 	b, err := os.ReadFile("../../web/src/favicon.svg")
 	if err != nil {

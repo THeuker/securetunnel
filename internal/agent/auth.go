@@ -9,6 +9,7 @@ import (
 	"net/url"
 
 	"github.com/THeuker/securetunnel/internal/api"
+	"github.com/THeuker/securetunnel/internal/page"
 )
 
 // AuthBackend is an enrolled edge's view of the control plane's sign-in
@@ -29,9 +30,9 @@ func (a *Agent) AuthBackend() *AuthBackend {
 			pr.SetXForwarded()
 		},
 		Transport: a.client.Transport,
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			a.log.Warn("login host: control plane unreachable", "err", err)
-			http.Error(w, "sign-in is temporarily unavailable", http.StatusBadGateway)
+			page.Error(w, r, http.StatusBadGateway, "Sign-in unavailable - 502 bad gateway", "Signing in does not work right now. Try again in a few minutes.", "sign-in is temporarily unavailable")
 		},
 	}}
 }

@@ -5,11 +5,11 @@
 package page
 
 import (
-	"bytes"
 	_ "embed"
 	"encoding/base64"
-	"html/template"
+	"html"
 	"net/http"
+	"strings"
 )
 
 // NoAccess is the title of a refusal.
@@ -23,25 +23,28 @@ var (
 	//go:embed page.html
 	source string
 
-	icon = template.URL("data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(favicon))
-	tmpl = template.Must(template.New("page").Parse(source))
+	// The icon never changes, so it goes in once. html/template would do all
+	// this too, but it adds 3 MB to the binary.
+	layout = strings.ReplaceAll(source, "{{Icon}}", "data:image/svg+xml;base64,"+base64.StdEncoding.EncodeToString(favicon))
 )
 
 // Write answers a request with a page.
 func Write(w http.ResponseWriter, status int, title, message string) {
-	var b bytes.Buffer
-	if err := tmpl.Execute(&b, struct {
-		Title, Message string
-		Icon           template.URL
-	}{title, message, icon}); err != nil {
-		http.Error(w, title, status)
-		return
-	}
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'")
 	w.WriteHeader(status)
-	_, _ = w.Write(b.Bytes())
+	_, _ = strings.NewReplacer("{{Title}}", html.EscapeString(title), "{{Message}}", html.EscapeString(message)).WriteString(w, layout)
+}
+
+// Error answers with a page in a browser, and with one line of text to
+// scripts, apps and requests that a page makes itself.
+func Error(w http.ResponseWriter, r *http.Request, status int, title, message, text string) {
+	if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") {
+		Write(w, status, title, message)
+		return
+	}
+	http.Error(w, text, status)
 }

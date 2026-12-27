@@ -92,7 +92,9 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 				return nil, false
 			}
 			if req.Method != http.MethodGet && req.Method != http.MethodHead || req.Header.Get("Upgrade") != "" {
-				http.Error(w, "sign-in required", http.StatusUnauthorized)
+				// A form sent after the session ended. It never reached the app.
+				page.Error(w, req, http.StatusUnauthorized, "Sign-in required - 401 unauthorized",
+					"You are no longer signed in, so what you sent did not reach "+host+". Open the page again to sign in.", "sign-in required")
 				return nil, false
 			}
 			rd := "https://" + req.Host + req.URL.RequestURI()

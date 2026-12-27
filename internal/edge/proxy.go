@@ -62,15 +62,16 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 		},
 		Transport: tr,
 		ErrorHandler: func(w http.ResponseWriter, req *http.Request, err error) {
-			status := http.StatusBadGateway
+			host := strings.ToLower(hostOnly(req.Host))
+			status, title, why := http.StatusBadGateway, "Not available - 502 bad gateway", host+" does not answer right now. Try again in a few minutes."
 			switch {
 			case errors.Is(err, ErrNoConnector):
-				status = http.StatusServiceUnavailable
+				status, title, why = http.StatusServiceUnavailable, "Not available - 503 service unavailable", host+" is offline right now. Try again in a few minutes."
 			case errors.Is(err, context.Canceled):
 				return // client went away
 			}
 			e.log.Warn("proxy error", "route", r.displayName(), "host", req.Host, "err", err)
-			http.Error(w, http.StatusText(status), status)
+			page.Error(w, req, status, title, why, http.StatusText(status))
 		},
 	}
 	return &httpRoute{Route: r, proxy: rp}
@@ -97,7 +98,7 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if rt == nil {
-		http.Error(w, "unknown host", http.StatusNotFound)
+		page.Error(w, req, http.StatusNotFound, "Unknown address - 404 not found", "There is no service at "+host+".", "unknown host")
 		return
 	}
 	if rt.Type == "tcp" {
