@@ -6,8 +6,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
-	"fmt"
-	"html"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -17,6 +15,7 @@ import (
 
 	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/oidc"
+	"github.com/THeuker/securetunnel/internal/page"
 	"github.com/THeuker/securetunnel/internal/policy"
 )
 
@@ -29,8 +28,6 @@ const (
 	identityLifetime = 60 * time.Second
 	callbackPath     = "/.st/auth/callback"
 	logoutPath       = "/.st/auth/logout"
-
-	noAccess = "No access - 403 forbidden" // the title of a refusal
 )
 
 type identityCtxKey struct{}
@@ -45,7 +42,7 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 	eng := e.engines[rt.Org]
 	e.mu.RUnlock()
 	if e.cfg.Auth == nil || e.cfg.SessionKey == nil || authURL == "" || !hasKey {
-		authPage(w, http.StatusServiceUnavailable, "Sign-in unavailable", "This edge has no sign-in service configured.")
+		page.Write(w, http.StatusServiceUnavailable, "Sign-in unavailable", "This edge has no sign-in service configured.")
 		return nil, false
 	}
 	host := strings.ToLower(hostOnly(req.Host))
@@ -104,7 +101,7 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 		}
 	}
 	if eng == nil {
-		authPage(w, http.StatusServiceUnavailable, "Access check failed", "Access rules for this organization could not be loaded.")
+		page.Write(w, http.StatusServiceUnavailable, "Access check failed", "Access rules for this organization could not be loaded.")
 		return nil, false
 	}
 	principal := policy.Principal{ID: claims.User, Email: claims.Email, Name: claims.Name, Subject: claims.Subject, Groups: claims.Groups}
@@ -125,7 +122,7 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 		if slices.Contains(dec.Policies, policy.AddressPolicyID(rt.Name)) {
 			why = host + " cannot be opened from this network."
 		}
-		authPage(w, http.StatusForbidden, noAccess, "You are signed in as "+firstNonEmpty(claims.Email, claims.Name, claims.Subject)+", but "+why)
+		page.Write(w, http.StatusForbidden, page.NoAccess, "You are signed in as "+firstNonEmpty(claims.Email, claims.Name, claims.Subject)+", but "+why)
 		return nil, false
 	}
 
@@ -160,7 +157,7 @@ func (e *Edge) refusesEveryone(rt *httpRoute, req policy.Request, eng *policy.En
 	if why == "" {
 		return false
 	}
-	authPage(w, http.StatusForbidden, noAccess, why)
+	page.Write(w, http.StatusForbidden, page.NoAccess, why)
 	return true
 }
 
@@ -194,7 +191,7 @@ func (e *Edge) authCallback(w http.ResponseWriter, req *http.Request, host strin
 	resp, err := e.cfg.Auth.Redeem(ctx, q.Get("code"), "", host)
 	if err != nil {
 		e.log.Warn("sign-in code rejected", "host", host, "err", err)
-		authPage(w, http.StatusUnauthorized, "Sign-in failed", "This sign-in link is invalid or has expired. Open the application again to sign in.")
+		page.Write(w, http.StatusUnauthorized, "Sign-in failed", "This sign-in link is invalid or has expired. Open the application again to sign in.")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: resp.Token, Path: "/", MaxAge: int(time.Until(resp.ExpiresAt) / time.Second),
@@ -222,16 +219,6 @@ func removeCookie(h http.Header, name string) {
 	if len(keep) > 0 {
 		h.Set("Cookie", strings.Join(keep, "; "))
 	}
-}
-
-func authPage(w http.ResponseWriter, status int, title, msg string) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
-	w.WriteHeader(status)
-	fmt.Fprintf(w, `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>%s</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1rem;color:#222}h1{font-size:1.4rem}</style>
-<h1>%s</h1><p>%s</p></html>`, html.EscapeString(title), html.EscapeString(title), html.EscapeString(msg))
 }
 
 func parseECKey(keyPEM string) (*ecdsa.PrivateKey, error) {

@@ -6,8 +6,6 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
-	"fmt"
-	"html"
 	"net"
 	"net/http"
 	"net/netip"
@@ -21,6 +19,7 @@ import (
 	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/notify"
 	"github.com/THeuker/securetunnel/internal/oidc"
+	"github.com/THeuker/securetunnel/internal/page"
 	"github.com/THeuker/securetunnel/internal/pki"
 	"github.com/THeuker/securetunnel/internal/policy"
 	"github.com/THeuker/securetunnel/internal/store"
@@ -58,7 +57,6 @@ const (
 	codeLifetime  = 60 * time.Second
 	stateLifetime = 10 * time.Minute
 	maxGroups     = 64 // keeps session cookies well under browser limits
-	noAccess      = "No access - 403 forbidden"
 )
 
 // The __Host- prefix makes browsers refuse the cookie unless it is Secure,
@@ -73,7 +71,7 @@ func (s *Server) authRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /auth/start", s.authStart)
 	mux.HandleFunc("GET /auth/callback", s.authCallback)
 	mux.HandleFunc("GET /auth/signed-out", func(w http.ResponseWriter, r *http.Request) {
-		page(w, http.StatusOK, "Signed out", "You have been signed out.")
+		page.Write(w, http.StatusOK, "Signed out", "You have been signed out.")
 	})
 	mux.HandleFunc("GET /o/{org}/jwks.json", s.jwks)
 }
@@ -96,7 +94,7 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 	}
 	org, err := s.store.GetOrg(ctx, res.Org)
 	if err != nil {
-		page(w, http.StatusNotFound, "Unknown application", "This application does not exist.")
+		page.Write(w, http.StatusNotFound, "Unknown application", "This application does not exist.")
 		return
 	}
 	// Already signed in to this organization on the login host?
@@ -116,20 +114,20 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 			if network {
 				why = res.Hostname + " cannot be opened from this network."
 			}
-			page(w, http.StatusForbidden, noAccess, why)
+			page.Write(w, http.StatusForbidden, page.NoAccess, why)
 			return
 		}
 	}
 	prov, err := s.provider(ctx, org.ID)
 	if err != nil {
 		s.log.Warn("sign-in unavailable", "org", org.Slug, "err", err)
-		page(w, http.StatusServiceUnavailable, "Sign-in unavailable", "Single sign-on is not set up for this organization, or its identity provider cannot be reached.")
+		page.Write(w, http.StatusServiceUnavailable, "Sign-in unavailable", "Single sign-on is not set up for this organization, or its identity provider cannot be reached.")
 		return
 	}
 	state, nonce, browser := oidc.RandomString(24), oidc.RandomString(24), oidc.RandomString(24)
 	verifier, challenge := oidc.NewPKCE()
 	if err := s.store.SaveLoginState(ctx, state, browser, store.LoginState{OrgID: org.ID, Nonce: nonce, Verifier: verifier, Redirect: rd.String()}, stateLifetime); err != nil {
-		page(w, http.StatusInternalServerError, "Error", "Could not start sign-in.")
+		page.Write(w, http.StatusInternalServerError, "Error", "Could not start sign-in.")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: loginCookie, Value: browser, Path: "/auth/callback", MaxAge: int(stateLifetime / time.Second),
@@ -141,35 +139,35 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
 	if e := q.Get("error"); e != "" {
-		page(w, http.StatusUnauthorized, "Sign-in failed", "The identity provider reported: "+e+" "+q.Get("error_description"))
+		page.Write(w, http.StatusUnauthorized, "Sign-in failed", "The identity provider reported: "+e+" "+q.Get("error_description"))
 		return
 	}
 	bc, err := r.Cookie(loginCookie)
 	if err != nil {
-		page(w, http.StatusBadRequest, "Sign-in expired", "Your sign-in took too long or started in another browser. Open the application again.")
+		page.Write(w, http.StatusBadRequest, "Sign-in expired", "Your sign-in took too long or started in another browser. Open the application again.")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: loginCookie, Path: "/auth/callback", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 	ls, err := s.store.TakeLoginState(ctx, q.Get("state"), bc.Value)
 	if err != nil {
-		page(w, http.StatusBadRequest, "Sign-in expired", "Your sign-in took too long or started in another browser. Open the application again.")
+		page.Write(w, http.StatusBadRequest, "Sign-in expired", "Your sign-in took too long or started in another browser. Open the application again.")
 		return
 	}
 	org, err := s.store.GetOrgByID(ctx, ls.OrgID)
 	if err != nil {
-		page(w, http.StatusNotFound, "Unknown organization", "This organization no longer exists.")
+		page.Write(w, http.StatusNotFound, "Unknown organization", "This organization no longer exists.")
 		return
 	}
 	prov, err := s.provider(ctx, org.ID)
 	if err != nil {
-		page(w, http.StatusServiceUnavailable, "Sign-in unavailable", "The identity provider cannot be reached.")
+		page.Write(w, http.StatusServiceUnavailable, "Sign-in unavailable", "The identity provider cannot be reached.")
 		return
 	}
 	claims, err := prov.Exchange(ctx, q.Get("code"), s.callbackURL(), ls.Verifier, ls.Nonce)
 	if err != nil {
 		s.log.Warn("sign-in rejected", "org", org.Slug, "err", err)
 		s.audit(ctx, "anonymous", org.ID, "user.login.failed", "", err.Error())
-		page(w, http.StatusUnauthorized, "Sign-in failed", "The identity provider's answer could not be verified.")
+		page.Write(w, http.StatusUnauthorized, "Sign-in failed", "The identity provider's answer could not be verified.")
 		return
 	}
 	groups := claims.Groups
@@ -178,12 +176,12 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := s.store.UpsertUser(ctx, org.ID, org.Slug, claims.Subject, claims.Email, claims.Name, groups)
 	if err != nil {
-		page(w, http.StatusInternalServerError, "Error", "Could not record the sign-in.")
+		page.Write(w, http.StatusInternalServerError, "Error", "Could not record the sign-in.")
 		return
 	}
 	sid, exp, err := s.store.CreateSession(ctx, org.ID, u.ID, s.cfg.SessionLifetime)
 	if err != nil {
-		page(w, http.StatusInternalServerError, "Error", "Could not start a session.")
+		page.Write(w, http.StatusInternalServerError, "Error", "Could not start a session.")
 		return
 	}
 	s.audit(ctx, "user:"+userLabel(u), org.ID, "user.login", userLabel(u), "")
@@ -198,7 +196,7 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	ss, err := s.store.ActiveSession(ctx, sid)
 	if err != nil {
-		page(w, http.StatusInternalServerError, "Error", "Session not found.")
+		page.Write(w, http.StatusInternalServerError, "Error", "Session not found.")
 		return
 	}
 	s.finishLogin(w, r, ss, res, rd)
@@ -208,12 +206,12 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 // app host.
 func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, ss store.Session, res api.Resource, rd *url.URL) {
 	if res.Org != ss.OrgSlug {
-		page(w, http.StatusForbidden, noAccess, "This application belongs to another organization.")
+		page.Write(w, http.StatusForbidden, page.NoAccess, "This application belongs to another organization.")
 		return
 	}
 	cli := rd.Path == cliLoginPath
 	if res.Type == "tcp" && !cli {
-		page(w, http.StatusBadRequest, "Use st access", res.Hostname+" is a TCP resource. Connect with: st access tcp "+res.Hostname)
+		page.Write(w, http.StatusBadRequest, "Use st access", res.Hostname+" is a TCP resource. Connect with: st access tcp "+res.Hostname)
 		return
 	}
 	var port int
@@ -224,14 +222,14 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, ss store.Se
 		port, err = strconv.Atoi(q.Get("port"))
 		state, challenge = q.Get("state"), q.Get("challenge")
 		if res.Type != "tcp" || err != nil || port < 1024 || port > 65535 || !challengePattern.MatchString(challenge) || len(state) < 16 || len(state) > 128 {
-			page(w, http.StatusBadRequest, "Bad request", "This sign-in link is not valid. Run st access login again.")
+			page.Write(w, http.StatusBadRequest, "Bad request", "This sign-in link is not valid. Run st access login again.")
 			return
 		}
 	}
 	dec, err := s.decide(r.Context(), ss, res, s.accessRequest(r, rd))
 	if err != nil {
 		s.log.Error("policy evaluation", "org", ss.OrgSlug, "err", err)
-		page(w, http.StatusServiceUnavailable, "Access check failed", "Access rules for this organization could not be evaluated.")
+		page.Write(w, http.StatusServiceUnavailable, "Access check failed", "Access rules for this organization could not be evaluated.")
 		return
 	}
 	if !dec.Allowed {
@@ -240,12 +238,12 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, ss store.Se
 		if slices.Contains(dec.Policies, policy.AddressPolicyID(res.Name)) {
 			why = res.Hostname + " cannot be opened from this network."
 		}
-		page(w, http.StatusForbidden, noAccess, "You are signed in as "+userLabel(ss.User)+", but "+why)
+		page.Write(w, http.StatusForbidden, page.NoAccess, "You are signed in as "+userLabel(ss.User)+", but "+why)
 		return
 	}
 	code, err := s.store.CreateAuthCode(r.Context(), ss.ID, res.Hostname, challenge, codeLifetime)
 	if err != nil {
-		page(w, http.StatusInternalServerError, "Error", "Could not finish sign-in.")
+		page.Write(w, http.StatusInternalServerError, "Error", "Could not finish sign-in.")
 		return
 	}
 	if cli {
@@ -273,12 +271,12 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, ss store.Se
 func (s *Server) redirectTarget(ctx context.Context, w http.ResponseWriter, raw string) (*url.URL, api.Resource, bool) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
-		page(w, http.StatusBadRequest, "Bad request", "Missing or invalid return address.")
+		page.Write(w, http.StatusBadRequest, "Bad request", "Missing or invalid return address.")
 		return nil, api.Resource{}, false
 	}
 	res, err := s.store.ResourceByHostname(ctx, strings.ToLower(u.Hostname()))
 	if err != nil || res.Access != "sso" {
-		page(w, http.StatusBadRequest, "Bad request", "The return address is not an application protected by sign-in.")
+		page.Write(w, http.StatusBadRequest, "Bad request", "The return address is not an application protected by sign-in.")
 		return nil, api.Resource{}, false
 	}
 	return u, res, true
@@ -529,16 +527,6 @@ func (s *Server) provider(ctx context.Context, orgID string) (*oidc.Provider, er
 func (s *Server) callbackURL() string { return s.cfg.AuthURL + "/auth/callback" }
 
 // --- helpers ---
-
-func page(w http.ResponseWriter, status int, title, msg string) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
-	w.WriteHeader(status)
-	fmt.Fprintf(w, `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>%s</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1rem;color:#222}h1{font-size:1.4rem}</style>
-<h1>%s</h1><p>%s</p></html>`, html.EscapeString(title), html.EscapeString(title), html.EscapeString(msg))
-}
 
 func userLabel(u api.User) string { return firstNonEmpty(u.Email, u.Name, u.Subject) }
 

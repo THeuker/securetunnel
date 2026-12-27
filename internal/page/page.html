@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{.Title}}</title>
+<link rel="icon" type="image/svg+xml" href="{{.Icon}}">
+<style>
+:root{--paper:oklch(0.986 0.005 250);--ink:oklch(0.21 0.028 262);--muted:oklch(0.5 0.018 258);--font:"Outfit Variable",Outfit,system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root{--paper:oklch(0.21 0.024 262);--ink:oklch(0.93 0.01 250);--muted:oklch(0.69 0.022 256)}}
+html{background:var(--paper);color:var(--ink);font:1rem/1.5 var(--font)}
+body{margin:0}
+main{box-sizing:border-box;max-width:32rem;margin:0 auto;padding:min(20vh,10rem) 1.5rem 3rem}
+.brand{display:flex;align-items:center;gap:.625rem;margin:0;font-weight:600;letter-spacing:-.01em}
+.brand img{display:block;width:1.75rem;height:1.75rem}
+h1{margin:2.5rem 0 0;font-size:1.625rem;line-height:1.25;font-weight:600;letter-spacing:-.02em;text-wrap:balance;overflow-wrap:break-word}
+h1+p{margin:.75rem 0 0;color:var(--muted);overflow-wrap:break-word}
+</style>
+</head>
+<body>
+<main>
+<p class="brand"><img src="{{.Icon}}" alt="">SecureTunnel</p>
+<h1>{{.Title}}</h1>
+<p>{{.Message}}</p>
+</main>
+</body>
+</html>

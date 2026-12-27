@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/THeuker/securetunnel/internal/page"
 )
 
 type httpRoute struct {
@@ -113,7 +115,7 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	} else if ap, _ := addrOf(req.RemoteAddr); !rt.allows(ap.Addr()) {
 		e.log.Info("access denied: address not allowed", "route", rt.displayName(), "client", req.RemoteAddr)
 		e.counters.countDenied(rt.Org, rt.Name)
-		authPage(w, http.StatusForbidden, noAccess, host+" cannot be opened from this network.")
+		page.Write(w, http.StatusForbidden, page.NoAccess, host+" cannot be opened from this network.")
 		return
 	}
 	rt.proxy.ServeHTTP(w, req)

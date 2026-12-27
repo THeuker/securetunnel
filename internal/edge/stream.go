@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/THeuker/securetunnel/internal/api"
+	"github.com/THeuker/securetunnel/internal/page"
 	"github.com/THeuker/securetunnel/internal/policy"
 	"github.com/THeuker/securetunnel/internal/tunnel"
 )
@@ -61,7 +62,7 @@ func (e *Edge) serveStream(w http.ResponseWriter, req *http.Request, rt *httpRou
 		authURL, eng := e.authURL, e.engines[rt.Org]
 		e.mu.RUnlock()
 		if e.cfg.Auth == nil || authURL == "" {
-			authPage(w, http.StatusServiceUnavailable, "Sign-in unavailable", "This edge has no sign-in service configured.")
+			page.Write(w, http.StatusServiceUnavailable, "Sign-in unavailable", "This edge has no sign-in service configured.")
 			return
 		}
 		var ip netip.Addr
@@ -95,7 +96,7 @@ func (e *Edge) serveStream(w http.ResponseWriter, req *http.Request, rt *httpRou
 		return
 	}
 	if !strings.EqualFold(req.Header.Get("Upgrade"), StreamProtocol) {
-		authPage(w, http.StatusOK, host+" is a TCP resource", "Connect to it with the SecureTunnel command: st access tcp "+host)
+		page.Write(w, http.StatusOK, host+" is a TCP resource", "Connect to it with the SecureTunnel command: st access tcp "+host)
 		return
 	}
 	if req.ProtoMajor != 1 {
