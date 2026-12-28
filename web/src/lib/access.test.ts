@@ -3,7 +3,7 @@ import type { Resource } from '@/api/types.gen'
 import { accessFields, accessOf, accessProblem, DEFAULT_ACCESS, describeAccess, needsAdvanced } from '@/lib/access'
 
 const base: Resource = { name: 'wiki', type: 'http', site: 'home', target: 'a:80', access: 'sso' }
-const none = { allow_emails: [], allow_domains: [], allow_groups: [], allow_service_tokens: [], allow_ips: [], policy_only: false }
+const none = { allow_emails: [], allow_domains: [], allow_groups: [], allow_guests: [], allow_service_tokens: [], allow_ips: [], policy_only: false }
 
 test('a new service asks everyone in the organization to sign in', () => {
   expect(accessFields(DEFAULT_ACCESS)).toEqual({ ...none, access: 'sso' })
@@ -14,6 +14,13 @@ test('sign-in and addresses combine', () => {
   const a = { ...DEFAULT_ACCESS, everyone: false, people: 'ana@acme.com, acme.org @acme.net', limit: true, addresses: '203.0.113.7' }
   expect(accessFields(a)).toEqual({ ...none, access: 'sso', allow_emails: ['ana@acme.com'], allow_domains: ['acme.org', 'acme.net'], allow_ips: ['203.0.113.7'] })
   expect(accessFields({ ...a, signIn: false })).toEqual({ ...none, access: 'public', allow_ips: ['203.0.113.7'] })
+})
+
+test('guests come next to everyone, and go when sign-in does', () => {
+  const a = { ...DEFAULT_ACCESS, guests: 'ada@supplier.com, @partner.com' }
+  expect(accessFields(a)).toEqual({ ...none, access: 'sso', allow_guests: ['ada@supplier.com', 'partner.com'] })
+  expect(accessFields({ ...a, signIn: false })).toEqual({ ...none, access: 'public' })
+  expect(needsAdvanced(a)).toBe(false)
 })
 
 test('switched-off parts are not saved', () => {
@@ -32,6 +39,7 @@ test.each([
   { allow_emails: ['ana@acme.com'], allow_domains: ['acme.org'] },
   { allow_groups: ['Domain Admins', 'ops'], allow_service_tokens: ['job'] },
   { allow_service_tokens: ['job'] },
+  { allow_guests: ['ada@supplier.com', 'partner.com'] },
   { policy_only: true, allow_ips: ['10.0.0.0/8'] },
   { access: 'public', allow_ips: ['2001:db8::/64'] },
 ])('opening and saving changes nothing: %j', (part) => {
@@ -52,5 +60,6 @@ test('in words', () => {
     who: 'Anyone at acme.com, group ops',
     from: 'From 203.0.113.7, 2001:db8::/64',
   })
+  expect(describeAccess({ ...base, allow_guests: ['ada@supplier.com'] }).who).toBe('Everyone who signs in, and guests ada@supplier.com')
   expect(describeAccess({ ...base, access: 'public' }).who).toBe('Anyone, without signing in')
 })

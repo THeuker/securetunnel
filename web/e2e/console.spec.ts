@@ -28,6 +28,14 @@ test('every page loads for staff', async ({ page }) => {
   }
 })
 
+test('guests are listed with who can open a service', async ({ page }) => {
+  await page.goto(`${as.admin}/#/orgs/acme/access`)
+  const row = page.getByRole('row').filter({ hasText: 'partners' })
+  await expect(row).toContainText('Everyone who signs in, and guests ada@supplier.test')
+  await row.getByRole('button').first().click()
+  await expect(page.getByLabel('Guests (optional)')).toHaveValue('ada@supplier.test')
+})
+
 test('the access log finds what failed and who was refused', async ({ page }) => {
   await page.goto(`${as.viewer}/#/orgs/acme/access-log`)
   await expect(page.getByRole('row').filter({ hasText: '62' })).toContainText('dana@acme.test')
@@ -464,9 +472,8 @@ test('organization admins add their own channels', async ({ page }) => {
   await page.goto(`${as.admin}/#/orgs/acme/notifications`)
   await expect(page.getByText('No channels yet')).toBeVisible()
   await page.getByRole('button', { name: 'Add channel' }).click()
-  // The server has no mail set up, so email is not offered.
   await page.getByLabel('Type').click()
-  await expect(page.getByRole('option')).toHaveText(['Microsoft Teams', 'Slack', 'Webhook'])
+  await expect(page.getByRole('option')).toHaveText(['Microsoft Teams', 'Slack', 'Webhook', 'Email'])
   await page.keyboard.press('Escape')
   await expect(page.getByText('It must be a public https address.')).toBeVisible()
   await page.getByLabel('Name').fill('IT team')

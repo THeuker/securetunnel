@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-// SMTP is the mail server alerts are sent through. It is smtp: in the
+// SMTP is the mail server alerts and sign-in codes are sent through. It is smtp: in the
 // server config.
 type SMTP struct {
 	Host     string `yaml:"host"`

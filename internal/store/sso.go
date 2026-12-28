@@ -83,7 +83,7 @@ func (s *Store) UpsertUser(ctx context.Context, orgID, orgSlug, subject, email, 
 		ON CONFLICT (org_id, subject) DO UPDATE SET email = excluded.email, name = excluded.name, groups = excluded.groups, last_login = excluded.last_login
 		RETURNING id, created_at, last_login`,
 		newID("usr"), orgID, subject, email, name, jsonList(groups), now(), now()).Scan(&u.ID, &created, &last)
-	u.CreatedAt, u.LastLogin = unix(created), unix(last)
+	u.CreatedAt, u.LastLogin, u.Guest = unix(created), unix(last), strings.HasPrefix(u.Subject, api.GuestSubject)
 	return u, err
 }
 
@@ -102,6 +102,7 @@ func (s *Store) ListUsers(ctx context.Context, org api.Organization) ([]api.User
 			return nil, err
 		}
 		u.Groups, u.CreatedAt, u.LastLogin = parseList(groups), unix(created), unix(last)
+		u.Guest = strings.HasPrefix(u.Subject, api.GuestSubject)
 		if u.Groups == nil {
 			u.Groups = []string{}
 		}
@@ -138,6 +139,7 @@ func (s *Store) ActiveSession(ctx context.Context, id string) (Session, error) {
 		FROM sessions s JOIN users u ON u.id = s.user_id JOIN organizations o ON o.id = s.org_id
 		WHERE s.id = ? AND s.revoked = 0 AND s.expires_at > ?`, id, now()).
 		Scan(&ss.ID, &ss.OrgID, &ss.OrgSlug, &exp, &ss.User.ID, &ss.User.Subject, &ss.User.Email, &ss.User.Name, &groups)
+	ss.User.Guest = strings.HasPrefix(ss.User.Subject, api.GuestSubject)
 	ss.Expires, ss.User.Groups, ss.User.Org = unix(exp), parseList(groups), ss.OrgSlug
 	return ss, mapErr(err)
 }
@@ -249,6 +251,9 @@ func (s *Store) PurgeExpired(ctx context.Context) error {
 		if _, err := s.db.ExecContext(ctx, q, now()); err != nil {
 			return err
 		}
+	}
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM guest_codes WHERE created_at <= ?", unix(now()).Add(-time.Hour).Unix()); err != nil {
+		return err
 	}
 	s.purgeConsole(ctx)
 	return s.PurgeAlerts(ctx, time.Now().AddDate(0, 0, -90))

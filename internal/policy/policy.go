@@ -48,6 +48,7 @@ entity User in [Group] {
   email_domain: String,  // the part after @; "" if none
   name: String,
   subject: String,       // the identity provider's subject
+  guest: Bool,           // signed in with a code by email, not an account
 };
 // A script or machine using a service token, by the token's name. Check
 // "principal is User" before reading user attributes.
@@ -151,6 +152,10 @@ func BuiltIn(r api.Resource) *cedar.Policy {
 	}
 	users := ast.Principal().Is(typeUser)
 	if len(conds) > 0 {
+		if len(r.AllowGuests) > 0 {
+			// Authorize only looks further for guests on the list.
+			conds = append(conds, ast.Principal().Access("guest"))
+		}
 		c := conds[0]
 		for _, n := range conds[1:] {
 			c = c.Or(n)
@@ -211,6 +216,14 @@ func Build(resources []api.Resource, policies []api.Policy) (*Engine, error) {
 	return e, nil
 }
 
+// GuestListed reports whether a list of guests has an email address or its
+// domain.
+func GuestListed(guests []string, email string) bool {
+	email = strings.ToLower(email)
+	at := strings.LastIndex(email, "@")
+	return at > 0 && (slices.Contains(guests, email) || slices.Contains(guests, email[at+1:]))
+}
+
 // Principal is the signed-in user a decision is about, or with
 // ServiceToken set, the service token of that name.
 type Principal struct {
@@ -219,6 +232,7 @@ type Principal struct {
 	Name    string
 	Subject string
 	Groups  []string
+	Guest   bool
 
 	ServiceToken string
 }
@@ -260,6 +274,9 @@ func (e *Engine) Authorize(p Principal, resource string, req Request) Decision {
 	if !ok {
 		return Decision{Errors: []string{"unknown resource " + resource}}
 	}
+	if p.Guest && !GuestListed(r.AllowGuests, p.Email) {
+		return Decision{}
+	}
 	entities := types.EntityMap{}
 	var principal types.EntityUID
 	if p.ServiceToken != "" {
@@ -284,6 +301,7 @@ func (e *Engine) Authorize(p Principal, resource string, req Request) Decision {
 			Attributes: types.NewRecord(types.RecordMap{
 				"email": types.String(email), "email_domain": types.String(domain),
 				"name": types.String(p.Name), "subject": types.String(p.Subject),
+				"guest": types.Boolean(p.Guest),
 			}),
 		}
 	}

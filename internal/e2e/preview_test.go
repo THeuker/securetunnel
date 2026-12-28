@@ -44,7 +44,17 @@ func TestConsolePreview(t *testing.T) {
 		run = d
 	}
 
-	s := newSSOEnv(t, true)
+	// A browser that maps *.test to 127.0.0.1 reaches the services on the
+	// eighth port, and the seventh has the emails that were sent.
+	mail := newFakeSMTP(t)
+	s := newSSOEnvWith(t, true, base+8, withMail(mail))
+	ml, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", base+7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(mail.messages()) })}
+	go func() { _ = ms.Serve(ml) }()
+	t.Cleanup(func() { _ = ms.Close() })
 	cp, edgeAddr := s.cp, s.cp.edge.Addrs().HTTPS
 	_, target := newRecorder(t)
 
@@ -66,6 +76,7 @@ func TestConsolePreview(t *testing.T) {
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "ssh", Type: "tcp", Hostname: "ssh.acme.test", Site: "office", Target: "10.0.0.22:22", AllowGroups: []string{"ops"}}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "backup", Type: "tcp", Access: "public", ListenPort: freePort(t), Site: "office", Target: "10.0.0.30:873", AllowIPs: []string{"198.51.100.7"}}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/globex/resources", api.Resource{Name: "erp", Hostname: "erp.globex.test", Site: "hq", Target: target}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "partners", Hostname: "partners.acme.test", Site: "home", Target: target, AllowGuests: []string{"ada@supplier.test"}}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/domains", api.Domain{Name: "example.com"}, nil, 201)
 	cp.mustCall("PUT", "/v1/orgs/acme/policies/contractors-read-only", api.Policy{Description: "Contractors may read, not write",
 		Text: "forbid (principal in Group::\"contractors\", action, resource)\nwhen { context.method != \"GET\" && context.method != \"HEAD\" };"}, nil, 201)

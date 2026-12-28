@@ -217,6 +217,16 @@ With both off, anyone on the internet can open it, and the console says so.
 
 **Advanced** adds groups, service tokens and Cedar policies for the whole organization. Simple keeps such settings and says that they are there. No policy can let in an address that the service itself does not allow.
 
+### Guests
+
+To let in someone without an account at the customer, such as a supplier, enter their email address under **Guests** when you publish or edit the service. A domain, such as `supplier.com`, lets in everyone with an address there. They choose **Get a code by email** on the sign-in page and enter the code they get.
+
+- This needs a mail server: set up `smtp:` in `server.yaml` (see the comments there) and restart. Without it, the console does not offer guests.
+- Guests get only into the services that list them. Take someone off the list, and they are out within seconds.
+- A code replaces your identity provider's checks, such as MFA. Give employees an account instead, and list guests only on services where that is fine.
+- No code arrived? The organization's Audit log shows `user.code.sent` or `user.code.failed` with the reason. If it shows neither, the address is not on the list of that service.
+- Upgrade remote edges first. Edges before this version do not let guests in.
+
 ### Connector in Docker
 
 The image that runs the control plane also runs connectors. The console's enroll panel gives one `docker run` command, or a `compose.yaml` (also in `deploy/connector-compose.yml`), with the token, the server and the CA pin filled in and the image of the control plane's version. On its first start the connector enrolls and keeps what that gives it in the volume; every later start, the same command, only runs it, and the spent token is ignored. `docker ps` shows it healthy while it has a tunnel to the edge.

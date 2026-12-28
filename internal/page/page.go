@@ -30,13 +30,23 @@ var (
 
 // Write answers a request with a page.
 func Write(w http.ResponseWriter, status int, title, message string) {
+	write(w, status, title, message, "", "'none'")
+}
+
+// Form is Write with HTML below the message, whose forms can only go to the
+// page's own host. The caller escapes what is in it.
+func Form(w http.ResponseWriter, status int, title, message, body string) {
+	write(w, status, title, message, body, "'self'")
+}
+
+func write(w http.ResponseWriter, status int, title, message, body, formAction string) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action "+formAction+"; frame-ancestors 'none'")
 	w.WriteHeader(status)
-	_, _ = strings.NewReplacer("{{Title}}", html.EscapeString(title), "{{Message}}", html.EscapeString(message)).WriteString(w, layout)
+	_, _ = strings.NewReplacer("{{Title}}", html.EscapeString(title), "{{Message}}", html.EscapeString(message), "{{Body}}", body).WriteString(w, layout)
 }
 
 // Error answers with a page in a browser, and with one line of text to

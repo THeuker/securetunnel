@@ -8,13 +8,14 @@ export interface Access {
   everyone: boolean // of the organization, once signed in
   people: string // emails and domains
   groups: string
+  guests: string // emails and domains of people without an account
   tokens: string
   limit: boolean // to addresses
   addresses: string
   policyOnly: boolean
 }
 
-export const DEFAULT_ACCESS: Access = { signIn: true, everyone: true, people: '', groups: '', tokens: '', limit: false, addresses: '', policyOnly: false }
+export const DEFAULT_ACCESS: Access = { signIn: true, everyone: true, people: '', groups: '', guests: '', tokens: '', limit: false, addresses: '', policyOnly: false }
 
 const join = (l?: string[] | null) => (l ?? []).join(', ')
 
@@ -26,6 +27,7 @@ export function accessOf(r: Resource): Access {
     everyone: !people && !groups,
     people,
     groups,
+    guests: join(r.allow_guests),
     tokens: join(r.allow_service_tokens),
     limit: !!r.allow_ips?.length,
     addresses: join(r.allow_ips?.map(showAddress)),
@@ -44,12 +46,14 @@ export function accessFields(a: Access) {
     allow_emails: [] as string[],
     allow_domains: [] as string[],
     allow_groups: [] as string[],
+    allow_guests: [] as string[],
     allow_service_tokens: [] as string[],
     allow_ips: a.limit ? list(a.addresses) : [],
     policy_only: a.signIn && a.policyOnly,
   }
   if (!a.signIn || a.policyOnly) return out
   out.allow_service_tokens = list(a.tokens)
+  out.allow_guests = list(a.guests).map((g) => g.replace(/^@/, ''))
   if (a.everyone) return out
   for (const p of list(a.people)) {
     if (p.indexOf('@') > 0) out.allow_emails.push(p)
@@ -82,6 +86,7 @@ export function describeAccess(r: Resource): { who: string; from: string } {
   const people = [...(r.allow_emails ?? []), ...(r.allow_domains ?? []).map((d) => 'anyone at ' + d)]
   if (r.allow_groups?.length) people.push((r.allow_groups.length > 1 ? 'groups ' : 'group ') + r.allow_groups.join(', '))
   let who = people.length ? people.join(', ') : 'Everyone who signs in'
+  if (r.allow_guests?.length) who += ', and guests ' + r.allow_guests.join(', ')
   if (r.allow_service_tokens?.length) who += ', and tokens ' + r.allow_service_tokens.join(', ')
   return { who: who[0].toUpperCase() + who.slice(1), from }
 }

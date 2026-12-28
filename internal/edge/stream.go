@@ -196,7 +196,7 @@ func (e *Edge) streamAuth(req *http.Request, rt *httpRoute, host string) (*strea
 	} else {
 		tok, _ := bearer(req.Header)
 		cl, err := api.VerifySession(e.cfg.SessionKey, tok)
-		if err != nil || cl.Kind != api.SessionApp || cl.Host != host || cl.Org != rt.Org || sessRevoked[cl.SID] {
+		if err != nil || (cl.Kind != api.SessionApp && cl.Kind != api.SessionGuest) || cl.Host != host || cl.Org != rt.Org || sessRevoked[cl.SID] {
 			// Without this, st access would open the browser to sign in.
 			if why := e.whyNobody(rt, streamRequest(s.ip, now), eng, host, visitOf(req.Context())); why != "" {
 				return nil, http.StatusForbidden, strings.TrimSuffix(why, ".")
@@ -208,7 +208,10 @@ func (e *Edge) streamAuth(req *http.Request, rt *httpRoute, host string) (*strea
 			return nil, http.StatusUnauthorized, "sign-in required: run st access login " + host
 		}
 		s.sid, s.who, s.expires = cl.SID, firstNonEmpty(cl.Email, cl.Subject), time.Unix(cl.Expires, 0)
-		s.principal = policy.Principal{ID: cl.User, Email: cl.Email, Name: cl.Name, Subject: cl.Subject, Groups: cl.Groups}
+		s.principal = policy.Principal{ID: cl.User, Email: cl.Email, Name: cl.Name, Subject: cl.Subject, Groups: cl.Groups, Guest: cl.Kind == api.SessionGuest}
+		if s.principal.Guest {
+			s.who = "guest " + s.who
+		}
 	}
 	visitOf(req.Context()).who = s.who
 	visitor := "user " + s.principal.ID

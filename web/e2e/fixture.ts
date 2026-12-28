@@ -4,6 +4,9 @@ export { expect }
 
 const port = Number(process.env.ST_E2E_PORT ?? 8710)
 export const as = { staff: `http://127.0.0.1:${port}`, admin: `http://127.0.0.1:${port + 1}`, viewer: `http://127.0.0.1:${port + 2}`, signedOut: `http://127.0.0.1:${port + 3}` }
+// Services on the edge, in a browser that maps *.test to 127.0.0.1.
+export const service = (host: string) => `https://${host}:${port + 8}`
+export const mailbox = `http://127.0.0.1:${port + 7}`
 export const fresh = { solo: `http://127.0.0.1:${port + 4}`, company: `http://127.0.0.1:${port + 5}`, msp: `http://127.0.0.1:${port + 6}` }
 
 // Every test fails on a script error, a console error or a blocked

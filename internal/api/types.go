@@ -103,6 +103,11 @@ type Resource struct {
 	AllowEmails  []string `json:"allow_emails,omitempty"`
 	AllowDomains []string `json:"allow_domains,omitempty"`
 	AllowGroups  []string `json:"allow_groups,omitempty"`
+	// AllowGuests are email addresses, or domains, of people without an
+	// account at the organization's identity provider. They sign in with a
+	// code sent to their address, and get into no resource that does not
+	// list them, whatever the policies say.
+	AllowGuests []string `json:"allow_guests,omitempty"`
 	// AllowServiceTokens are names of the organization's service tokens
 	// that may also use the resource. Tokens are never let in by default:
 	// only this list or a Cedar policy admits them.
@@ -385,6 +390,7 @@ type PolicyTest struct {
 	// instead of a user; Email, Groups and Name are then ignored.
 	ServiceToken string `json:"service_token,omitempty"`
 	Name         string `json:"name,omitempty"`
+	Guest        bool   `json:"guest,omitempty"` // Email signs in as a guest
 	Method       string `json:"method,omitempty"`
 	Path         string `json:"path,omitempty"`
 	IP           string `json:"ip,omitempty"`
@@ -425,6 +431,7 @@ type IdentityProvider struct {
 
 type User struct {
 	ID        string    `json:"id"`
+	Guest     bool      `json:"guest,omitempty"` // signs in with a code by email
 	Org       string    `json:"org"`
 	Subject   string    `json:"subject"`
 	Email     string    `json:"email"`
@@ -581,9 +588,13 @@ type SignOutRequest struct {
 	Token string `json:"token"`
 }
 
+// GuestSubject starts the subject of every guest, and of nobody else.
+const GuestSubject = "guest:"
+
 // Session token kinds.
 const (
 	SessionApp     = "app"     // cookie on one app hostname
+	SessionGuest   = "guest"   // SessionApp of a guest: edges that do not know guests refuse it
 	SessionCentral = "central" // cookie on the login host
 )
 

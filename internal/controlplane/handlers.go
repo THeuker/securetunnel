@@ -593,9 +593,9 @@ func validateResource(in *api.Resource) error {
 	default:
 		return errors.New("type must be http or tcp")
 	}
-	lists := len(in.AllowEmails) + len(in.AllowDomains) + len(in.AllowGroups) + len(in.AllowServiceTokens)
+	lists := len(in.AllowEmails) + len(in.AllowDomains) + len(in.AllowGroups) + len(in.AllowGuests) + len(in.AllowServiceTokens)
 	if in.Access != "sso" && (lists > 0 || in.PolicyOnly) {
-		return errors.New("allow_emails, allow_domains, allow_groups, allow_service_tokens and policy_only need access sso")
+		return errors.New("allow_emails, allow_domains, allow_groups, allow_guests, allow_service_tokens and policy_only need access sso")
 	}
 	if in.PolicyOnly && lists > 0 {
 		return errors.New("policy_only resources ignore allow lists; leave them out")
@@ -619,6 +619,12 @@ func validateResource(in *api.Resource) error {
 		in.AllowEmails[i] = strings.ToLower(strings.TrimSpace(e))
 		if !strings.Contains(in.AllowEmails[i], "@") {
 			return fmt.Errorf("allow_emails: %q is not an email address", e)
+		}
+	}
+	for i, g := range in.AllowGuests {
+		g = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(g), "@"))
+		if in.AllowGuests[i] = g; !guestEmail.MatchString(g) && !hostnamePattern.MatchString(g) {
+			return fmt.Errorf("allow_guests: %q is not an email address or a domain", g)
 		}
 	}
 	for i, d := range in.AllowDomains {
@@ -713,6 +719,10 @@ func (s *Server) checkTarget(w http.ResponseWriter, r *http.Request, _ string) {
 func (s *Server) checkResource(w http.ResponseWriter, r *http.Request, o api.Organization, in *api.Resource, oldHost string) (api.Site, bool) {
 	if err := validateResource(in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return api.Site{}, false
+	}
+	if len(in.AllowGuests) > 0 && s.cfg.SMTP == nil {
+		writeErr(w, http.StatusBadRequest, "guests get their sign-in code by email, and email is not set up on this server: add smtp to its config, or leave out the guests")
 		return api.Site{}, false
 	}
 	if in.Access == "sso" && s.cfg.AuthURL == "" {
@@ -811,6 +821,7 @@ func resourceChanges(a, b api.Resource) string {
 	add("emails", list(a.AllowEmails), list(b.AllowEmails))
 	add("domains", list(a.AllowDomains), list(b.AllowDomains))
 	add("groups", list(a.AllowGroups), list(b.AllowGroups))
+	add("guests", list(a.AllowGuests), list(b.AllowGuests))
 	add("service_tokens", list(a.AllowServiceTokens), list(b.AllowServiceTokens))
 	add("ips", list(a.AllowIPs), list(b.AllowIPs))
 	add("rate_limit", strconv.Itoa(a.RateLimit), strconv.Itoa(b.RateLimit))
@@ -1383,7 +1394,7 @@ func (s *Server) testPolicy(w http.ResponseWriter, r *http.Request, _ string) {
 		writeErr(w, http.StatusNotFound, "no sso resource named "+in.Resource)
 		return
 	}
-	p := policy.Principal{ID: "policy-test", Email: in.Email, Name: in.Name, Groups: in.Groups}
+	p := policy.Principal{ID: "policy-test", Email: in.Email, Name: in.Name, Groups: in.Groups, Guest: in.Guest}
 	switch {
 	case in.ServiceToken != "":
 		if !pki.ValidName(in.ServiceToken) {

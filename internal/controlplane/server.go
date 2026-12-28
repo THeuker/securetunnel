@@ -77,7 +77,7 @@ type Config struct {
 	// AccessLogDays is how long the access log is kept, 30 days by default.
 	// -1 keeps none: it says who used what, and from which address.
 	AccessLogDays int `yaml:"access_log_days"`
-	// SMTP is the mail server for email notifications; without it there
+	// SMTP is the mail server for email notifications and guests' codes; without it there
 	// are none.
 	SMTP *notify.SMTP `yaml:"smtp"`
 	// MetricsListen serves Prometheus metrics on this address, without

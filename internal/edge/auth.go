@@ -92,7 +92,7 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 		ok := false
 		if c, err := req.Cookie(sessionCookie); err == nil {
 			cl, err := api.VerifySession(e.cfg.SessionKey, c.Value)
-			ok = err == nil && cl.Kind == api.SessionApp && cl.Host == host && cl.Org == rt.Org && !sessRevoked[cl.SID]
+			ok = err == nil && (cl.Kind == api.SessionApp || cl.Kind == api.SessionGuest) && cl.Host == host && cl.Org == rt.Org && !sessRevoked[cl.SID]
 			claims = cl
 		}
 		if !ok {
@@ -115,8 +115,11 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 			return nil, false
 		}
 	}
-	principal := policy.Principal{ID: claims.User, Email: claims.Email, Name: claims.Name, Subject: claims.Subject, Groups: claims.Groups}
+	principal := policy.Principal{ID: claims.User, Email: claims.Email, Name: claims.Name, Subject: claims.Subject, Groups: claims.Groups, Guest: claims.Kind == api.SessionGuest}
 	who, visitor := firstNonEmpty(claims.Email, claims.Subject), "user "+claims.User
+	if principal.Guest {
+		who = "guest " + who
+	}
 	if svc.name != "" {
 		principal, who, visitor = policy.Principal{ServiceToken: svc.name}, "service token "+svc.name, "token "+svc.id
 	}
@@ -152,6 +155,9 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 		"iss": authURL + "/o/" + rt.Org, "aud": host, "sub": claims.User, "org": rt.Org,
 		"email": claims.Email, "name": claims.Name, "groups": claims.Groups, "idp_sub": claims.Subject,
 		"iat": now.Unix(), "nbf": now.Add(-5 * time.Second).Unix(), "exp": now.Add(identityLifetime).Unix(),
+	}
+	if principal.Guest {
+		idClaims["guest"] = true
 	}
 	if svc.name != "" {
 		e.uses.note(svc.org, svc.name, now)

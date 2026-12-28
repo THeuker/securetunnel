@@ -24,7 +24,7 @@ token_lifetime: 1h
 #   offline_after: 5m          # a connector or edge without contact
 #   certificate_warning: 6h    # a certificate this close to expiry
 #   secret_warning_days: 30    # an identity provider secret this close
-# Email channels need an SMTP server. The password comes from password_file
+# Email channels, and sign-in codes for guests, need an SMTP server. The password comes from password_file
 # or the ST_SMTP_PASSWORD environment variable.
 # smtp:
 #   host: smtp.example.com

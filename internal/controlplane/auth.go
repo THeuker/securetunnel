@@ -70,6 +70,8 @@ var ErrInvalidCode = errors.New("login code is invalid, expired or already used"
 func (s *Server) authRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /auth/start", s.authStart)
 	mux.HandleFunc("GET /auth/callback", s.authCallback)
+	mux.HandleFunc("POST /auth/email", s.guestEmail)
+	mux.HandleFunc("POST /auth/email/code", s.guestCode)
 	mux.HandleFunc("GET /auth/signed-out", func(w http.ResponseWriter, r *http.Request) {
 		page.Write(w, http.StatusOK, "Signed out", "You have been signed out.")
 	})
@@ -97,10 +99,14 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 		page.Write(w, http.StatusNotFound, "Unknown application", "This application does not exist.")
 		return
 	}
+	// account is whoever chose to sign in with an account, not as a guest.
+	account := r.URL.Query().Get("with") == "account"
 	// Already signed in to this organization on the login host?
 	if c, err := r.Cookie(centralCookie(org.Slug)); err == nil {
 		if claims, err := api.VerifySession(s.SigningPublicKey(), c.Value); err == nil && claims.Kind == api.SessionCentral && claims.Org == org.Slug {
-			if ss, err := s.store.ActiveSession(ctx, claims.SID); err == nil && ss.OrgID == org.ID {
+			if ss, err := s.store.ActiveSession(ctx, claims.SID); err == nil && ss.OrgID == org.ID &&
+				// A guest of another service may have an account for this one.
+				(!ss.User.Guest || !account && policy.GuestListed(res.AllowGuests, ss.User.Email)) {
 				s.finishLogin(w, r, ss, res, rd)
 				return
 			}
@@ -117,6 +123,10 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 			page.Write(w, http.StatusForbidden, page.NoAccess, why)
 			return
 		}
+	}
+	if s.takesGuests(res) && !account {
+		s.guestStart(w, r, org, res, rd)
+		return
 	}
 	prov, err := s.provider(ctx, org.ID)
 	if err != nil {
@@ -170,6 +180,11 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 		page.Write(w, http.StatusUnauthorized, "Sign-in failed", "The identity provider's answer could not be verified.")
 		return
 	}
+	if strings.HasPrefix(claims.Subject, api.GuestSubject) {
+		s.audit(ctx, "anonymous", org.ID, "user.login.failed", "", "the subject is reserved for guests")
+		page.Write(w, http.StatusUnauthorized, "Sign-in failed", "The identity provider's answer could not be verified.")
+		return
+	}
 	groups := claims.Groups
 	if len(groups) > maxGroups {
 		groups = groups[:maxGroups]
@@ -185,10 +200,7 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(ctx, "user:"+userLabel(u), org.ID, "user.login", userLabel(u), "")
-	central := api.SignSession(s.signKey, api.SessionClaims{SID: sid, Kind: api.SessionCentral, Org: org.Slug, User: u.ID, Subject: u.Subject,
-		Email: u.Email, Name: u.Name, Expires: exp.Unix()})
-	http.SetCookie(w, &http.Cookie{Name: centralCookie(org.Slug), Value: central, Path: "/", MaxAge: int(time.Until(exp) / time.Second),
-		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+	s.setCentral(w, org, u, sid, exp)
 
 	rd, res, ok := s.redirectTarget(ctx, w, ls.Redirect)
 	if !ok {
@@ -200,6 +212,14 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.finishLogin(w, r, ss, res, rd)
+}
+
+// setCentral gives the browser its session on the login host.
+func (s *Server) setCentral(w http.ResponseWriter, org api.Organization, u api.User, sid string, exp time.Time) {
+	central := api.SignSession(s.signKey, api.SessionClaims{SID: sid, Kind: api.SessionCentral, Org: org.Slug, User: u.ID, Subject: u.Subject,
+		Email: u.Email, Name: u.Name, Expires: exp.Unix()})
+	http.SetCookie(w, &http.Cookie{Name: centralCookie(org.Slug), Value: central, Path: "/", MaxAge: int(time.Until(exp) / time.Second),
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 }
 
 // finishLogin checks the resource's rules and hands a one-time code to the
@@ -306,7 +326,7 @@ func (s *Server) decide(ctx context.Context, ss store.Session, res api.Resource,
 }
 
 func principalOf(u api.User) policy.Principal {
-	return policy.Principal{ID: u.ID, Email: u.Email, Name: u.Name, Subject: u.Subject, Groups: u.Groups}
+	return policy.Principal{ID: u.ID, Email: u.Email, Name: u.Name, Subject: u.Subject, Groups: u.Groups, Guest: u.Guest}
 }
 
 // orgEngine compiles an organization's resources and policies; drafts
@@ -383,7 +403,11 @@ func (s *Server) Redeem(ctx context.Context, code, verifier, host string) (api.R
 	if err != nil || res.Access != "sso" || res.Org != ss.OrgSlug || (res.Type == "tcp") != (challenge != "") {
 		return api.RedeemResponse{}, ErrInvalidCode
 	}
-	tok := api.SignSession(s.signKey, api.SessionClaims{SID: ss.ID, Kind: api.SessionApp, Org: ss.OrgSlug, Host: host,
+	kind := api.SessionApp
+	if ss.User.Guest {
+		kind = api.SessionGuest
+	}
+	tok := api.SignSession(s.signKey, api.SessionClaims{SID: ss.ID, Kind: kind, Org: ss.OrgSlug, Host: host,
 		User: ss.User.ID, Subject: ss.User.Subject, Email: ss.User.Email, Name: ss.User.Name, Groups: ss.User.Groups, Expires: ss.Expires.Unix()})
 	return api.RedeemResponse{Token: tok, ExpiresAt: ss.Expires}, nil
 }

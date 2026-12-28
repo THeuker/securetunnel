@@ -66,6 +66,7 @@ export interface Resource {
   allow_emails?: string[]
   allow_domains?: string[]
   allow_groups?: string[]
+  allow_guests?: string[]
   allow_service_tokens?: string[]
   policy_only?: boolean
   allow_ips?: string[]
@@ -100,6 +101,7 @@ export interface PolicyTest {
   groups?: string[]
   service_token?: string
   name?: string
+  guest?: boolean
   method?: string
   path?: string
   ip?: string
@@ -129,6 +131,7 @@ export interface IdentityProvider {
 
 export interface User {
   id: string
+  guest?: boolean
   org: string
   subject: string
   email: string

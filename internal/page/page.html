@@ -7,8 +7,8 @@
 <title>{{Title}}</title>
 <link rel="icon" type="image/svg+xml" href="{{Icon}}">
 <style>
-:root{--paper:oklch(0.986 0.005 250);--ink:oklch(0.21 0.028 262);--muted:oklch(0.5 0.018 258);--font:"Outfit Variable",Outfit,system-ui,sans-serif}
-@media (prefers-color-scheme:dark){:root{--paper:oklch(0.21 0.024 262);--ink:oklch(0.93 0.01 250);--muted:oklch(0.69 0.022 256)}}
+:root{--paper:oklch(0.986 0.005 250);--ink:oklch(0.21 0.028 262);--muted:oklch(0.5 0.018 258);--line:oklch(0.62 0.02 258);--action:oklch(0.52 0.19 258);--on-action:oklch(0.986 0.005 250);--font:"Outfit Variable",Outfit,system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root{--paper:oklch(0.21 0.024 262);--ink:oklch(0.93 0.01 250);--muted:oklch(0.69 0.022 256);--action:oklch(0.76 0.13 254);--on-action:oklch(0.21 0.024 262)}}
 html{background:var(--paper);color:var(--ink);font:1rem/1.5 var(--font)}
 body{margin:0}
 main{box-sizing:border-box;max-width:32rem;margin:0 auto;padding:min(20vh,10rem) 1.5rem 3rem}
@@ -16,6 +16,15 @@ main{box-sizing:border-box;max-width:32rem;margin:0 auto;padding:min(20vh,10rem)
 .brand img{display:block;width:1.75rem;height:1.75rem}
 h1{margin:2.5rem 0 0;font-size:1.625rem;line-height:1.25;font-weight:600;letter-spacing:-.02em;text-wrap:balance;overflow-wrap:break-word}
 h1+p{margin:.75rem 0 0;color:var(--muted);overflow-wrap:break-word}
+h1+p~*{margin-top:1.75rem}
+a{color:inherit;text-underline-offset:.2em}
+label{display:block;font-size:.9375rem;font-weight:500}
+input,button,.button{box-sizing:border-box;width:100%;min-height:2.75rem;border-radius:.5rem;font:inherit}
+input{margin:.5rem 0 .75rem;padding:.5rem .75rem;border:1px solid var(--line);background:transparent;color:inherit}
+input::placeholder{color:var(--muted)}
+button,.button{display:flex;align-items:center;justify-content:center;padding:.5rem 1rem;border:0;background:var(--action);color:var(--on-action);font-weight:600;text-decoration:none;cursor:pointer}
+form button{background:transparent;color:inherit;border:1px solid var(--line)}
+:focus-visible{outline:3px solid var(--action);outline-offset:2px}
 </style>
 </head>
 <body>
@@ -23,6 +32,7 @@ h1+p{margin:.75rem 0 0;color:var(--muted);overflow-wrap:break-word}
 <p class="brand"><img src="{{Icon}}" alt="">SecureTunnel</p>
 <h1>{{Title}}</h1>
 <p>{{Message}}</p>
+{{Body}}
 </main>
 </body>
 </html>

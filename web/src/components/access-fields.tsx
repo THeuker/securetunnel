@@ -82,7 +82,7 @@ export function AccessFields({
   advanced: boolean
   signInFixed?: boolean
 }) {
-  const { me } = useSession()
+  const { me, settings } = useSession()
   const org = scope.kind === 'org' ? scope.org : ''
   const idp = useGet<IdentityProvider | null>(`${scope.base}/identity-provider`, { orNull404: true })
   const orgs = useGet<Organization[]>('/orgs')
@@ -103,7 +103,7 @@ export function AccessFields({
         checked={v.signIn}
         onChange={(signIn) => !signInFixed && set({ signIn })}
       >
-        {nobody && (
+        {nobody && !v.guests && (
           <p role="status" className="rounded-md border border-warning/40 px-3 py-2 text-sm text-warning">
             Nobody can sign in to this organization yet.{' '}
             <Link to={`${scope.base}/sign-in`} className="font-medium underline underline-offset-4">
@@ -150,6 +150,18 @@ export function AccessFields({
             )}
             {advanced && !v.everyone && (
               <TextField id="access-groups" label="Groups" placeholder="engineering, Domain Admins" help="As your identity provider names them, with commas between." value={v.groups} onChange={(e) => set({ groups: e.target.value })} />
+            )}
+            {settings.email || v.guests ? (
+              <TextField
+                id="access-guests"
+                label="Guests (optional)"
+                placeholder="ada@supplier.com"
+                help="People without an account at your organization. They sign in with a code sent to their email address."
+                value={v.guests}
+                onChange={(e) => set({ guests: e.target.value })}
+              />
+            ) : (
+              advanced && <p className="text-sm text-muted-foreground">To let in guests with a code by email, set up a mail server on this SecureTunnel server first.</p>
             )}
             {advanced && (
               <TextField

@@ -40,7 +40,7 @@ export function UsersPage({ scope }: { scope: Scope }) {
                     <TableRow key={u.id}>
                       <TableCell>
                         <span className="font-medium">{who}</span>
-                        {u.name && <Sub>{u.name}</Sub>}
+                        {u.guest ? <Sub>Guest, with a code by email</Sub> : u.name && <Sub>{u.name}</Sub>}
                       </TableCell>
                       <TableCell className="whitespace-normal">{u.groups?.length ? u.groups.join(', ') : <span className="text-muted-foreground">None</span>}</TableCell>
                       <TableCell>

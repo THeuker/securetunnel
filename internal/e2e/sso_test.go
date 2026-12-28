@@ -19,6 +19,7 @@ import (
 	"github.com/THeuker/securetunnel/internal/access"
 	"github.com/THeuker/securetunnel/internal/agent"
 	"github.com/THeuker/securetunnel/internal/api"
+	"github.com/THeuker/securetunnel/internal/controlplane"
 	"github.com/THeuker/securetunnel/internal/edge"
 	"github.com/THeuker/securetunnel/internal/oidc"
 	"github.com/THeuker/securetunnel/internal/oidc/oidctest"
@@ -136,10 +137,13 @@ type ssoEnv struct {
 }
 
 func newSSOEnv(t *testing.T, embedded bool) *ssoEnv {
+	return newSSOEnvWith(t, embedded, freePort(t), nil)
+}
+
+func newSSOEnvWith(t *testing.T, embedded bool, port int, configure func(*controlplane.Config)) *ssoEnv {
 	idp := oidctest.New()
 	t.Cleanup(idp.Close)
-	port := freePort(t)
-	cp := newCPWith(t, embedded, &ssoOpts{edgePort: port, idpClient: idp.Server.Client(), console: true})
+	cp := newCPFull(t, embedded, &ssoOpts{edgePort: port, idpClient: idp.Server.Client(), console: true}, configure)
 	authURL := fmt.Sprintf("https://auth.test:%d", port)
 	consoleURL := fmt.Sprintf("https://console.test:%d", port)
 	idp.RequireRedirect(authURL+"/auth/callback", consoleURL+"/callback")
