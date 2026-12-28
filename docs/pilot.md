@@ -85,6 +85,8 @@ Open these to the internet, on the VPS and at your provider:
 
 Public TCP resources (`"access":"public"`) listen on their own port; open each one, and add it to `ports` in the Compose file. TCP resources behind sign-in use 443 and need nothing extra.
 
+The networks where connectors run need outbound rules only: see [Firewall rules for a connector](#firewall-rules-for-a-connector).
+
 ## 3. Configure
 
 ```bash
@@ -223,9 +225,41 @@ What it can reach, the targets of its resources:
 
 - Machines on the network, such as `192.168.1.10:443`, from Docker's default network.
 - Other containers: put the connector on their Docker network and use the container name, such as `app:8080`.
-- Services on the Docker host itself: `127.0.0.1` is the container, not the host. On Linux, run the connector with `--network host` (`network_mode: host` in Compose); on Docker Desktop, use `host.docker.internal`.
+- Services on the Docker host itself: `127.0.0.1` is the container, not the host. Use the host's own address, such as `192.168.1.10:8080`, and let the service listen on it; on Docker Desktop, `host.docker.internal` works too.
 
-The connector only dials out, to the edge on 443; it needs no published ports. Each connector on a host needs its own name and volume. To upgrade, pull the new image and recreate the container (`docker compose pull && docker compose up -d`); the volume keeps it enrolled. To enroll it again, remove the volume and use a new token. The volume holds the connector's private key: anyone who copies it can act as that connector until you revoke it in the console.
+The connector only dials out, so it needs no published ports; see the next section for what the network must let through. Each connector on a host needs its own name and volume. To upgrade, pull the new image and recreate the container (`docker compose pull && docker compose up -d`); the volume keeps it enrolled. To enroll it again, remove the volume and use a new token. The volume holds the connector's private key: anyone who copies it can act as that connector until you revoke it in the console.
+
+### Firewall rules for a connector
+
+A connector only makes outgoing connections: no inbound rules, no port forwarding. Many networks allow all outgoing traffic and need nothing; otherwise allow:
+
+| From the connector to | Port | For |
+| --- | --- | --- |
+| The edge (`edge.example.com`) | 443/udp | The tunnels, over QUIC |
+| The edge | 443/tcp | The tunnels, when UDP does not get through |
+| The API (`cp.example.com`, or `api.` under your domain after the quick setup) | 9443/tcp | Enrolling, configuration and certificate renewal, all the time |
+| `ghcr.io` and `pkg-containers.githubusercontent.com` | 443/tcp | Downloading the Docker image |
+
+It also needs DNS, the right time (usually NTP, 123/udp), and access to the services it publishes when those are in another VLAN or have their own firewall. IPv4 is enough, as long as the server's names have an A record.
+
+Turn off TLS inspection for the edge and the API. The connector trusts only your own server's CA, so it refuses a connection that a firewall decrypts and signs again.
+
+Each connector keeps one tunnel to the edge. When it drops, the connector sets it up again by itself, and requests wait up to 5 seconds for it. For redundancy, add a second connector on another machine in the same site: the edge then uses both, and passes over one that cannot reach a service.
+
+### Larger UDP buffers
+
+QUIC asks for UDP buffers of 7 MiB, and Linux usually allows much less. The log then says `failed to sufficiently increase receive buffer size`. The tunnel works, but large or fast transfers can be slower. To raise the limit for good, run this on the connector's machine and on the server, not in a container; in an LXC container, do it on its host:
+
+```bash
+sudo tee /etc/sysctl.d/99-securetunnel.conf <<'CONF'
+net.core.rmem_max=7500000
+net.core.wmem_max=7500000
+CONF
+sudo sysctl --system
+sysctl net.core.rmem_max net.core.wmem_max   # shows the new values
+```
+
+Then restart what runs there, because the buffers are set when it starts: `docker restart st-office-connector` for a connector, and `docker compose restart securetunnel` in `/opt/securetunnel` on the server, which interrupts your services for a moment. Only QUIC (443/udp) uses these buffers.
 
 ### Changing and removing
 
@@ -326,7 +360,10 @@ The database schema only migrates forward. To go back to an older release, resto
 | A connector does not connect | Its logs; port 9443 for config, 443 for tunnels; the clock on its machine |
 | A connector container is unhealthy or restarting | `docker logs` of it: no tunnel to the edge (443 out), or it could not enroll because the token was used or expired (1 hour), or the server or pin is wrong. Remove the volume and start again with a new token |
 | A connector is Behind | It cannot reach `cp.example.com:9443`, or it is stopped |
-| Connector without a tunnel | It reaches the control plane but not the edge: outbound 443 (TCP and UDP) is blocked, or `edge.example.com` resolves wrong |
+| Connector without a tunnel | It reaches the control plane but not the edge: outbound 443 (TCP and UDP) is blocked or inspected, or `edge.example.com` resolves wrong; see [Firewall rules for a connector](#firewall-rules-for-a-connector) |
+| Sometimes 502 bad gateway | On the server: `docker compose logs securetunnel \| grep "proxy error"`. Each line names the service and the reason |
+| A service on HTTPS gives 502, or the console says the secure connection fails | The connector reaches it, but TLS with it fails. Accept a self-signed certificate, which also allows the older encryption of older devices. If the server wants a particular name, set Server name in the service's settings |
+| Large transfers are slow, or the log mentions the receive buffer size | See [Larger UDP buffers](#larger-udp-buffers) |
 | A notification channel failed | Its last error is under Notifications. Teams: the workflow was deleted or turned off. Organization channels refuse private addresses and redirects |
 | A connector Rejected the latest | The reason is in the console; usually a target outside its allowlist or a bad address |
 | Staff cannot sign in | Make a link with `st server setup-link` ([Quick setup](#quick-setup)) and enter the identity provider's settings again |

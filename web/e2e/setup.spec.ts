@@ -8,6 +8,7 @@ interface Link {
   secret: string
   target: string
   secure: string
+  old: string
 }
 
 const newLink = async (page: Page, base: string): Promise<Link> => (await page.request.get(base + '/preview/link')).json()
@@ -81,6 +82,21 @@ test('just me: from the link to a console without organizations', async ({ page 
   await page.getByRole('button', { name: 'Accept its certificate' }).click()
   await expect(page.getByText('my-nas is working')).toBeVisible()
   await expect(page.getByRole('link', { name: /my-nas\.home-lab\.test/ })).toHaveAttribute('href', 'https://my-nas.home-lab.test')
+
+  // An old device: the connection to it fails, not the way to it.
+  await page.getByRole('button', { name: 'Publish another' }).click()
+  await page.getByLabel('Address inside your network').fill('https://' + l.old)
+  await page.getByLabel('Name', { exact: true }).fill('Old switch')
+  await page.getByRole('button', { name: 'Publish', exact: true }).click()
+  await expect(page.getByText('The connector reaches it, but the secure connection fails')).toBeVisible()
+  await page.getByRole('button', { name: 'Change the settings' }).click()
+  await page.getByLabel('Server name (optional)').fill('not a name')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByText('must be a name such as nas.local')).toBeVisible()
+  await page.getByLabel('Server name (optional)').fill('switch.local')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await page.getByRole('button', { name: 'Allow older encryption' }).click()
+  await expect(page.getByText('old-switch is working')).toBeVisible()
 
   // The next one starts at the service itself.
   await page.getByRole('button', { name: 'Publish another' }).click()

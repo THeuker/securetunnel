@@ -19,7 +19,7 @@ allow: ["127.0.0.1:3000"]
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.ServerName != "edge.example.com" || c.Transport != "auto" || c.Connections != 2 || c.QUICTimeout != 750*time.Millisecond {
+	if c.ServerName != "edge.example.com" || c.Transport != "auto" || c.Connections != 1 || c.QUICTimeout != 750*time.Millisecond {
 		t.Fatalf("unexpected config %+v", c)
 	}
 }

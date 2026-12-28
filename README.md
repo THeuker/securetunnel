@@ -16,10 +16,10 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 - **Tunnel transport:** QUIC first; if QUIC fails within `quic_timeout` (3 s by default), the connector falls back to TLS 1.3 over TCP with smux multiplexing on the same port as HTTPS. The edge tells connectors and browsers apart by ALPN (`st-tunnel/1`).
 - **Connector identity:** mutual TLS. The edge only accepts certificates from its connector CA, and reads the site and connector name from the certificate.
 - **Connector allowlist:** a connector dials only the `host:port` targets listed in its own config, whatever the edge asks for.
-- **HTTP proxying:** HTTP/1.1 and HTTP/2 to the edge, WebSockets and other upgrades, `X-Forwarded-*` headers, and the original `Host` passed to the app. `X-St-*` headers from clients are stripped. With `scheme: https`, TLS runs inside the tunnel all the way to the target.
+- **HTTP proxying:** HTTP/1.1 and HTTP/2 to the edge, WebSockets and other upgrades, `X-Forwarded-*` headers, and the original `Host` passed to the app. `X-St-*` headers from clients are stripped. With `scheme: https`, TLS runs inside the tunnel all the way to the target. `insecure_skip_verify` accepts a self-signed certificate and the older encryption of older devices; `server_name` sets the TLS server name when a target asks for a particular one.
 - **TCP routes:** a public port forwarded to a private `host:port` (SSH, RDP, databases).
 - **Certificates:** ACME (Let's Encrypt or any ACME CA, HTTP-01 and TLS-ALPN-01) through certmagic, or certificate files.
-- **Failover:** each connector keeps `connections` tunnels (2 by default), reconnects with jittered exponential backoff, and the edge round-robins new streams across all live tunnels of a site.
+- **Failover:** each connector keeps one tunnel and reconnects with jittered exponential backoff. Run a second connector in the site for redundancy: the edge round-robins new streams across the live tunnels of a site, tries the next one when a connector cannot reach the target, and closes tunnels that stop answering.
 
 ## What the MVP control plane adds so far
 

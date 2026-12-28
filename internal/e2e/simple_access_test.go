@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -183,6 +184,21 @@ func TestResourceCheck(t *testing.T) {
 	gone := l.Addr().String()
 	l.Close()
 	host := func(u string) string { return u[strings.Index(u, "//")+2:] }
+	old := tlsServer(t, &tls.Config{MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11})
+	mute, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mute.Close()
+	go func() {
+		for {
+			c, err := mute.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
 	port := 0
 	for name, c := range map[string]struct {
 		r    api.Resource
@@ -193,6 +209,9 @@ func TestResourceCheck(t *testing.T) {
 		"accepted":    {api.Resource{Target: host(secure.URL), Scheme: "https", InsecureSkipVerify: true}, api.CheckOK},
 		"wants-https": {api.Resource{Target: host(secure.URL)}, api.CheckWantsHTTPS},
 		"wants-http":  {api.Resource{Target: host(plain.URL), Scheme: "https"}, api.CheckWantsHTTP},
+		"old":         {api.Resource{Target: old, Scheme: "https"}, api.CheckTLS},
+		"old-ok":      {api.Resource{Target: old, Scheme: "https", InsecureSkipVerify: true}, api.CheckOK},
+		"mute":        {api.Resource{Target: mute.Addr().String()}, api.CheckNoAnswer},
 		"gone":        {api.Resource{Target: gone}, api.CheckUnreachable},
 		"no-tunnel":   {api.Resource{Target: host(plain.URL), Site: "empty"}, api.CheckNoConnector},
 		"tcp":         {api.Resource{Type: "tcp", Target: host(plain.URL)}, api.CheckOK},

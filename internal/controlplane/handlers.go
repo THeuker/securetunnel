@@ -519,6 +519,10 @@ func (s *Server) revokeEdge(w http.ResponseWriter, r *http.Request, actor string
 
 var hostnamePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
+// serverNamePattern is what may go into a TLS handshake as the server name:
+// also a name without dots, which internal servers have.
+var serverNamePattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,253}$`)
+
 func validateResource(in *api.Resource) error {
 	if !pki.ValidName(in.Name) {
 		return errors.New("name must be lowercase letters, digits and dashes")
@@ -556,6 +560,9 @@ func validateResource(in *api.Resource) error {
 		case "http", "https":
 		default:
 			return errors.New("scheme must be http or https")
+		}
+		if in.ServerName != "" && !serverNamePattern.MatchString(in.ServerName) {
+			return errors.New("the server name must be a name such as nas.local")
 		}
 	case "tcp":
 		in.Scheme = "http" // unused for tcp

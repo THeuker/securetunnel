@@ -98,6 +98,8 @@ type connOpts struct {
 	site, name, transport string
 	allow                 []string
 	ca                    *pki.CA // signs the connector cert; defaults to the edge's CA
+	quicAddr              string  // where to reach the edge over QUIC; defaults to its own address
+	connections           int     // defaults to 1
 }
 
 // startConnector runs a connector and returns once the edge reports it online
@@ -125,8 +127,11 @@ func (v *env) startConnector(o connOpts, wantOnline bool) {
 		KeyFile:     filepath.Join(v.dir, base+".key"),
 		Transport:   o.transport,
 		QUICTimeout: 500 * time.Millisecond,
-		Connections: 1,
+		Connections: max(o.connections, 1),
 		Allow:       o.allow,
+	}
+	if o.quicAddr != "" {
+		cfg.EdgeQUIC = o.quicAddr
 	}
 	c, err := connector.New(cfg, testLogger(v.t))
 	if err != nil {

@@ -9,13 +9,13 @@ import { describeAccess } from '@/lib/access'
 import { api, enc, useChange } from '@/lib/api'
 import { isLoopback } from '@/lib/target'
 
-interface Advice {
+export interface Advice {
   title: string
   text: string
   fix?: { label: string; change: Partial<Resource> }
 }
 
-function advice(r: Resource, c: ResourceCheck): Advice {
+export function advice(r: Resource, c: ResourceCheck): Advice {
   switch (c.result) {
     case 'certificate':
       return {
@@ -27,6 +27,23 @@ function advice(r: Resource, c: ResourceCheck): Advice {
       return { title: 'It wants HTTPS', text: 'Your service answers, but only over HTTPS.', fix: { label: 'Use HTTPS', change: { scheme: 'https' } } }
     case 'wants_http':
       return { title: 'It does not speak HTTPS', text: 'Your service answers with plain HTTP. The public address keeps its HTTPS.', fix: { label: 'Use HTTP', change: { scheme: 'http' } } }
+    case 'tls': {
+      const title = 'The connector reaches it, but the secure connection fails'
+      const detail = c.detail ?? ''
+      if (/parse certificate/i.test(detail)) return { title, text: 'Its certificate is damaged or not made to the standard. Create a new one on the device.' }
+      if (/handshake failure|protocol version/i.test(detail))
+        return r.insecure_skip_verify
+          ? { title, text: 'It has no encryption in common with us, even with the older kinds allowed. Look for a firmware update, or for a TLS setting on the device.' }
+          : {
+              title,
+              text: 'It seems to support only older encryption, as some devices do. If you allow it, we no longer check its certificate either, so nothing proves that it really is this device.',
+              fix: { label: 'Allow older encryption', change: { insecure_skip_verify: true } },
+            }
+      if (/deadline|timeout/i.test(detail)) return { title, text: 'It accepts the connection, but does not answer. Check that the service on this port is healthy.' }
+      return { title, text: 'It breaks off the TLS handshake. It may expect a particular server name: the one in the address you use for it in your network. Set that under Change the settings.' }
+    }
+    case 'no_answer':
+      return { title: 'The connector reaches it, but it does not answer', text: 'It accepts the connection, but sends no web page back. Check the port, and that the service is healthy.' }
     case 'no_connector':
       return { title: `No connector is online in ${r.site}`, text: 'Your service is published, and starts working as soon as the connector there is back.' }
     default:
@@ -47,7 +64,7 @@ export function ServiceCheck({ scope, resource: r, onEdit, onChanged }: { scope:
   const path = `${scope.base}/resources/${enc(r.name)}`
   const [since] = useState(() => Date.now())
   const q = useQuery({
-    queryKey: ['check', path, r.target, r.scheme, r.site, r.insecure_skip_verify],
+    queryKey: ['check', path, r.target, r.scheme, r.site, r.insecure_skip_verify, r.server_name],
     queryFn: () => api<ResourceCheck>('POST', `${path}/check`),
     staleTime: 0,
     refetchInterval: (s) => (s.state.data?.result === 'ok' || s.state.data?.result === 'unavailable' ? false : s.state.data?.result === 'pending' ? 1000 : 4000),

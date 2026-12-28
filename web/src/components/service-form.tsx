@@ -45,6 +45,7 @@ export function ServiceForm({
     port: e?.listen_port ? String(e.listen_port) : '',
     site: e?.site ?? site ?? sites[0]?.name ?? '',
     trust: e?.insecure_skip_verify ?? false,
+    serverName: e?.server_name ?? '',
   })
   const [ownHost, setOwnHost] = useState(!!e || !domain)
   const [problem, setProblem] = useState('')
@@ -52,7 +53,7 @@ export function ServiceForm({
     (r: Resource) => (e ? api<Resource>('PUT', `${scope.base}/resources/${enc(e.name)}`, r) : api<Resource>('POST', `${scope.base}/resources`, r)),
     [`${scope.base}/resources`, '/checklist'],
   )
-  const set = (k: 'where' | 'name' | 'hostname' | 'port') => (ev: React.ChangeEvent<HTMLInputElement>) => {
+  const set = (k: 'where' | 'name' | 'hostname' | 'port' | 'serverName') => (ev: React.ChangeEvent<HTMLInputElement>) => {
     setProblem('')
     setV({ ...v, [k]: ev.target.value })
   }
@@ -71,8 +72,8 @@ export function ServiceForm({
     const wrong = typeof target === 'string' ? target : !name ? 'Give it a name with letters or digits.' : accessProblem(access)
     setProblem(wrong)
     if (wrong || !read) return
-    // Start from the service as it is, so settings this form does not show,
-    // such as the TLS server name, are kept.
+    // Start from the service as it is, so settings this form does not show
+    // are kept.
     save.mutate(
       {
         ...(e ?? {}),
@@ -82,6 +83,7 @@ export function ServiceForm({
         target: read.target,
         ...(web ? { scheme: read.scheme } : {}),
         insecure_skip_verify: web && read.scheme === 'https' && v.trust,
+        server_name: web && read.scheme === 'https' ? v.serverName.trim() : '',
         hostname: named ? hostname : '',
         listen_port: named ? 0 : Number(v.port),
         ...accessFields(access),
@@ -144,9 +146,20 @@ export function ServiceForm({
           <Checkbox checked={v.trust} onCheckedChange={(c) => setV({ ...v, trust: c === true })} className="mt-0.5" />
           <span>
             Accept a self-signed certificate
-            <span className="block text-muted-foreground">Common for a NAS, a router or a hypervisor.</span>
+            <span className="block text-muted-foreground">Common for a NAS, a router or a hypervisor. Also allows the older encryption that some of them need.</span>
           </span>
         </label>
+      )}
+      {e && web && read?.scheme === 'https' && (
+        <TextField
+          id="service-server-name"
+          label="Server name (optional)"
+          placeholder="nas.local"
+          maxLength={253}
+          help="Only for a server that asks for a particular name in the TLS handshake. Empty works for most."
+          value={v.serverName}
+          onChange={set('serverName')}
+        />
       )}
       <div className="grid gap-2">
         <TextField

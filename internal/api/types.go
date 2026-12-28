@@ -291,8 +291,10 @@ const (
 	CheckOK          = "ok"
 	CheckPending     = "pending"      // the connector does not know the target yet
 	CheckNoConnector = "no_connector" // no tunnel from the site to this edge
-	CheckUnreachable = "unreachable"
-	CheckCertificate = "certificate" // the target's certificate is not trusted
+	CheckUnreachable = "unreachable"  // the connector gets no connection to the target
+	CheckTLS         = "tls"          // it connects, but the TLS handshake fails
+	CheckNoAnswer    = "no_answer"    // it connects, but gets no HTTP answer
+	CheckCertificate = "certificate"  // the target's certificate is not trusted
 	CheckWantsHTTPS  = "wants_https"
 	CheckWantsHTTP   = "wants_http"
 	CheckUnavailable = "unavailable" // this control plane runs no edge

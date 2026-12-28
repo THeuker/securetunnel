@@ -7,9 +7,9 @@
 #   3. docker compose up -d
 #
 # On the first start the connector enrolls and keeps its identity in the
-# volume; later starts only run it, and the spent token is ignored. To reach
-# services on this host itself, add network_mode: host (Linux); for other
-# containers, join their network and use their names as targets.
+# volume; later starts only run it, and the spent token is ignored. For
+# services on this host itself, use the host's own address as the target, not
+# 127.0.0.1; for other containers, join their network and use their names.
 services:
   connector:
     image: ghcr.io/theuker/securetunnel:${ST_VERSION:-0.1}

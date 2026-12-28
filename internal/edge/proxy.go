@@ -2,7 +2,6 @@ package edge
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -25,21 +24,19 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 		return &httpRoute{Route: r} // streams, see serveStream
 	}
 	target := &url.URL{Scheme: r.Scheme, Host: r.Target}
-	serverName := r.ServerName
-	if serverName == "" {
-		serverName = hostOnly(r.Target)
-	}
 	tr := &http.Transport{
 		// Every upstream connection is a stream through a connector of the
 		// route's site; the address net/http asks for is ignored.
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return e.reg.dial(ctx, siteKey(r.Org, r.Site), r.Name, r.Target)
+			c, err := e.reg.dial(ctx, siteKey(r.Org, r.Site), r.Name, r.Target)
+			if err != nil {
+				return nil, &reachError{err}
+			}
+			return c, nil
 		},
-		TLSClientConfig:       &tls.Config{ServerName: serverName, InsecureSkipVerify: r.InsecureSkipVerify},
 		ForceAttemptHTTP2:     r.Scheme == "https",
 		MaxIdleConnsPerHost:   32,
 		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: time.Second,
 	}
 	rp := &httputil.ReverseProxy{
@@ -60,7 +57,7 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 				pr.Out.Header.Set(IdentityHeader, tok)
 			}
 		},
-		Transport: tr,
+		Transport: newUpstream(tr, r),
 		ErrorHandler: func(w http.ResponseWriter, req *http.Request, err error) {
 			host := strings.ToLower(hostOnly(req.Host))
 			status, title, why := http.StatusBadGateway, "Not available - 502 bad gateway", host+" does not answer right now. Try again in a few minutes."
@@ -75,6 +72,51 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 		},
 	}
 	return &httpRoute{Route: r, proxy: rp}
+}
+
+// upstream keeps connections to an app open between requests. An app closes
+// them after some seconds without telling in advance, and a request sent at
+// that moment is lost. The transport repeats a lost GET by itself, but must
+// not repeat a form or an API call, which the app may have seen. So those
+// only use a connection that was used within the last second.
+type upstream struct {
+	repeatable, once *http.Transport
+	upgrade          *http.Transport // for WebSockets, which need HTTP/1.1
+}
+
+func newUpstream(tr *http.Transport, r Route) *upstream {
+	if r.Scheme == "https" {
+		d := newTLSDialer(r, tr.DialContext)
+		tr.DialTLSContext = d.dial("h2", "http/1.1")
+		up := tr.Clone()
+		up.DialTLSContext = d.dial("http/1.1")
+		up.ForceAttemptHTTP2 = false
+		once := tr.Clone()
+		once.IdleConnTimeout = time.Second
+		return &upstream{repeatable: tr, once: once, upgrade: up}
+	}
+	once := tr.Clone()
+	once.IdleConnTimeout = time.Second
+	return &upstream{repeatable: tr, once: once, upgrade: tr}
+}
+
+func (u *upstream) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Header.Get("Upgrade") != "" {
+		return u.upgrade.RoundTrip(req)
+	}
+	switch req.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		if req.Body == nil || req.Body == http.NoBody {
+			return u.repeatable.RoundTrip(req)
+		}
+	}
+	return u.once.RoundTrip(req)
+}
+
+func (u *upstream) CloseIdleConnections() {
+	u.repeatable.CloseIdleConnections()
+	u.once.CloseIdleConnections()
+	u.upgrade.CloseIdleConnections()
 }
 
 // HealthPath answers on every hostname, for load balancers in front of

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -220,6 +221,7 @@ func serveNewInstance(t *testing.T, port int) {
 	_, target := newRecorder(t)
 	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") }))
 	t.Cleanup(secure.Close)
+	old := tlsServer(t, &tls.Config{MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11})
 	mux := http.NewServeMux()
 	mux.Handle("/", proxy)
 	// /preview/connector does what the command on the page would: it runs a
@@ -240,7 +242,7 @@ func serveNewInstance(t *testing.T, port int) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"link": strings.TrimPrefix(link, s.consoleURL),
 			"issuer": s.idp.Issuer, "client": s.idp.ClientID, "secret": s.idp.ClientSecret,
-			"target": target, "secure": strings.TrimPrefix(secure.URL, "https://")})
+			"target": target, "secure": strings.TrimPrefix(secure.URL, "https://"), "old": old})
 	})
 	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {

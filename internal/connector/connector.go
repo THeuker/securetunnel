@@ -52,7 +52,8 @@ type Config struct {
 	Transport string `yaml:"transport"`
 	// QUICTimeout is how long auto waits for QUIC before falling back.
 	QUICTimeout time.Duration `yaml:"quic_timeout"`
-	// Connections is the number of parallel tunnel connections to keep.
+	// Connections is the number of parallel tunnels to keep, 1 by default.
+	// For redundancy, run a second connector on another machine.
 	Connections int `yaml:"connections"`
 	// Allow lists the host:port targets this connector may dial. Anything
 	// else is refused, even if the edge asks for it.
@@ -109,7 +110,7 @@ func (c *Config) setDefaults() error {
 		c.QUICTimeout = 3 * time.Second
 	}
 	if c.Connections <= 0 {
-		c.Connections = 2
+		c.Connections = 1
 	}
 	if c.DialTimeout <= 0 {
 		c.DialTimeout = 10 * time.Second
@@ -134,6 +135,9 @@ type Connector struct {
 	allow   atomic.Pointer[allowlist]
 	dialer  net.Dialer
 	tunnels atomic.Int32 // open tunnels, for StatusFile
+	// allowed is closed once the first allowlist is in.
+	allowed   chan struct{}
+	allowOnce sync.Once
 	// statusMu keeps writers of StatusFile apart: the timer and each tunnel
 	// that opens or closes. The last one then notes the latest count.
 	statusMu sync.Mutex
@@ -203,6 +207,7 @@ func New(cfg Config, log *slog.Logger) (*Connector, error) {
 		tlsConf: tc,
 		agent:   ag,
 		dialer:  net.Dialer{Timeout: cfg.DialTimeout, KeepAlive: 30 * time.Second},
+		allowed: make(chan struct{}),
 	}
 	if ag != nil {
 		// The control plane alerts when a connector keeps polling but has
@@ -216,6 +221,10 @@ func New(cfg Config, log *slog.Logger) (*Connector, error) {
 	c.allow.Store(al)
 	return c, nil
 }
+
+// allowlistWait is how long a connector waits for its allowlist before it
+// opens a tunnel.
+const allowlistWait = 10 * time.Second
 
 // AllowlistVersion is the version of the signed allowlist in force, or -1.
 func (c *Connector) AllowlistVersion() int64 { return c.allow.Load().version }
@@ -245,6 +254,7 @@ func (c *Connector) applyAllowlist(b []byte) (int64, error) {
 		next.targets[normalize(t)] = true
 	}
 	c.allow.Store(next)
+	c.allowOnce.Do(func() { close(c.allowed) })
 	c.log.Info("applied allowlist", "version", al.Version, "targets", len(al.Targets))
 	return al.Version, nil
 }
@@ -278,6 +288,16 @@ func (c *Connector) Run(ctx context.Context) error {
 				}
 			}
 		}()
+	}
+	if c.agent != nil {
+		// A tunnel brings requests at once, and without an allowlist the
+		// connector would refuse them all. Not for long, though: an edge can
+		// be there while the control plane is not.
+		select {
+		case <-c.allowed:
+		case <-time.After(allowlistWait):
+		case <-ctx.Done():
+		}
 	}
 	for i := range c.cfg.Connections {
 		wg.Add(1)

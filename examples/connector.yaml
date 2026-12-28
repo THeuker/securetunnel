@@ -11,7 +11,7 @@ key_file: pki/connector-home-nas.key
 
 transport: auto      # QUIC first, then TLS over TCP 443
 quic_timeout: 3s
-connections: 2
+connections: 1       # for redundancy, run a second connector instead
 
 # The only targets this connector will ever dial, whatever the edge asks.
 allow:

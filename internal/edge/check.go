@@ -37,8 +37,9 @@ func (e *Edge) Check(ctx context.Context, r api.Resource) api.ResourceCheck {
 		return api.ResourceCheck{Result: api.CheckOK}
 	}
 	rt := e.newHTTPRoute(Route{Org: r.Org, Name: r.Name, Type: "http", Site: r.Site, Target: r.Target,
-		Scheme: r.Scheme, ServerName: r.ServerName, InsecureSkipVerify: r.InsecureSkipVerify})
-	tr := rt.proxy.Transport.(*http.Transport)
+		Hostname: r.Hostname,
+		Scheme:   r.Scheme, ServerName: r.ServerName, InsecureSkipVerify: r.InsecureSkipVerify})
+	tr := rt.proxy.Transport.(*upstream)
 	defer tr.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.Scheme+"://"+r.Target+"/", nil)
 	if err != nil {
@@ -64,6 +65,8 @@ func checkError(err error) api.ResourceCheck {
 	var refused *StatusError
 	var cert *tls.CertificateVerificationError
 	var record tls.RecordHeaderError
+	var handshake *tlsError
+	var reach *reachError
 	switch {
 	case errors.Is(err, ErrNoConnector):
 		return api.ResourceCheck{Result: api.CheckNoConnector}
@@ -76,6 +79,10 @@ func checkError(err error) api.ResourceCheck {
 		return api.ResourceCheck{Result: api.CheckCertificate, Detail: cert.Err.Error()}
 	case errors.As(err, &record), strings.Contains(err.Error(), "server gave HTTP response to HTTPS client"):
 		return api.ResourceCheck{Result: api.CheckWantsHTTP}
+	case errors.As(err, &handshake):
+		return api.ResourceCheck{Result: api.CheckTLS, Detail: handshake.err.Error()}
+	case errors.As(err, &reach), errors.Is(err, context.DeadlineExceeded):
+		return api.ResourceCheck{Result: api.CheckUnreachable, Detail: err.Error()}
 	}
-	return api.ResourceCheck{Result: api.CheckUnreachable, Detail: err.Error()}
+	return api.ResourceCheck{Result: api.CheckNoAnswer, Detail: err.Error()}
 }

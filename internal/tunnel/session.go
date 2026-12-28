@@ -36,9 +36,13 @@ type Session interface {
 func QUICConfig() *quic.Config {
 	return &quic.Config{
 		HandshakeIdleTimeout: 5 * time.Second,
-		MaxIdleTimeout:       45 * time.Second,
-		KeepAlivePeriod:      15 * time.Second,
+		MaxIdleTimeout:       30 * time.Second,
+		KeepAlivePeriod:      10 * time.Second,
 		MaxIncomingStreams:   10000,
+		// All streams share this. Twice the default, because one tunnel
+		// carries everything: a few downloads that nobody reads must not
+		// hold up the rest.
+		MaxConnectionReceiveWindow: 30 << 20,
 	}
 }
 
@@ -46,8 +50,9 @@ func QUICConfig() *quic.Config {
 func SmuxConfig() *smux.Config {
 	c := smux.DefaultConfig()
 	c.Version = 2
-	c.KeepAliveInterval = 15 * time.Second
-	c.KeepAliveTimeout = 45 * time.Second
+	c.KeepAliveInterval = 10 * time.Second
+	c.KeepAliveTimeout = 30 * time.Second
+	c.MaxReceiveBuffer = 8 << 20 // shared by all streams, as above
 	return c
 }
 

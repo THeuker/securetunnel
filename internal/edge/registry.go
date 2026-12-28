@@ -7,6 +7,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/THeuker/securetunnel/internal/tunnel"
@@ -40,23 +41,58 @@ type entry struct {
 	sess   tunnel.Session
 	key    string // org/site
 	serial string // client certificate serial, hex
+
+	probing atomic.Bool // see probe
+	// Guarded by registry.mu:
+	doubt  bool                 // its connector came back; it may be a dead one
+	failed map[string]time.Time // targets it could not reach lately
 }
+
+// How the edge gets past a tunnel or connector that does not work. They are
+// variables for tests.
+var (
+	// A tunnel that leaves a request without an answer for replyAfter gets
+	// probed, and is closed when it does not answer that within probeTimeout.
+	replyAfter   = 2 * time.Second
+	probeTimeout = 5 * time.Second
+	// A request waits this long for a tunnel that just dropped to come back,
+	// if that was no longer than lostLately ago.
+	returnWait = 5 * time.Second
+	lostLately = time.Minute
+	// A request waits this long for a connector to hear of a new service.
+	allowWait = 2 * time.Second
+	// A connector that cannot reach a target comes last for it this long.
+	failedFor = 30 * time.Second
+)
 
 // registry tracks live tunnels per org/site key.
 type registry struct {
 	mu    sync.Mutex
 	sites map[string][]*entry
 	next  map[string]int
+	lost  map[string]time.Time // when a site's last tunnel closed
+	added chan struct{}        // closed and replaced when a tunnel is added
 }
 
 func newRegistry() *registry {
-	return &registry{sites: map[string][]*entry{}, next: map[string]int{}}
+	return &registry{sites: map[string][]*entry{}, next: map[string]int{}, lost: map[string]time.Time{}, added: make(chan struct{})}
 }
 
 func (r *registry) add(e *entry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// A connector that restarts or changes networks may leave a dead tunnel
+	// behind that would hold up requests until it times out.
+	for _, old := range r.sites[e.key] {
+		if old.info.Name == e.info.Name {
+			old.doubt = true
+			go r.probe(old)
+		}
+	}
 	r.sites[e.key] = append(r.sites[e.key], e)
+	delete(r.lost, e.key)
+	close(r.added)
+	r.added = make(chan struct{})
 }
 
 func (r *registry) remove(e *entry) {
@@ -64,12 +100,48 @@ func (r *registry) remove(e *entry) {
 	defer r.mu.Unlock()
 	list := r.sites[e.key]
 	if i := slices.Index(list, e); i >= 0 {
-		r.sites[e.key] = slices.Delete(list, i, i+1)
+		list = slices.Delete(list, i, i+1)
+		r.sites[e.key] = list
+		if len(list) == 0 {
+			delete(r.sites, e.key)
+			delete(r.next, e.key)
+			r.lost[e.key] = time.Now()
+		}
+	}
+	for k, at := range r.lost {
+		if time.Since(at) > lostLately {
+			delete(r.lost, k)
+		}
 	}
 }
 
-// candidates returns the site's tunnels in round-robin order.
-func (r *registry) candidates(site string) []*entry {
+// probe closes a tunnel that no longer answers. It asks for a protocol that
+// does not exist, which every version of the connector refuses at once.
+func (r *registry) probe(e *entry) {
+	if !e.probing.CompareAndSwap(false, true) {
+		return
+	}
+	defer e.probing.Store(false)
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	st, err := e.sess.OpenStream(ctx)
+	if err == nil {
+		err = handshake(ctx, st, 0, "", "")
+		st.Close()
+	}
+	var refused *StatusError
+	if err != nil && !errors.As(err, &refused) {
+		e.sess.Close()
+		return
+	}
+	r.mu.Lock()
+	e.doubt = false
+	r.mu.Unlock()
+}
+
+// candidates returns the site's tunnels in round-robin order, with those
+// that are less likely to work for target last.
+func (r *registry) candidates(site, target string) []*entry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	list := r.sites[site]
@@ -80,7 +152,19 @@ func (r *registry) candidates(site string) []*entry {
 	r.next[site] = start + 1
 	out := make([]*entry, 0, len(list))
 	out = append(out, list[start:]...)
-	return append(out, list[:start]...)
+	out = append(out, list[:start]...)
+	worse := func(e *entry) int {
+		n := 0
+		if at, ok := e.failed[target]; ok && time.Since(at) < failedFor {
+			n = 1
+		}
+		if e.doubt {
+			n = 2
+		}
+		return n
+	}
+	slices.SortStableFunc(out, func(a, b *entry) int { return worse(a) - worse(b) })
+	return out
 }
 
 func (r *registry) list(site string) []ConnectorInfo {
@@ -123,42 +207,115 @@ func (r *registry) closeAll() {
 	}
 }
 
-// dial opens a stream to target through a connector of site (an org/site key). It tries each
-// live tunnel once; a refusal from a connector is final.
+// dial opens a stream to target through a connector of site (an org/site
+// key). A connector that refuses or cannot reach the target is no reason to
+// give up while another one may. Nothing has reached the target when a dial
+// fails, so trying again is safe.
 func (r *registry) dial(ctx context.Context, site, route, target string) (net.Conn, error) {
-	cands := r.candidates(site)
-	if len(cands) == 0 {
-		return nil, ErrNoConnector
-	}
-	var lastErr error
-	for _, e := range cands {
-		st, err := e.sess.OpenStream(ctx)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if err := handshake(ctx, st, route, target); err != nil {
-			st.Close()
-			var se *StatusError
-			if errors.As(err, &se) {
-				return nil, err
+	start := time.Now()
+	for {
+		r.mu.Lock()
+		added := r.added
+		lost, wasUp := r.lost[site]
+		r.mu.Unlock()
+		cands := r.candidates(site, target)
+		var refused *StatusError
+		var broken error
+		tried := map[string]bool{} // connectors that answered
+		for _, e := range cands {
+			if tried[e.info.Name] {
+				continue
 			}
-			lastErr = err
-			continue
+			st, err := r.open(ctx, e, route, target)
+			if err == nil {
+				return st, nil
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			var se *StatusError
+			if !errors.As(err, &se) {
+				broken = err
+				continue
+			}
+			tried[e.info.Name] = true
+			// Not reaching the target says more than not being allowed to.
+			if refused == nil || refused.Status == tunnel.StatusDenied {
+				refused = se
+			}
 		}
-		return st, nil
+		var wait time.Duration // before looking again
+		switch waited := time.Since(start); {
+		case refused != nil && refused.Status == tunnel.StatusDenied && waited < allowWait:
+			// The edge hears of a new service a moment before the connector.
+			wait = 200 * time.Millisecond
+		case refused != nil:
+			return nil, refused
+		case waited < returnWait && (broken != nil || wasUp && time.Since(lost) < lostLately):
+			wait = returnWait - waited
+			if broken != nil {
+				wait = min(wait, 500*time.Millisecond)
+			}
+		case broken != nil:
+			return nil, fmt.Errorf("all tunnels for site %s failed: %w", site, broken)
+		default:
+			return nil, ErrNoConnector
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-added:
+		case <-t.C:
+		case <-ctx.Done():
+		}
+		t.Stop()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 	}
-	return nil, fmt.Errorf("all tunnels for site %s failed: %w", site, lastErr)
 }
 
-func handshake(ctx context.Context, st net.Conn, route, target string) error {
-	deadline := time.Now().Add(15 * time.Second)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
+// open opens a stream to target on one tunnel.
+func (r *registry) open(ctx context.Context, e *entry, route, target string) (net.Conn, error) {
+	slow := time.AfterFunc(replyAfter, func() { r.probe(e) })
+	defer slow.Stop()
+	octx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	st, err := e.sess.OpenStream(octx)
+	if err != nil {
+		return nil, err
 	}
-	_ = st.SetDeadline(deadline)
+	if err = handshake(octx, st, tunnel.ProtoTCP, route, target); err != nil {
+		st.Close()
+	}
+	var se *StatusError
+	unreachable := errors.As(err, &se) && se.Status == tunnel.StatusDialFailed
+	r.mu.Lock()
+	if unreachable {
+		if e.failed == nil {
+			e.failed = map[string]time.Time{}
+		}
+		for t, at := range e.failed {
+			if time.Since(at) > failedFor {
+				delete(e.failed, t)
+			}
+		}
+		e.failed[target] = time.Now()
+	} else if err == nil {
+		delete(e.failed, target)
+	}
+	r.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+func handshake(ctx context.Context, st net.Conn, proto tunnel.Proto, route, target string) error {
+	if d, ok := ctx.Deadline(); ok {
+		_ = st.SetDeadline(d)
+	}
 	defer st.SetDeadline(time.Time{})
-	if err := tunnel.WriteHeader(st, tunnel.StreamHeader{Proto: tunnel.ProtoTCP, Route: route, Target: target}); err != nil {
+	if err := tunnel.WriteHeader(st, tunnel.StreamHeader{Proto: proto, Route: route, Target: target}); err != nil {
 		return err
 	}
 	status, msg, err := tunnel.ReadReply(st)
