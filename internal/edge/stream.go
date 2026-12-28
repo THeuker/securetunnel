@@ -57,7 +57,14 @@ type stream struct {
 func (e *Edge) serveStream(w http.ResponseWriter, req *http.Request, rt *httpRoute) {
 	host := strings.ToLower(hostOnly(req.Host))
 	v, start := &visit{}, time.Now()
-	req = req.WithContext(context.WithValue(req.Context(), visitCtxKey{}, v))
+	req = req.WithContext(withVisit(req.Context(), v))
+	if p := req.URL.Path; p == CLILoginPath || p == CLITokenPath {
+		if wait := e.overSignIn(req.RemoteAddr); wait > 0 {
+			e.tooMany(w, req, rt, wait, reasonSignIns)
+			e.logVisit(rt, v, req, http.StatusTooManyRequests, start)
+			return
+		}
+	}
 	switch req.URL.Path {
 	case CLILoginPath:
 		e.mu.RLock()
@@ -174,6 +181,10 @@ func (e *Edge) streamAuth(req *http.Request, rt *httpRoute, host string) (*strea
 	}
 	if secret, present := takeServiceToken(req.Header); present {
 		t, ok := checkServiceToken(svcTokens, secret, rt.Org, now)
+		if e.limits.guess(rt.Org, s.ip, secret, ok, now) > 0 {
+			visitOf(req.Context()).refused(reasonGuesses)
+			return nil, http.StatusTooManyRequests, "too many wrong service tokens from this address: wait a minute"
+		}
 		if !ok {
 			visitOf(req.Context()).refused(reasonToken)
 			e.log.Info("service token refused", "org", rt.Org, "resource", rt.Name, "client", s.ip.String())
@@ -190,12 +201,24 @@ func (e *Edge) streamAuth(req *http.Request, rt *httpRoute, host string) (*strea
 			if why := e.whyNobody(rt, streamRequest(s.ip, now), eng, host, visitOf(req.Context())); why != "" {
 				return nil, http.StatusForbidden, strings.TrimSuffix(why, ".")
 			}
+			if e.overLimit(&rt.Route, "", s.ip) > 0 {
+				visitOf(req.Context()).refused(reasonLimit)
+				return nil, http.StatusTooManyRequests, "too many connections: wait a moment"
+			}
 			return nil, http.StatusUnauthorized, "sign-in required: run st access login " + host
 		}
 		s.sid, s.who, s.expires = cl.SID, firstNonEmpty(cl.Email, cl.Subject), time.Unix(cl.Expires, 0)
 		s.principal = policy.Principal{ID: cl.User, Email: cl.Email, Name: cl.Name, Subject: cl.Subject, Groups: cl.Groups}
 	}
 	visitOf(req.Context()).who = s.who
+	visitor := "user " + s.principal.ID
+	if s.tokenID != "" {
+		visitor = "token " + s.tokenID
+	}
+	if e.overLimit(&rt.Route, visitor, s.ip) > 0 {
+		visitOf(req.Context()).refused(reasonLimit)
+		return nil, http.StatusTooManyRequests, "too many connections: wait a moment"
+	}
 	if eng == nil {
 		visitOf(req.Context()).failed(reasonEngine)
 		return nil, http.StatusServiceUnavailable, "access rules for this organization could not be loaded"

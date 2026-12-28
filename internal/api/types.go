@@ -113,9 +113,23 @@ type Resource struct {
 	// AllowIPs are the only client addresses or CIDRs let in; empty lets in
 	// every address. With sso, people still sign in, and no policy can let
 	// in another address.
-	AllowIPs  []string  `json:"allow_ips,omitempty"`
+	AllowIPs []string `json:"allow_ips,omitempty"`
+	// RateLimit is how many requests a minute each visitor may make, or how
+	// many connections to a TCP resource: 0 for DefaultRateLimit, -1 for no
+	// limit. A visitor is a signed-in user, a service token or, without
+	// either, an address. Each edge counts for itself.
+	RateLimit int       `json:"rate_limit,omitempty"`
 	CreatedAt time.Time `json:"created_at,omitzero"`
 }
+
+// DefaultRateLimit is far above what people do: 100 requests a second, all
+// day, for each of them. MinRateLimit and MaxRateLimit bound what a resource
+// can set.
+const (
+	DefaultRateLimit = 6000
+	MinRateLimit     = 10
+	MaxRateLimit     = 1000000
+)
 
 // Admin roles, from least to most. A viewer reads; an operator also changes
 // sites, connectors, resources, domains and policies; an admin also manages

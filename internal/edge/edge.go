@@ -68,7 +68,8 @@ type Edge struct {
 	engines     map[string]*policy.Engine // by org; nil means its policies failed to compile
 	svcTokens   map[string]serviceToken   // by hex SHA-256 of the secret
 	uses        tokenUses
-	access      accessEvents         // see reportAccess
+	access      accessEvents // see reportAccess
+	limits      limiter
 	streams     map[*stream]struct{} // open TCP streams behind sign-in
 	addrs       Addrs
 	closers     []func() error
@@ -238,7 +239,7 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 			rt.Listen = net.JoinHostPort(e.cfg.Listen.TCPHost, fmt.Sprint(r.ListenPort))
 		}
 		rt.Access, rt.AllowEmails, rt.AllowDomains, rt.AllowGroups, rt.PolicyOnly = r.Access, r.AllowEmails, r.AllowDomains, r.AllowGroups, r.PolicyOnly
-		rt.AllowIPs = r.AllowIPs
+		rt.AllowIPs, rt.RateLimit = r.AllowIPs, r.RateLimit
 		routes = append(routes, rt)
 	}
 	if err := validateRoutes(routes); err != nil {
@@ -596,6 +597,12 @@ func (e *Edge) startTCPRoute(ctx context.Context, r Route) error {
 				if ap, _ := addrOf(c.RemoteAddr().String()); !r.allows(ap.Addr()) {
 					e.log.Info("tcp route connection refused: address not allowed", "route", r.displayName(), "client", c.RemoteAddr().String())
 					e.noteAccess(r, &visit{outcome: api.AccessRefused, reason: reasonAddress}, c.RemoteAddr().String(), "", "", 0, time.Now())
+					c.Close()
+					return
+				}
+				ap, _ := addrOf(c.RemoteAddr().String())
+				if e.overLimit(&r, "", ap.Addr()) > 0 {
+					e.noteAccess(r, &visit{outcome: api.AccessRefused, reason: reasonLimit}, c.RemoteAddr().String(), "", "", 0, time.Now())
 					c.Close()
 					return
 				}

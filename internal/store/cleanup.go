@@ -39,10 +39,10 @@ func (s *Store) UpdateResource(ctx context.Context, org api.Organization, site a
 	}
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE resources SET site_id = ?, hostname = ?, listen_port = ?, target = ?, scheme = ?, server_name = ?, insecure_skip_verify = ?,
-			access = ?, allow_emails = ?, allow_domains = ?, allow_groups = ?, allow_service_tokens = ?, allow_ips = ?, policy_only = ?
+			access = ?, allow_emails = ?, allow_domains = ?, allow_groups = ?, allow_service_tokens = ?, allow_ips = ?, policy_only = ?, rate_limit = ?
 		WHERE org_id = ? AND name = ?`,
 		site.ID, host, port, r.Target, r.Scheme, r.ServerName, r.InsecureSkipVerify,
-		r.Access, jsonList(r.AllowEmails), jsonList(r.AllowDomains), jsonList(r.AllowGroups), jsonList(r.AllowServiceTokens), jsonList(r.AllowIPs), r.PolicyOnly,
+		r.Access, jsonList(r.AllowEmails), jsonList(r.AllowDomains), jsonList(r.AllowGroups), jsonList(r.AllowServiceTokens), jsonList(r.AllowIPs), r.PolicyOnly, r.RateLimit,
 		org.ID, r.Name)
 	if err != nil {
 		return api.Resource{}, mapErr(err)

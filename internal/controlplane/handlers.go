@@ -600,6 +600,9 @@ func validateResource(in *api.Resource) error {
 	if in.PolicyOnly && lists > 0 {
 		return errors.New("policy_only resources ignore allow lists; leave them out")
 	}
+	if l := in.RateLimit; l != 0 && l != -1 && (l < api.MinRateLimit || l > api.MaxRateLimit) {
+		return fmt.Errorf("rate_limit: want %d to %d requests a minute, 0 for the default or -1 for no limit", api.MinRateLimit, api.MaxRateLimit)
+	}
 	for i, a := range in.AllowIPs {
 		p, err := parsePrefix(a)
 		if err != nil {
@@ -810,6 +813,7 @@ func resourceChanges(a, b api.Resource) string {
 	add("groups", list(a.AllowGroups), list(b.AllowGroups))
 	add("service_tokens", list(a.AllowServiceTokens), list(b.AllowServiceTokens))
 	add("ips", list(a.AllowIPs), list(b.AllowIPs))
+	add("rate_limit", strconv.Itoa(a.RateLimit), strconv.Itoa(b.RateLimit))
 	return strings.Join(out, "; ")
 }
 

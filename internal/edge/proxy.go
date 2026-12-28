@@ -144,7 +144,7 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	authHost, consoleHost := e.authHost, e.consoleHost
 	e.mu.RUnlock()
 	if ((authHost != "" && host == authHost) || (consoleHost != "" && host == consoleHost)) && e.cfg.Auth != nil {
-		e.cfg.Auth.ServeAuth(w, req)
+		e.serveSignIn(w, req, host != authHost)
 		return
 	}
 	if rt == nil {
@@ -158,7 +158,7 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 	w = rec
 	v, start, in := &visit{}, time.Now(), req
-	req = req.WithContext(context.WithValue(req.Context(), visitCtxKey{}, v))
+	req = req.WithContext(withVisit(req.Context(), v))
 	defer func() {
 		e.counters.countHTTP(rt.Org, rt.Name, rec.status)
 		if v.upgraded != nil {
@@ -179,6 +179,9 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		e.counters.countDenied(rt.Org, rt.Name)
 		v.refused(reasonAddress)
 		page.Write(w, http.StatusForbidden, page.NoAccess, host+" cannot be opened from this network.")
+		return
+	} else if wait := e.overLimit(&rt.Route, "", ap.Addr()); wait > 0 {
+		e.tooMany(w, req, rt, wait, reasonLimit)
 		return
 	}
 	v.outcome = api.AccessOpened

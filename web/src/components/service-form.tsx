@@ -13,6 +13,19 @@ import { useSession } from '@/lib/session'
 import { isLoopback, parseTarget, SERVICE_KINDS, showTarget, type ServiceKind } from '@/lib/target'
 import { cn } from '@/lib/utils'
 
+// limitOptions keeps a limit that was set with the API.
+function limitOptions(current: number, web: boolean): [string, string][] {
+  const say = (n: number) => `${n.toLocaleString('en-US')} ${web ? 'requests' : 'connections'} a minute`
+  const out: [string, string][] = [
+    ['0', `Normal: ${say(6000)}`],
+    ['600', `Strict: ${say(600)}`],
+    ['60000', `High: ${say(60000)}`],
+    ['-1', 'No limit'],
+  ]
+  if (!out.some(([v]) => v === String(current))) out.push([String(current), say(current)])
+  return out
+}
+
 // ServiceForm publishes a service or, given one, edits it. A service keeps
 // its name and type: policies refer to it by name, and the type decides
 // whether it opens in a browser.
@@ -46,6 +59,7 @@ export function ServiceForm({
     site: e?.site ?? site ?? sites[0]?.name ?? '',
     trust: e?.insecure_skip_verify ?? false,
     serverName: e?.server_name ?? '',
+    limit: String(e?.rate_limit ?? 0),
   })
   const [ownHost, setOwnHost] = useState(!!e || !domain)
   const [problem, setProblem] = useState('')
@@ -84,6 +98,7 @@ export function ServiceForm({
         ...(web ? { scheme: read.scheme } : {}),
         insecure_skip_verify: web && read.scheme === 'https' && v.trust,
         server_name: web && read.scheme === 'https' ? v.serverName.trim() : '',
+        rate_limit: Number(v.limit),
         hostname: named ? hostname : '',
         listen_port: named ? 0 : Number(v.port),
         ...accessFields(access),
@@ -240,6 +255,16 @@ export function ServiceForm({
           advanced={advanced}
         />
       </section>
+      {(e || advanced) && (
+        <SelectField
+          id="service-limit"
+          label="Limit per visitor"
+          help="Stops one person or script from flooding the service. Raise it for an app that says too many requests."
+          value={v.limit}
+          onChange={(limit) => setV({ ...v, limit })}
+          options={limitOptions(e?.rate_limit ?? 0, web)}
+        />
+      )}
       {e?.hostname && e.hostname !== (named ? hostname : '') && <p className="text-sm text-muted-foreground">Signed-in users sign in again on the new address. Links to {e.hostname} stop working.</p>}
       <div>
         <ActionError error={problem ? new Error(problem) : save.error} />

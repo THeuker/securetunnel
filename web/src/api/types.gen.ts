@@ -69,6 +69,7 @@ export interface Resource {
   allow_service_tokens?: string[]
   policy_only?: boolean
   allow_ips?: string[]
+  rate_limit?: number
   created_at?: string
 }
 

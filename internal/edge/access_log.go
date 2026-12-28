@@ -31,6 +31,10 @@ type visit struct {
 
 type visitCtxKey struct{}
 
+func withVisit(ctx context.Context, v *visit) context.Context {
+	return context.WithValue(ctx, visitCtxKey{}, v)
+}
+
 func visitOf(ctx context.Context) *visit {
 	if v, ok := ctx.Value(visitCtxKey{}).(*visit); ok {
 		return v

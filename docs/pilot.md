@@ -274,6 +274,10 @@ An organization's **Access log** shows who opened which service and from where, 
 
 The log holds personal data: email addresses, IP addresses and the paths people opened, but never the part of an address after the question mark. It is kept for 30 days. Set `access_log_days` in `server.yaml` to keep it for longer or shorter, or `-1` to keep none. A backup of the database includes it.
 
+### Limits
+
+Each visitor may make 6,000 requests a minute to a service, far above normal use. Signed-in users count per person, others per address. To change it, edit the service and choose another **Limit per visitor**. Signing in is limited too: 600 requests a minute from one address, enough for some 200 people at once. If more people than that start at the same moment behind one address, set `sign_in_limit` under `edge` in `server.yaml`.
+
 ## 7. Alerts
 
 The control plane checks every minute for:
@@ -367,6 +371,7 @@ The database schema only migrates forward. To go back to an older release, resto
 | A connector container is unhealthy or restarting | `docker logs` of it: no tunnel to the edge (443 out), or it could not enroll because the token was used or expired (1 hour), or the server or pin is wrong. Remove the volume and start again with a new token |
 | A connector is Behind | It cannot reach `cp.example.com:9443`, or it is stopped |
 | Connector without a tunnel | It reaches the control plane but not the edge: outbound 443 (TCP and UDP) is blocked or inspected, or `edge.example.com` resolves wrong; see [Firewall rules for a connector](#firewall-rules-for-a-connector) |
+| "Too many requests - 429" | The Access log shows who and for which service. If it is normal use of a busy app, edit the service and raise its limit per visitor. If the log shows one address, such as `172.17.0.1`, for everyone, the edge does not see real addresses, and visitors without sign-in share one limit |
 | Sometimes 502 bad gateway | The organization's Access log, with Show set to Failed: each row names the service and the reason |
 | A service on HTTPS gives 502, or the console says the secure connection fails | The connector reaches it, but TLS with it fails. Accept a self-signed certificate, which also allows the older encryption of older devices. If the server wants a particular name, set Server name in the service's settings |
 | Large transfers are slow, or the log mentions the receive buffer size | See [Larger UDP buffers](#larger-udp-buffers) |

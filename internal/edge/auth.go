@@ -48,6 +48,10 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 	host := strings.ToLower(hostOnly(req.Host))
 	switch req.URL.Path {
 	case callbackPath:
+		if wait := e.overSignIn(req.RemoteAddr); wait > 0 {
+			e.tooMany(w, req, rt, wait, reasonSignIns)
+			return nil, false
+		}
 		e.authCallback(w, req, host)
 		return nil, false
 	case logoutPath:
@@ -73,6 +77,10 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 	var claims api.SessionClaims
 	if secret, present := takeServiceToken(req.Header); present {
 		t, ok := checkServiceToken(svcTokens, secret, rt.Org, now)
+		if wait := e.limits.guess(rt.Org, ip, secret, ok, now); wait > 0 {
+			e.tooMany(w, req, rt, wait, reasonGuesses)
+			return nil, false
+		}
 		if !ok {
 			visitOf(req.Context()).refused(reasonToken)
 			e.log.Info("service token refused", "org", rt.Org, "resource", rt.Name, "client", ip.String())
@@ -92,6 +100,10 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 			if e.refusesEveryone(rt, policy.Request{Method: req.Method, Path: req.URL.Path, IP: ip, Time: now}, eng, w, host, visitOf(req.Context())) {
 				return nil, false
 			}
+			if wait := e.overLimit(&rt.Route, "", ip); wait > 0 {
+				e.tooMany(w, req, rt, wait, reasonLimit)
+				return nil, false
+			}
 			if req.Method != http.MethodGet && req.Method != http.MethodHead || req.Header.Get("Upgrade") != "" {
 				// A form sent after the session ended. It never reached the app.
 				page.Error(w, req, http.StatusUnauthorized, "Sign-in required - 401 unauthorized",
@@ -103,18 +115,22 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 			return nil, false
 		}
 	}
+	principal := policy.Principal{ID: claims.User, Email: claims.Email, Name: claims.Name, Subject: claims.Subject, Groups: claims.Groups}
+	who, visitor := firstNonEmpty(claims.Email, claims.Subject), "user "+claims.User
+	if svc.name != "" {
+		principal, who, visitor = policy.Principal{ServiceToken: svc.name}, "service token "+svc.name, "token "+svc.id
+	}
+	visitOf(req.Context()).who = who
+	if wait := e.overLimit(&rt.Route, visitor, ip); wait > 0 {
+		e.tooMany(w, req, rt, wait, reasonLimit)
+		return nil, false
+	}
 	if eng == nil {
 		visitOf(req.Context()).failed(reasonEngine)
 		page.Write(w, http.StatusServiceUnavailable, "Access check failed", "Access rules for this organization could not be loaded.")
 		return nil, false
 	}
-	principal := policy.Principal{ID: claims.User, Email: claims.Email, Name: claims.Name, Subject: claims.Subject, Groups: claims.Groups}
-	who := firstNonEmpty(claims.Email, claims.Subject)
-	if svc.name != "" {
-		principal, who = policy.Principal{ServiceToken: svc.name}, "service token "+svc.name
-	}
 	dec := eng.Authorize(principal, rt.Name, policy.Request{Method: req.Method, Path: req.URL.Path, IP: ip, Time: now})
-	visitOf(req.Context()).who = who
 	if !dec.Allowed {
 		visitOf(req.Context()).refused(dec.Refusal(rt.Name))
 		e.counters.countDenied(rt.Org, rt.Name)

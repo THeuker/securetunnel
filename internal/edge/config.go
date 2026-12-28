@@ -42,6 +42,10 @@ type Config struct {
 	// ports. Use it with L4 load balancers, which cannot add headers.
 	ProxyProtocol bool `yaml:"proxy_protocol"`
 
+	// SignInLimit is how many requests for signing in an address may make in
+	// a minute: 0 for the default, -1 for no limit.
+	SignInLimit int `yaml:"sign_in_limit"`
+
 	// ConnectorCAPool replaces ConnectorCA when the edge runs inside the
 	// control plane process.
 	ConnectorCAPool *x509.CertPool `yaml:"-"`
@@ -130,6 +134,9 @@ type Route struct {
 	// let in; empty lets in everyone.
 	AllowIPs  []string       `yaml:"allow_ips"`
 	allowNets []netip.Prefix // parsed AllowIPs
+	// RateLimit is how many requests a visitor may make in a minute: 0 for
+	// the default, -1 for no limit. See api.Resource.
+	RateLimit int `yaml:"rate_limit"`
 }
 
 // allows reports whether a client may use a public route.
