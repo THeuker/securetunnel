@@ -44,6 +44,8 @@ export function advice(r: Resource, c: ResourceCheck): Advice {
     }
     case 'no_answer':
       return { title: 'The connector reaches it, but it does not answer', text: 'It accepts the connection, but sends no web page back. Check the port, and that the service is healthy.' }
+    case 'old_connector':
+      return { title: 'The connector is too old for UDP', text: `Update the connector in ${r.site}. Your service starts working as soon as it is back.` }
     case 'no_connector':
       return { title: `No connector is online in ${r.site}`, text: 'Your service is published, and starts working as soon as the connector there is back.' }
     default:
@@ -58,6 +60,9 @@ export function advice(r: Resource, c: ResourceCheck): Advice {
   }
 }
 
+// Results after which there is nothing more to find out.
+const SETTLED = ['ok', 'udp', 'unavailable']
+
 // ServiceCheck tells whether a service that was just saved really answers,
 // through its connector, and fixes the common mistakes with one click.
 export function ServiceCheck({ scope, resource: r, onEdit, onChanged }: { scope: Scope; resource: Resource; onEdit: () => void; onChanged: (r: Resource) => void }) {
@@ -67,12 +72,12 @@ export function ServiceCheck({ scope, resource: r, onEdit, onChanged }: { scope:
     queryKey: ['check', path, r.target, r.scheme, r.site, r.insecure_skip_verify, r.server_name],
     queryFn: () => api<ResourceCheck>('POST', `${path}/check`),
     staleTime: 0,
-    refetchInterval: (s) => (s.state.data?.result === 'ok' || s.state.data?.result === 'unavailable' ? false : s.state.data?.result === 'pending' ? 1000 : 4000),
+    refetchInterval: (s) => (s.state.data && SETTLED.includes(s.state.data.result) ? false : s.state.data?.result === 'pending' ? 1000 : 4000),
   })
   const fix = useChange((change: Partial<Resource>) => api<Resource>('PUT', path, { ...r, ...change }), [`${scope.base}/resources`])
   const c = q.data
   const waiting = q.isPending || (c?.result === 'pending' && q.dataUpdatedAt - since < 20_000)
-  const bad = !waiting && !!c && !['ok', 'unavailable'].includes(c.result)
+  const bad = !waiting && !!c && !SETTLED.includes(c.result)
   const a = bad ? advice(r, c) : null
   const { who, from } = describeAccess(r)
   const tcp = r.type === 'tcp'
@@ -83,9 +88,9 @@ export function ServiceCheck({ scope, resource: r, onEdit, onChanged }: { scope:
       <div role="status" className="flex items-start gap-3">
         {waiting ? <Loader2 aria-hidden className="mt-0.5 size-5 shrink-0 animate-spin text-muted-foreground" /> : a || q.isError ? <TriangleAlert aria-hidden className="mt-0.5 size-5 shrink-0 text-warning" /> : <CircleCheck aria-hidden className="mt-0.5 size-5 shrink-0 text-success" />}
         <div className="min-w-0">
-          <p className="font-semibold">{waiting ? `Checking whether ${r.name} answers` : a ? a.title : q.isError ? 'The check did not work' : c?.result === 'unavailable' ? `${r.name} is published` : `${r.name} is working`}</p>
+          <p className="font-semibold">{waiting ? `Checking whether ${r.name} answers` : a ? a.title : q.isError ? 'The check did not work' : c?.result !== 'ok' ? `${r.name} is published` : `${r.name} is working`}</p>
           <p className="mt-1 text-sm text-muted-foreground">
-            {waiting ? 'We reach for it through your connector.' : a ? a.text : q.isError ? q.error.message : c?.result === 'unavailable' ? 'Open it to see whether it answers.' : 'We reached it through your connector.'}
+            {waiting ? 'We reach for it through your connector.' : a ? a.text : q.isError ? q.error.message : c?.result === 'unavailable' ? 'Open it to see whether it answers.' : c?.result === 'udp' ? 'Your connector is ready to send to it. UDP does not tell whether anything answers, so try it with your program.' : 'We reached it through your connector.'}
           </p>
           {a && c?.detail && <p className="mt-2 font-mono text-xs break-words text-muted-foreground">{c.detail}</p>}
         </div>
@@ -117,7 +122,9 @@ export function ServiceCheck({ scope, resource: r, onEdit, onChanged }: { scope:
               </a>
             )
           ) : (
-            <span>Port {r.listen_port} on every edge</span>
+            <span>
+              {r.type === 'udp' ? 'UDP port' : 'Port'} {r.listen_port} on every edge
+            </span>
           )}
           {r.hostname && <CopyButton text={tcp ? r.hostname : `https://${r.hostname}`} />}
         </dd>

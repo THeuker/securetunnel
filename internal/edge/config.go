@@ -80,7 +80,7 @@ type Listen struct {
 	QUIC string `yaml:"quic"`
 	// HTTP, if set, redirects to HTTPS and answers ACME HTTP-01 challenges.
 	HTTP string `yaml:"http"`
-	// TCPHost is the address TCP resources pushed by the control plane
+	// TCPHost is the address TCP and UDP resources pushed by the control plane
 	// listen on, with their own port. Empty means all interfaces.
 	TCPHost string `yaml:"tcp_host"`
 }
@@ -112,7 +112,8 @@ type Route struct {
 	Org string `yaml:"org"`
 	// Type is "http" (matched by Hostname) or "tcp": public on its own
 	// Listen port, or, with access sso (control plane only), matched by
-	// Hostname on the HTTPS port and reached with "st access tcp".
+	// Hostname on the HTTPS port and reached with "st access tcp". "udp"
+	// is always public on its Listen port.
 	Type     string `yaml:"type"`
 	Hostname string `yaml:"hostname"`
 	Listen   string `yaml:"listen"`
@@ -298,8 +299,16 @@ func validateRoutes(routes []Route) error {
 			default:
 				return fmt.Errorf("route %s: access %q: want public or sso", r.Name, r.Access)
 			}
+		case "udp":
+			if r.Access != "" && r.Access != "public" {
+				return fmt.Errorf("route %s: udp routes have no sign-in: access must be public", r.Name)
+			}
+			r.Access = "public"
+			if r.Listen == "" || r.Hostname != "" {
+				return fmt.Errorf("route %s: udp routes have a listen address and no hostname", r.Name)
+			}
 		default:
-			return fmt.Errorf("route %s: type %q: want http or tcp", r.Name, r.Type)
+			return fmt.Errorf("route %s: type %q: want http, tcp or udp", r.Name, r.Type)
 		}
 		r.allowNets = nil
 		for _, a := range r.AllowIPs {

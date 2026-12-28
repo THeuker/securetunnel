@@ -60,6 +60,8 @@ func failure(err error) string {
 		return "No connector online"
 	case errors.As(err, &refused) && refused.Status == tunnel.StatusDialFailed:
 		return "The connector cannot reach it: " + refused.Msg
+	case errors.As(err, &refused) && refused.Status == tunnel.StatusBadRequest:
+		return "The connector is too old for UDP: update it"
 	}
 	return err.Error()
 }

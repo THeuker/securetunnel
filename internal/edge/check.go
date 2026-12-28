@@ -36,6 +36,14 @@ func (e *Edge) Check(ctx context.Context, r api.Resource) api.ResourceCheck {
 		c.Close()
 		return api.ResourceCheck{Result: api.CheckOK}
 	}
+	if r.Type == "udp" {
+		c, err := e.reg.dialProto(ctx, tunnel.ProtoUDP, siteKey(r.Org, r.Site), r.Name, r.Target)
+		if err != nil {
+			return checkError(err)
+		}
+		c.Close()
+		return api.ResourceCheck{Result: api.CheckUDP}
+	}
 	rt := e.newHTTPRoute(Route{Org: r.Org, Name: r.Name, Type: "http", Site: r.Site, Target: r.Target,
 		Hostname: r.Hostname,
 		Scheme:   r.Scheme, ServerName: r.ServerName, InsecureSkipVerify: r.InsecureSkipVerify})
@@ -73,6 +81,8 @@ func checkError(err error) api.ResourceCheck {
 	case errors.As(err, &refused) && refused.Status == tunnel.StatusDenied:
 		// The connector has not picked up the new target yet.
 		return api.ResourceCheck{Result: api.CheckPending}
+	case errors.As(err, &refused) && refused.Status == tunnel.StatusBadRequest:
+		return api.ResourceCheck{Result: api.CheckOldConnector}
 	case errors.As(err, &refused):
 		return api.ResourceCheck{Result: api.CheckUnreachable, Detail: refused.Msg}
 	case errors.As(err, &cert):

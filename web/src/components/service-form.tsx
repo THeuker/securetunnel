@@ -14,8 +14,8 @@ import { isLoopback, parseTarget, SERVICE_KINDS, showTarget, type ServiceKind } 
 import { cn } from '@/lib/utils'
 
 // limitOptions keeps a limit that was set with the API.
-function limitOptions(current: number, web: boolean): [string, string][] {
-  const say = (n: number) => `${n.toLocaleString('en-US')} ${web ? 'requests' : 'connections'} a minute`
+function limitOptions(current: number, unit: string): [string, string][] {
+  const say = (n: number) => `${n.toLocaleString('en-US')} ${unit} a minute`
   const out: [string, string][] = [
     ['0', `Normal: ${say(6000)}`],
     ['600', `Strict: ${say(600)}`],
@@ -51,7 +51,7 @@ export function ServiceForm({
   const [access, setAccess] = useState(() => (e ? accessOf(e) : DEFAULT_ACCESS))
   const [advanced, setAdvanced] = useState(() => mode || needsAdvanced(access))
   const [v, setV] = useState({
-    kind: (e?.type === 'tcp' ? 'tcp' : 'web') as ServiceKind,
+    kind: (e?.type === 'tcp' || e?.type === 'udp' ? e.type : 'web') as ServiceKind,
     where: e ? showTarget(e) : '',
     name: e?.name ?? '',
     hostname: e?.hostname ?? '',
@@ -74,7 +74,9 @@ export function ServiceForm({
 
   const kind = SERVICE_KINDS.find((k) => k.id === v.kind)!
   const web = v.kind === 'web'
-  const named = web || access.signIn // has a hostname; open TCP has a port
+  const udp = v.kind === 'udp'
+  const who = udp ? { ...access, signIn: false } : access
+  const named = web || who.signIn // has a hostname; UDP and open TCP have a port
   const name = e ? e.name : shortName(v.name)
   const hostname = ownHost ? v.hostname.trim().toLowerCase() : `${name || 'name'}.${domain}`
   const target = parseTarget(v.where, v.kind)
@@ -83,7 +85,7 @@ export function ServiceForm({
   if (v.site && !sites.some((s) => s.name === v.site)) siteOptions.unshift([v.site, v.site])
 
   const submit = () => {
-    const wrong = typeof target === 'string' ? target : !name ? 'Give it a name with letters or digits.' : accessProblem(access)
+    const wrong = typeof target === 'string' ? target : !name ? 'Give it a name with letters or digits.' : accessProblem(who)
     setProblem(wrong)
     if (wrong || !read) return
     // Start from the service as it is, so settings this form does not show
@@ -92,7 +94,7 @@ export function ServiceForm({
       {
         ...(e ?? {}),
         name,
-        type: web ? 'http' : 'tcp',
+        type: web ? 'http' : udp ? 'udp' : 'tcp',
         site: v.site,
         target: read.target,
         ...(web ? { scheme: read.scheme } : {}),
@@ -101,7 +103,7 @@ export function ServiceForm({
         rate_limit: Number(v.limit),
         hostname: named ? hostname : '',
         listen_port: named ? 0 : Number(v.port),
-        ...accessFields(access),
+        ...accessFields(who),
       },
       { onSuccess: onSaved },
     )
@@ -221,13 +223,13 @@ export function ServiceForm({
       {!named && (
         <TextField
           id="service-port"
-          label="Port on the edges"
+          label={udp ? 'UDP port on the edges' : 'Port on the edges'}
           type="number"
           required
           min={1}
           max={65535}
           inputMode="numeric"
-          help="Without sign-in, it gets an open port on every edge. Open it in the edge’s firewall too."
+          help={(udp ? 'It gets an open port on every edge.' : 'Without sign-in, it gets an open port on every edge.') + ' Open it in the edge’s firewall too, and in the Compose file if the edge runs in Docker.'}
           value={v.port}
           onChange={set('port')}
         />
@@ -235,24 +237,27 @@ export function ServiceForm({
       <section aria-labelledby="service-access" className="rounded-lg border bg-card p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h3 id="service-access" className="font-semibold">
-            Who can open it
+            {udp ? 'Who can reach it' : 'Who can open it'}
           </h3>
-          <ModeToggle
-            advanced={advanced}
-            onChange={(a) => {
-              setAdvanced(a)
-              setMode(a)
-            }}
-          />
+          {!udp && (
+            <ModeToggle
+              advanced={advanced}
+              onChange={(a) => {
+                setAdvanced(a)
+                setMode(a)
+              }}
+            />
+          )}
         </div>
         <AccessFields
           scope={scope}
-          value={access}
+          value={who}
           onChange={(a) => {
             setProblem('')
             setAccess(a)
           }}
-          advanced={advanced}
+          advanced={advanced && !udp}
+          noSignIn={udp}
         />
       </section>
       {(e || advanced) && (
@@ -262,7 +267,7 @@ export function ServiceForm({
           help="Stops one person or script from flooding the service. Raise it for an app that says too many requests."
           value={v.limit}
           onChange={(limit) => setV({ ...v, limit })}
-          options={limitOptions(e?.rate_limit ?? 0, web)}
+          options={limitOptions(e?.rate_limit ?? 0, web ? 'requests' : udp ? 'new connections' : 'connections')}
         />
       )}
       {e?.hostname && e.hostname !== (named ? hostname : '') && <p className="text-sm text-muted-foreground">Signed-in users sign in again on the new address. Links to {e.hostname} stop working.</p>}

@@ -75,12 +75,14 @@ export function AccessFields({
   onChange,
   advanced,
   signInFixed,
+  noSignIn,
 }: {
   scope: Scope
   value: Access
   onChange: (a: Access) => void
   advanced: boolean
   signInFixed?: boolean
+  noSignIn?: boolean // UDP
 }) {
   const { me, settings } = useSession()
   const org = scope.kind === 'org' ? scope.org : ''
@@ -96,93 +98,95 @@ export function AccessFields({
 
   return (
     <div className="divide-y">
-      <Switch
-        id="access-sign-in"
-        title="Ask people to sign in"
-        text={signInFixed ? 'Set when the service was published. To change it, edit the service.' : 'They use the account they already have. Nothing reaches your service before that.'}
-        checked={v.signIn}
-        onChange={(signIn) => !signInFixed && set({ signIn })}
-      >
-        {nobody && !v.guests && (
-          <p role="status" className="rounded-md border border-warning/40 px-3 py-2 text-sm text-warning">
-            Nobody can sign in to this organization yet.{' '}
-            <Link to={`${scope.base}/sign-in`} className="font-medium underline underline-offset-4">
-              Set up sign-in
-            </Link>
-          </p>
-        )}
-        {v.policyOnly ? (
-          !advanced && (
-            <p className="text-sm">
-              Your policies decide who gets in.{' '}
-              <Button type="button" variant="link" className="h-auto p-0" onClick={() => set({ policyOnly: false })}>
-                Choose people here instead
-              </Button>
+      {!noSignIn && (
+        <Switch
+          id="access-sign-in"
+          title="Ask people to sign in"
+          text={signInFixed ? 'Set when the service was published. To change it, edit the service.' : 'They use the account they already have. Nothing reaches your service before that.'}
+          checked={v.signIn}
+          onChange={(signIn) => !signInFixed && set({ signIn })}
+        >
+          {nobody && !v.guests && (
+            <p role="status" className="rounded-md border border-warning/40 px-3 py-2 text-sm text-warning">
+              Nobody can sign in to this organization yet.{' '}
+              <Link to={`${scope.base}/sign-in`} className="font-medium underline underline-offset-4">
+                Set up sign-in
+              </Link>
             </p>
-          )
-        ) : (
-          <>
-            <fieldset className="grid gap-2">
-              <legend className="sr-only">Who may open it</legend>
-              {[true, false].map((everyone) => (
-                <label key={String(everyone)} className="flex cursor-pointer items-center gap-2 text-sm">
-                  <input
-                    type="radio"
-                    name="access-who"
-                    checked={v.everyone === everyone}
-                    onChange={() => set({ everyone })}
-                    className="size-4 accent-primary focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
-                  />
-                  {everyone ? `Everyone in ${own?.name || org}` : 'Only these people'}
-                </label>
-              ))}
-            </fieldset>
-            {!v.everyone && (
-              <TextField
-                id="access-people"
-                label="People"
-                placeholder="ana@example.com, example.com"
-                help="Email addresses, or a domain for everyone at a company."
-                required={!v.groups.trim()}
-                value={v.people}
-                onChange={(e) => set({ people: e.target.value })}
-              />
-            )}
-            {advanced && !v.everyone && (
-              <TextField id="access-groups" label="Groups" placeholder="engineering, Domain Admins" help="As your identity provider names them, with commas between." value={v.groups} onChange={(e) => set({ groups: e.target.value })} />
-            )}
-            {settings.email || v.guests ? (
-              <TextField
-                id="access-guests"
-                label="Guests (optional)"
-                placeholder="ada@supplier.com"
-                help="People without an account at your organization. They sign in with a code sent to their email address."
-                value={v.guests}
-                onChange={(e) => set({ guests: e.target.value })}
-              />
-            ) : (
-              advanced && <p className="text-sm text-muted-foreground">To let in guests with a code by email, set up a mail server on this SecureTunnel server first.</p>
-            )}
-            {advanced && (
-              <TextField
-                id="access-tokens"
-                label="Service tokens"
-                placeholder={tokenNames[0] ?? 'uptime-monitor'}
-                help={tokenNames.length ? `For scripts and machines, next to the people. Yours: ${tokenNames.join(', ')}.` : 'For scripts and machines, next to the people. You have none yet.'}
-                value={v.tokens}
-                onChange={(e) => set({ tokens: e.target.value })}
-              />
-            )}
-            {!advanced && extras.length > 0 && <p className="text-sm text-muted-foreground">Also lets in {extras.join(' and ')}. Change that in Advanced.</p>}
-          </>
-        )}
-        {advanced && (
-          <label className="flex cursor-pointer items-center gap-2 text-sm">
-            <Checkbox checked={v.policyOnly} onCheckedChange={(c) => set({ policyOnly: c === true })} />
-            Only policies decide
-          </label>
-        )}
-      </Switch>
+          )}
+          {v.policyOnly ? (
+            !advanced && (
+              <p className="text-sm">
+                Your policies decide who gets in.{' '}
+                <Button type="button" variant="link" className="h-auto p-0" onClick={() => set({ policyOnly: false })}>
+                  Choose people here instead
+                </Button>
+              </p>
+            )
+          ) : (
+            <>
+              <fieldset className="grid gap-2">
+                <legend className="sr-only">Who may open it</legend>
+                {[true, false].map((everyone) => (
+                  <label key={String(everyone)} className="flex cursor-pointer items-center gap-2 text-sm">
+                    <input
+                      type="radio"
+                      name="access-who"
+                      checked={v.everyone === everyone}
+                      onChange={() => set({ everyone })}
+                      className="size-4 accent-primary focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+                    />
+                    {everyone ? `Everyone in ${own?.name || org}` : 'Only these people'}
+                  </label>
+                ))}
+              </fieldset>
+              {!v.everyone && (
+                <TextField
+                  id="access-people"
+                  label="People"
+                  placeholder="ana@example.com, example.com"
+                  help="Email addresses, or a domain for everyone at a company."
+                  required={!v.groups.trim()}
+                  value={v.people}
+                  onChange={(e) => set({ people: e.target.value })}
+                />
+              )}
+              {advanced && !v.everyone && (
+                <TextField id="access-groups" label="Groups" placeholder="engineering, Domain Admins" help="As your identity provider names them, with commas between." value={v.groups} onChange={(e) => set({ groups: e.target.value })} />
+              )}
+              {settings.email || v.guests ? (
+                <TextField
+                  id="access-guests"
+                  label="Guests (optional)"
+                  placeholder="ada@supplier.com"
+                  help="People without an account at your organization. They sign in with a code sent to their email address."
+                  value={v.guests}
+                  onChange={(e) => set({ guests: e.target.value })}
+                />
+              ) : (
+                advanced && <p className="text-sm text-muted-foreground">To let in guests with a code by email, set up a mail server on this SecureTunnel server first.</p>
+              )}
+              {advanced && (
+                <TextField
+                  id="access-tokens"
+                  label="Service tokens"
+                  placeholder={tokenNames[0] ?? 'uptime-monitor'}
+                  help={tokenNames.length ? `For scripts and machines, next to the people. Yours: ${tokenNames.join(', ')}.` : 'For scripts and machines, next to the people. You have none yet.'}
+                  value={v.tokens}
+                  onChange={(e) => set({ tokens: e.target.value })}
+                />
+              )}
+              {!advanced && extras.length > 0 && <p className="text-sm text-muted-foreground">Also lets in {extras.join(' and ')}. Change that in Advanced.</p>}
+            </>
+          )}
+          {advanced && (
+            <label className="flex cursor-pointer items-center gap-2 text-sm">
+              <Checkbox checked={v.policyOnly} onCheckedChange={(c) => set({ policyOnly: c === true })} />
+              Only policies decide
+            </label>
+          )}
+        </Switch>
+      )}
       <Switch id="access-limit" title="Only allow certain addresses" text="Such as your office. From anywhere else, nobody gets in." checked={v.limit} onChange={(limit) => set({ limit })}>
         <TextField
           id="access-addresses"
@@ -202,7 +206,7 @@ export function AccessFields({
       </Switch>
       {!v.signIn && !v.limit && (
         <p role="status" className="pt-4 text-sm font-medium text-destructive">
-          Anyone on the internet can open this.
+          {noSignIn ? 'Anyone on the internet can send to this. Make sure the service itself checks who they are.' : 'Anyone on the internet can open this.'}
         </p>
       )}
     </div>

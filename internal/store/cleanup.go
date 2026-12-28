@@ -30,18 +30,15 @@ func (s *Store) GetResource(ctx context.Context, org api.Organization, name stri
 // it has a hostname or a port.
 func (s *Store) UpdateResource(ctx context.Context, org api.Organization, site api.Site, r api.Resource) (api.Resource, error) {
 	var host sql.NullString
-	var port sql.NullInt64
 	if r.Hostname != "" {
 		host = sql.NullString{String: r.Hostname, Valid: true}
 	}
-	if r.ListenPort != 0 {
-		port = sql.NullInt64{Int64: int64(r.ListenPort), Valid: true}
-	}
+	port, udpPort := ports(r)
 	res, err := s.db.ExecContext(ctx, `
-		UPDATE resources SET site_id = ?, hostname = ?, listen_port = ?, target = ?, scheme = ?, server_name = ?, insecure_skip_verify = ?,
+		UPDATE resources SET site_id = ?, hostname = ?, listen_port = ?, udp_port = ?, target = ?, scheme = ?, server_name = ?, insecure_skip_verify = ?,
 			access = ?, allow_emails = ?, allow_domains = ?, allow_groups = ?, allow_service_tokens = ?, allow_ips = ?, policy_only = ?, rate_limit = ?, allow_guests = ?
 		WHERE org_id = ? AND name = ?`,
-		site.ID, host, port, r.Target, r.Scheme, r.ServerName, r.InsecureSkipVerify,
+		site.ID, host, port, udpPort, r.Target, r.Scheme, r.ServerName, r.InsecureSkipVerify,
 		r.Access, jsonList(r.AllowEmails), jsonList(r.AllowDomains), jsonList(r.AllowGroups), jsonList(r.AllowServiceTokens), jsonList(r.AllowIPs), r.PolicyOnly, r.RateLimit, jsonList(r.AllowGuests),
 		org.ID, r.Name)
 	if err != nil {

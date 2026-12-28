@@ -13,7 +13,8 @@ services:
       - "80:80/tcp"
       - "9443:9443/tcp"        # API: connectors and edges enroll here
       # Public TCP resources (access: public) listen on their own port:
-      # add each one here, e.g. "2222:2222/tcp".
+      # add each one here, e.g. "2222:2222/tcp". So do UDP resources, e.g.
+      # "51820:51820/udp".
     volumes:
       - data:/data
       - ./server.yaml:/etc/securetunnel/server.yaml:ro

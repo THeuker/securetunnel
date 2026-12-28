@@ -13,6 +13,7 @@ test.each([
   ['ssh://root@10.0.0.22:2222', 'ssh', '10.0.0.22:2222', 'http'],
   ['pc-12', 'rdp', 'pc-12:3389', 'http'],
   ['db:5432', 'tcp', 'db:5432', 'http'],
+  ['10.0.0.5:51820', 'udp', '10.0.0.5:51820', 'http'],
 ] as const)('%s as %s', (input, kind, target, scheme) => {
   expect(parseTarget(input, kind)).toEqual({ target, scheme })
 })
@@ -22,6 +23,7 @@ test.each([
   ['two words', 'web'],
   ['ftp://10.0.0.5', 'web'],
   ['10.0.0.5', 'tcp'],
+  ['10.0.0.5', 'udp'],
   ['10.0.0.5:0', 'web'],
   ['10.0.0.5:70000', 'web'],
   ['fd00::5', 'web'],
@@ -38,6 +40,7 @@ test('a saved target reads back as itself', () => {
   ])
     expect(parseTarget(showTarget(t), 'web')).toEqual(t)
   expect(showTarget({ target: 'db:5432', scheme: 'http', type: 'tcp' })).toBe('db:5432')
+  expect(showTarget({ target: 'dc:443', scheme: 'http', type: 'udp' })).toBe('dc:443')
 })
 
 test('loopback and free names', () => {

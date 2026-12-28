@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -588,7 +589,14 @@ func (s *Server) EdgeConfig(ctx context.Context) (api.EdgeConfig, error) {
 			routes[i].AllowIPs = nil
 		}
 	}
-	return api.EdgeConfig{Version: v, Routes: routes, RevokedSerials: revoked, AuthURL: s.cfg.AuthURL, ConsoleURL: s.cfg.ConsoleURL,
+	var udp []api.Resource
+	routes = slices.DeleteFunc(routes, func(r api.Resource) bool {
+		if r.Type == "udp" {
+			udp = append(udp, r)
+		}
+		return r.Type == "udp"
+	})
+	return api.EdgeConfig{Version: v, Routes: routes, UDPRoutes: udp, RevokedSerials: revoked, AuthURL: s.cfg.AuthURL, ConsoleURL: s.cfg.ConsoleURL,
 		RevokedSessions: sessions, IdentityKeys: keys, Policies: policies, ServiceTokens: tokens}, nil
 }
 

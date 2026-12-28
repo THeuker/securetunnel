@@ -39,6 +39,7 @@ func QUICConfig() *quic.Config {
 		MaxIdleTimeout:       30 * time.Second,
 		KeepAlivePeriod:      10 * time.Second,
 		MaxIncomingStreams:   10000,
+		EnableDatagrams:      true, // see ProtoUDP
 		// All streams share this. Twice the default, because one tunnel
 		// carries everything: a few downloads that nobody reads must not
 		// hold up the rest.
@@ -58,17 +59,22 @@ func SmuxConfig() *smux.Config {
 
 // --- QUIC ---
 
-type quicSession struct{ conn *quic.Conn }
+type quicSession struct {
+	conn  *quic.Conn
+	grams *datagrams
+}
 
 // NewQUICSession wraps an established QUIC connection.
-func NewQUICSession(conn *quic.Conn) Session { return &quicSession{conn: conn} }
+func NewQUICSession(conn *quic.Conn) Session {
+	return &quicSession{conn: conn, grams: newDatagrams(conn)}
+}
 
 func (s *quicSession) OpenStream(ctx context.Context) (net.Conn, error) {
 	st, err := s.conn.OpenStreamSync(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &quicStream{Stream: st, conn: s.conn}, nil
+	return &quicStream{Stream: st, conn: s.conn, grams: s.grams}, nil
 }
 
 func (s *quicSession) AcceptStream() (net.Conn, error) {
@@ -76,7 +82,7 @@ func (s *quicSession) AcceptStream() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &quicStream{Stream: st, conn: s.conn}, nil
+	return &quicStream{Stream: st, conn: s.conn, grams: s.grams}, nil
 }
 
 func (s *quicSession) Done() <-chan struct{} { return s.conn.Context().Done() }
@@ -87,7 +93,8 @@ func (s *quicSession) Transport() string     { return TransportQUIC }
 // quicStream adapts a QUIC stream to net.Conn.
 type quicStream struct {
 	*quic.Stream
-	conn *quic.Conn
+	conn  *quic.Conn
+	grams *datagrams
 }
 
 func (s *quicStream) LocalAddr() net.Addr  { return s.conn.LocalAddr() }

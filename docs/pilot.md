@@ -83,7 +83,7 @@ Open these to the internet, on the VPS and at your provider:
 | 80/tcp | Redirects to HTTPS, and Let's Encrypt's HTTP-01 challenges |
 | 9443/tcp | The API: connectors and edges reach it all the time for config |
 
-Public TCP resources (`"access":"public"`) listen on their own port; open each one, and add it to `ports` in the Compose file. TCP resources behind sign-in use 443 and need nothing extra.
+Public TCP resources (`"access":"public"`) listen on their own port; open each one, and add it to `ports` in the Compose file. TCP resources behind sign-in use 443 and need nothing extra. UDP resources always have a port of their own, to open and to add as `"51820:51820/udp"`.
 
 The networks where connectors run need outbound rules only: see [Firewall rules for a connector](#firewall-rules-for-a-connector).
 
@@ -217,6 +217,17 @@ With both off, anyone on the internet can open it, and the console says so.
 
 **Advanced** adds groups, service tokens and Cedar policies for the whole organization. Simple keeps such settings and says that they are there. No policy can let in an address that the service itself does not allow.
 
+### UDP services
+
+Choose **A UDP service** under Publish for a VPN, a phone system or a game server. UDP has no sign-in: the service gets an open port on every edge, and you can only limit it to certain addresses. So publish only services that check their clients themselves, as WireGuard does.
+
+1. Publish it with its address in the network and the port on the edges, such as `51820`.
+2. Add the port to `ports` in the Compose file on the server, as `"51820:51820/udp"`, and run `docker compose up -d`. This interrupts your services for a moment.
+3. Open the port for UDP in the server's firewall, and at your VPS provider if it has a firewall too.
+4. Try it with the program itself. The console cannot tell whether a UDP service answers, only that the connector is ready to send to it.
+
+Update the connector first: before v0.1.13 it does not know UDP.
+
 ### Guests
 
 To let in someone without an account at the customer, such as a supplier, enter their email address under **Guests** when you publish or edit the service. A domain, such as `supplier.com`, lets in everyone with an address there. They choose **Get a code by email** on the sign-in page and enter the code they get.
@@ -273,7 +284,7 @@ Then restart what runs there, because the buffers are set when it starts: `docke
 
 ### Changing and removing
 
-- **A resource:** Edit on its row changes the target, site, hostname or port, and who gets in, within a second and without an outage. After a hostname change, users sign in again on the new one. The name and the type (HTTP or TCP) stay; for another, add a new resource.
+- **A resource:** Edit on its row changes the target, site, hostname or port, and who gets in, within a second and without an outage. After a hostname change, users sign in again on the new one. The name and the type (HTTP, TCP or UDP) stay; for another, add a new resource.
 - **An organization's name:** Rename next to its heading changes the display name. The short name stays: it is in hostnames and connector certificates.
 - **A site:** Delete site appears once it has no active connectors and no resources. Revoke its connectors and delete or move its resources first.
 - **An organization:** Delete next to its heading, for provider admins, after typing its short name. It removes everything in it, stops its connectors at once and signs its users out. Its audit history stays. It cannot be undone, so make a backup first (see below). Removing its admins' assignments in Entra is up to you or the customer.

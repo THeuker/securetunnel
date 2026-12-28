@@ -212,13 +212,17 @@ func (r *registry) closeAll() {
 // give up while another one may. Nothing has reached the target when a dial
 // fails, so trying again is safe.
 func (r *registry) dial(ctx context.Context, site, route, target string) (net.Conn, error) {
+	return r.dialProto(ctx, tunnel.ProtoTCP, site, route, target)
+}
+
+func (r *registry) dialProto(ctx context.Context, proto tunnel.Proto, site, route, target string) (net.Conn, error) {
 	start := time.Now()
 	for {
 		r.mu.Lock()
 		added := r.added
 		lost, wasUp := r.lost[site]
 		r.mu.Unlock()
-		cands := r.candidates(site, target)
+		cands := r.candidates(site, failedKey(proto, target))
 		var refused *StatusError
 		var broken error
 		tried := map[string]bool{} // connectors that answered
@@ -226,7 +230,7 @@ func (r *registry) dial(ctx context.Context, site, route, target string) (net.Co
 			if tried[e.info.Name] {
 				continue
 			}
-			st, err := r.open(ctx, e, route, target)
+			st, err := r.open(ctx, e, proto, route, target)
 			if err == nil {
 				return st, nil
 			}
@@ -274,8 +278,16 @@ func (r *registry) dial(ctx context.Context, site, route, target string) (net.Co
 	}
 }
 
+// failedKey is target in entry.failed.
+func failedKey(proto tunnel.Proto, target string) string {
+	if proto == tunnel.ProtoUDP {
+		return tunnel.UDPTarget(target)
+	}
+	return target
+}
+
 // open opens a stream to target on one tunnel.
-func (r *registry) open(ctx context.Context, e *entry, route, target string) (net.Conn, error) {
+func (r *registry) open(ctx context.Context, e *entry, proto tunnel.Proto, route, target string) (net.Conn, error) {
 	slow := time.AfterFunc(replyAfter, func() { r.probe(e) })
 	defer slow.Stop()
 	octx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -284,7 +296,7 @@ func (r *registry) open(ctx context.Context, e *entry, route, target string) (ne
 	if err != nil {
 		return nil, err
 	}
-	if err = handshake(octx, st, tunnel.ProtoTCP, route, target); err != nil {
+	if err = handshake(octx, st, proto, route, target); err != nil {
 		st.Close()
 	}
 	var se *StatusError
@@ -299,9 +311,9 @@ func (r *registry) open(ctx context.Context, e *entry, route, target string) (ne
 				delete(e.failed, t)
 			}
 		}
-		e.failed[target] = time.Now()
+		e.failed[failedKey(proto, target)] = time.Now()
 	} else if err == nil {
-		delete(e.failed, target)
+		delete(e.failed, failedKey(proto, target))
 	}
 	r.mu.Unlock()
 	if err != nil {

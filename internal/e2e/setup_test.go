@@ -373,6 +373,8 @@ func TestUpgradeFromV015(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
+		"DROP INDEX resources_udp_port",
+		"ALTER TABLE resources DROP COLUMN udp_port",
 		"DROP TABLE guest_codes",
 		"ALTER TABLE resources DROP COLUMN allow_guests",
 		"ALTER TABLE resources DROP COLUMN rate_limit",

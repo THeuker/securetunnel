@@ -10,7 +10,9 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -36,6 +38,7 @@ type Addrs struct {
 	QUIC  string // empty when QUIC is off
 	HTTP  string
 	TCP   map[string]string // route name ("org/name" outside the default org) -> address
+	UDP   map[string]string
 }
 
 // Edge serves browsers and connectors.
@@ -54,7 +57,7 @@ type Edge struct {
 	started     bool
 	ctx         context.Context       // from Start, for TCP routes and ACME
 	routes      map[string]*httpRoute // by hostname
-	tcp         map[string]*tcpRoute  // by route key
+	tcp         map[string]*portRoute // routes with a TCP or UDP port, by route key
 	pending     []Route               // routes to apply when Start runs
 	revoked     map[string]bool       // hex serials
 	version     int64                 // last applied control plane config
@@ -82,9 +85,9 @@ type identityKey struct {
 	key *ecdsa.PrivateKey
 }
 
-type tcpRoute struct {
+type portRoute struct {
 	route Route
-	ln    net.Listener
+	ln    io.Closer
 }
 
 // New validates cfg and prepares TLS. It does not bind any ports.
@@ -94,7 +97,7 @@ func New(cfg Config, log *slog.Logger) (*Edge, error) {
 	}
 	e := &Edge{
 		cfg: cfg, log: log, reg: newRegistry(),
-		routes: map[string]*httpRoute{}, tcp: map[string]*tcpRoute{},
+		routes: map[string]*httpRoute{}, tcp: map[string]*portRoute{},
 		revoked: map[string]bool{}, managed: map[string]bool{}, version: -1,
 		sessRevoked: map[string]bool{}, idKeys: map[string]identityKey{},
 		streams: map[*stream]struct{}{}, pending: cfg.Routes,
@@ -217,9 +220,8 @@ func (e *Edge) Start(ctx context.Context) error {
 	return nil
 }
 
-// Apply installs a config snapshot from the control plane: routes, TCP
-// listeners and revoked certificates. Older or repeated versions are ignored.
-// A TCP route whose port cannot be bound is logged and skipped. An invalid
+// Apply installs a config snapshot from the control plane: routes, ports and revoked certificates. Older or repeated versions are ignored.
+// A route whose port cannot be bound is logged and skipped. An invalid
 // snapshot is rejected whole and the edge keeps serving the previous one.
 func (e *Edge) Apply(cfg api.EdgeConfig) error {
 	e.mu.Lock()
@@ -229,13 +231,13 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 	}
 	e.mu.Unlock()
 
-	routes := make([]Route, 0, len(cfg.Routes))
-	for _, r := range cfg.Routes {
+	routes := make([]Route, 0, len(cfg.Routes)+len(cfg.UDPRoutes))
+	for _, r := range slices.Concat(cfg.Routes, cfg.UDPRoutes) {
 		rt := Route{
 			Name: r.Name, Org: r.Org, Type: r.Type, Hostname: r.Hostname, Site: r.Site, Target: r.Target,
 			Scheme: r.Scheme, ServerName: r.ServerName, InsecureSkipVerify: r.InsecureSkipVerify,
 		}
-		if r.Type == "tcp" && r.ListenPort != 0 {
+		if r.ListenPort != 0 {
 			rt.Listen = net.JoinHostPort(e.cfg.Listen.TCPHost, fmt.Sprint(r.ListenPort))
 		}
 		rt.Access, rt.AllowEmails, rt.AllowDomains, rt.AllowGroups, rt.PolicyOnly = r.Access, r.AllowEmails, r.AllowDomains, r.AllowGroups, r.PolicyOnly
@@ -367,18 +369,19 @@ func (e *Edge) setRoutes(routes []Route, strict bool) error {
 				e.managed[r.Hostname] = true
 				newHosts = append(newHosts, r.Hostname)
 			}
-		case r.Type == "tcp":
+		case r.Type == "tcp", r.Type == "udp":
 			want[r.key()] = r
 		}
 	}
 	e.routes = httpRoutes
-	var stop []*tcpRoute
+	var stop []*portRoute
 	var start []Route
 	for k, tr := range e.tcp {
 		if r, ok := want[k]; !ok || !reflect.DeepEqual(r, tr.route) {
 			stop = append(stop, tr)
 			delete(e.tcp, k)
 			delete(e.addrs.TCP, tr.route.displayName())
+			delete(e.addrs.UDP, tr.route.displayName())
 		}
 	}
 	for k, r := range want {
@@ -393,8 +396,12 @@ func (e *Edge) setRoutes(routes []Route, strict bool) error {
 	}
 	var errs []error
 	for _, r := range start {
-		if err := e.startTCPRoute(ctx, r); err != nil {
-			e.log.Error("tcp route not started", "route", r.displayName(), "err", err)
+		listen := e.startTCPRoute
+		if r.Type == "udp" {
+			listen = e.startUDPRoute
+		}
+		if err := listen(ctx, r); err != nil {
+			e.log.Error(r.Type+" route not started", "route", r.displayName(), "err", err)
 			errs = append(errs, err)
 		}
 	}
@@ -426,10 +433,9 @@ func (e *Edge) Addrs() Addrs {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	a := e.addrs
-	a.TCP = map[string]string{}
-	for k, v := range e.addrs.TCP {
-		a.TCP[k] = v
-	}
+	a.TCP, a.UDP = map[string]string{}, map[string]string{}
+	maps.Copy(a.TCP, e.addrs.TCP)
+	maps.Copy(a.UDP, e.addrs.UDP)
 	return a
 }
 
@@ -576,7 +582,7 @@ func (e *Edge) startTCPRoute(ctx context.Context, r Route) error {
 		e.addrs.TCP = map[string]string{}
 	}
 	e.addrs.TCP[r.displayName()] = ln.Addr().String()
-	e.tcp[r.key()] = &tcpRoute{route: r, ln: ln}
+	e.tcp[r.key()] = &portRoute{route: r, ln: ln}
 	e.mu.Unlock()
 	e.addCloser(ln.Close)
 	e.wg.Add(1)

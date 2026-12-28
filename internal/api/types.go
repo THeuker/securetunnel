@@ -83,7 +83,7 @@ type Resource struct {
 	ID                 string `json:"id,omitempty"`
 	Org                string `json:"org,omitempty"`
 	Name               string `json:"name"`
-	Type               string `json:"type"` // http, tcp
+	Type               string `json:"type"` // http, tcp, udp
 	Hostname           string `json:"hostname,omitempty"`
 	ListenPort         int    `json:"listen_port,omitempty"`
 	Site               string `json:"site"`
@@ -95,7 +95,8 @@ type Resource struct {
 	// the default) or "public". An HTTP resource has a Hostname either way.
 	// A TCP resource with sso has a Hostname too, and clients reach it with
 	// "st access tcp <hostname>" through the edges' HTTPS port; a public
-	// TCP resource has a ListenPort on every edge instead.
+	// TCP resource has a ListenPort on every edge instead. So does a UDP
+	// resource, which is always public: UDP has no sign-in.
 	Access string `json:"access,omitempty"`
 	// With sso, these lists become the resource's built-in Cedar permit:
 	// a user is let in if any list matches; all empty lets in every
@@ -120,7 +121,7 @@ type Resource struct {
 	// in another address.
 	AllowIPs []string `json:"allow_ips,omitempty"`
 	// RateLimit is how many requests a minute each visitor may make, or how
-	// many connections to a TCP resource: 0 for DefaultRateLimit, -1 for no
+	// many connections to a TCP resource or new clients of a UDP one: 0 for DefaultRateLimit, -1 for no
 	// limit. A visitor is a signed-in user, a service token or, without
 	// either, an address. Each edge counts for itself.
 	RateLimit int       `json:"rate_limit,omitempty"`
@@ -307,16 +308,18 @@ type ResourceCheck struct {
 }
 
 const (
-	CheckOK          = "ok"
-	CheckPending     = "pending"      // the connector does not know the target yet
-	CheckNoConnector = "no_connector" // no tunnel from the site to this edge
-	CheckUnreachable = "unreachable"  // the connector gets no connection to the target
-	CheckTLS         = "tls"          // it connects, but the TLS handshake fails
-	CheckNoAnswer    = "no_answer"    // it connects, but gets no HTTP answer
-	CheckCertificate = "certificate"  // the target's certificate is not trusted
-	CheckWantsHTTPS  = "wants_https"
-	CheckWantsHTTP   = "wants_http"
-	CheckUnavailable = "unavailable" // this control plane runs no edge
+	CheckOK           = "ok"
+	CheckPending      = "pending"      // the connector does not know the target yet
+	CheckNoConnector  = "no_connector" // no tunnel from the site to this edge
+	CheckUnreachable  = "unreachable"  // the connector gets no connection to the target
+	CheckTLS          = "tls"          // it connects, but the TLS handshake fails
+	CheckNoAnswer     = "no_answer"    // it connects, but gets no HTTP answer
+	CheckCertificate  = "certificate"  // the target's certificate is not trusted
+	CheckWantsHTTPS   = "wants_https"
+	CheckWantsHTTP    = "wants_http"
+	CheckUDP          = "udp"           // the connector sends to it; UDP does not tell whether it answers
+	CheckOldConnector = "old_connector" // the connector does not know UDP yet
+	CheckUnavailable  = "unavailable"   // this control plane runs no edge
 )
 
 // Checklist is what exists of the first steps.
@@ -543,6 +546,10 @@ type RenewResponse struct {
 type EdgeConfig struct {
 	Version int64      `json:"version"`
 	Routes  []Resource `json:"routes"`
+	// UDPRoutes are the UDP resources. They are apart because edges before
+	// v0.1.13 refuse a config with a type they do not know, and ignore a
+	// field they do not know.
+	UDPRoutes []Resource `json:"udp_routes,omitempty"`
 	// RevokedSerials are hex serials of unexpired client certificates whose
 	// connector or edge was revoked. Edges refuse and drop their tunnels.
 	RevokedSerials []string `json:"revoked_serials"`

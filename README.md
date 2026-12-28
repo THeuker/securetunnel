@@ -1,6 +1,6 @@
 # SecureTunnel
 
-Self-hosted, identity-aware tunnels for managed service providers, an alternative to Cloudflare Tunnel, Pangolin and the NetBird reverse proxy. A connector inside a private network dials out to a public edge, and the edge publishes HTTP(S), WebSocket and TCP services through that tunnel. A control plane manages organizations, sites, resources and machine identities, and pushes config to edges and connectors.
+Self-hosted, identity-aware tunnels for managed service providers, an alternative to Cloudflare Tunnel, Pangolin and the NetBird reverse proxy. A connector inside a private network dials out to a public edge, and the edge publishes HTTP(S), WebSocket, TCP and UDP services through that tunnel. A control plane manages organizations, sites, resources and machine identities, and pushes config to edges and connectors.
 
 Status: the proof of concept is done; the **MVP control plane** is in progress (see below).
 
@@ -18,6 +18,7 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 - **Connector allowlist:** a connector dials only the `host:port` targets listed in its own config, whatever the edge asks for.
 - **HTTP proxying:** HTTP/1.1 and HTTP/2 to the edge, WebSockets and other upgrades, `X-Forwarded-*` headers, and the original `Host` passed to the app. `X-St-*` headers from clients are stripped. With `scheme: https`, TLS runs inside the tunnel all the way to the target. `insecure_skip_verify` accepts a self-signed certificate and the older encryption of older devices; `server_name` sets the TLS server name when a target asks for a particular one.
 - **TCP routes:** a public port forwarded to a private `host:port` (SSH, RDP, databases).
+- **UDP routes:** the same for UDP (VPNs, phone systems, game servers). Packets travel as QUIC datagrams, so a lost one holds up nothing; those that are too large for that, and all of them over the TCP fallback, travel in a stream. A client that goes quiet is forgotten after 2 minutes, or 30 seconds if nothing ever came back.
 - **Certificates:** ACME (Let's Encrypt or any ACME CA, HTTP-01 and TLS-ALPN-01) through certmagic, or certificate files.
 - **Failover:** each connector keeps one tunnel and reconnects with jittered exponential backoff. Run a second connector in the site for redundancy: the edge round-robins new streams across the live tunnels of a site, tries the next one when a connector cannot reach the target, and closes tunnels that stop answering.
 
@@ -25,7 +26,7 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 
 - **`st server`:** the control plane, optionally with an edge in the same process for single-server installs. State lives in SQLite (pure Go, no cgo); the CA, the config signing key and a bootstrap admin token are created on first start.
 - **Multi-tenancy:** organizations own sites, connectors and resources. Every tenant query is scoped by organization, connector identities carry their organization (`securetunnel://connector/<org>/<site>/<name>`), and the edge keys tunnels by organization and site, so one tenant's connector can never serve another's route.
-- **Admin API** (JSON over HTTPS, bearer token) and **`st admin`**, a thin client for it. Organizations, sites, resources (HTTP and TCP), connectors, edges, enrollment tokens and an audit log.
+- **Admin API** (JSON over HTTPS, bearer token) and **`st admin`**, a thin client for it. Organizations, sites, resources (HTTP, TCP and UDP), connectors, edges, enrollment tokens and an audit log.
 - **Admin roles and console sign-in:** MSP staff sign in with the MSP's own identity provider and act in every organization; customer admins sign in with their organization's provider and see only that organization. Roles are viewer, operator and admin, and API tokens carry a scope and a role. Every action is audited under the person's name, so customers see what MSP staff changed. `st admin login` signs the CLI in through the browser.
 - **Web console** on the console host: a guided route from connecting a network to a working service, organizations, resources, sites and connector enrollment, domains with their TXT records, who can open what (Simple: sign-in, people and addresses; Advanced: groups, service tokens and Cedar policies with a dry run), users, sign-in setup, admins, API tokens, edges and the audit log, each shown or offered according to the person's role. It is a React app built with Vite, embedded in the binary and served under a strict Content Security Policy with Trusted Types; there is no Node server.
 - **Setup in the browser:** with one domain (`domain` in `server.yaml`, or `ST_DOMAIN` without a file) every address has a default. `st server setup-link` prints a one-time link to a wizard that connects the identity provider and makes the first person who signs in a staff admin. The same command repairs staff sign-in later. A tour and a checklist help with the first network and app. See [the pilot guide](docs/pilot.md#quick-setup) and `deploy/install.sh`.
@@ -50,7 +51,7 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 - **Pilot operations:** edges and connectors report the config version they applied, why they rejected a newer one, and their software version; the console shows which are up to date, behind or failing. `/v1/health` (API) and `/.st/health` (any edge hostname) answer health checks, and `st server backup` and `st server restore` copy and restore the database while keeping the replaced one. Releases are tagged builds for Linux, Windows and macOS with checksums, plus a multi-platform image on ghcr.io. See the [pilot guide](docs/pilot.md).
 - **Identity for apps:** every proxied request carries `X-St-Identity`, an ES256 JWT (60 s) signed with a per-organization key, published at `<auth_url>/o/<org>/jwks.json`. Apps that verify it can trust who the user is without their own login.
 
-**Not yet** (rest of the MVP and later, see the design doc): a PIN per resource, policy templates shared across organizations, UDP resources, Postgres, a gRPC/Connect API, HTTP/3 to browsers, SAML, admin MFA enforcement and group-based admin roles.
+**Not yet** (rest of the MVP and later, see the design doc): a PIN per resource, policy templates shared across organizations, Postgres, a gRPC/Connect API, HTTP/3 to browsers, SAML, admin MFA enforcement and group-based admin roles.
 
 ### How sign-in works
 
@@ -206,7 +207,7 @@ The JSON quoting above is for PowerShell 7; in Git Bash, set `MSYS_NO_PATHCONV=1
 | `POST /v1/orgs/{org}/sites/{site}/enrollment-tokens` | One-time connector token (`name`) |
 | `GET /v1/orgs/{org}/sites/{site}/connectors` | Connectors with certificate expiry and last contact |
 | `DELETE /v1/orgs/{org}/sites/{site}/connectors/{name}` | Revoke a connector |
-| `GET/POST /v1/orgs/{org}/resources`, `PUT/DELETE .../{name}` | HTTP (`hostname`) or TCP (`type: tcp`, with a `hostname` behind sign-in or a public `listen_port`) resources; `PUT` replaces all but the name and type |
+| `GET/POST /v1/orgs/{org}/resources`, `PUT/DELETE .../{name}` | HTTP (`hostname`) or TCP (`type: tcp`, with a `hostname` behind sign-in or a public `listen_port`) or UDP (`type: udp`, `access: public` and a `listen_port`) resources; `PUT` replaces all but the name and type |
 | `GET/POST /v1/orgs/{org}/domains`, `POST .../domains/{name}/verify`, `DELETE .../domains/{name}` | Domains for resource hostnames, verified by DNS TXT record |
 | `GET /v1/orgs/{org}/access-log` | Who used what, newest first (`?limit=`, `?resource=`, `?outcome=opened\|refused\|failed`, `?q=`) |
 | `GET /v1/orgs/{org}/audit`, `GET /v1/audit` | Audit log, newest first (`?limit=`) |
@@ -350,6 +351,22 @@ curl.exe -H "Authorization: Bearer sts_..." https://app.example.com/health
 ```
 
 The edge removes the token before the request reaches the app. A bearer token without the `sts_` prefix is left alone, so apps keep their own bearer tokens. A wrong, expired or deleted token, or one of another organization, gets `401` and never a sign-in redirect; a valid token that no rule lets in gets `403`. `X-St-Identity` then carries `service_token` (the name) and `sub` (the token's ID) instead of a user's email and groups. Edges report use about once a minute, so the console shows when each token was last used. `POST .../policies/test` takes `service_token` in place of `email`. To rotate a token, create a new one, let it in, switch the caller over, and delete the old one.
+
+### UDP
+
+A UDP resource has a port on every edge, and forwards packets to a target behind the connector:
+
+```json
+{"name": "vpn", "type": "udp", "access": "public", "listen_port": 51820, "site": "office", "target": "10.0.0.5:51820", "allow_ips": ["198.51.100.0/24"]}
+```
+
+- UDP has no sign-in, so `access` must be `public`, and policies do not apply. Limit who can reach it with `allow_ips`, and publish only services that check their clients themselves. Source addresses of UDP packets can be made up, so `allow_ips` does not replace that check, and a service that answers small packets with large ones can be abused to flood others.
+- The target sees the connector's address, not the client's.
+- `rate_limit` counts new clients (an address and port) per address. A resource carries at most 1000 clients at once per edge.
+- Port 443 is for the connectors' tunnels. A TCP and a UDP resource can use the same number.
+- PROXY protocol does not apply. Behind a UDP load balancer, the edge sees the balancer's address unless it keeps the client's.
+- Edges and connectors must be v0.1.13 or later. Older edges leave UDP resources out and older connectors refuse them; the rest keeps working.
+- In a static connector config, a UDP target on the `allow` list is written `udp/10.0.0.5:51820`.
 
 ### TCP behind sign-in
 

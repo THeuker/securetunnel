@@ -23,6 +23,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/THeuker/securetunnel/internal/api"
+	"github.com/THeuker/securetunnel/internal/tunnel"
 )
 
 //go:embed schema.sql
@@ -67,8 +68,11 @@ var schemaV13 string
 //go:embed schema_v14.sql
 var schemaV14 string
 
+//go:embed schema_v15.sql
+var schemaV15 string
+
 // migrations[i] takes the schema from version i to i+1.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14, schemaV15}
 
 var (
 	ErrNotFound = errors.New("not found")
@@ -673,20 +677,26 @@ func (s *Store) CertificateUsable(ctx context.Context, serial, kind, subjectID s
 func (s *Store) CreateResource(ctx context.Context, org api.Organization, site api.Site, r api.Resource) (api.Resource, error) {
 	r.ID, r.Org, r.Site, r.CreatedAt = newID("res"), org.Slug, site.Name, unix(now())
 	var host sql.NullString
-	var port sql.NullInt64
 	if r.Hostname != "" {
 		host = sql.NullString{String: r.Hostname, Valid: true}
 	}
-	if r.ListenPort != 0 {
-		port = sql.NullInt64{Int64: int64(r.ListenPort), Valid: true}
-	}
+	port, udpPort := ports(r)
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO resources (id, org_id, site_id, name, type, hostname, listen_port, target, scheme, server_name, insecure_skip_verify,
+		INSERT INTO resources (id, org_id, site_id, name, type, hostname, listen_port, udp_port, target, scheme, server_name, insecure_skip_verify,
 			access, allow_emails, allow_domains, allow_groups, allow_service_tokens, allow_ips, policy_only, rate_limit, allow_guests, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, org.ID, site.ID, r.Name, r.Type, host, port, r.Target, r.Scheme, r.ServerName, r.InsecureSkipVerify,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, org.ID, site.ID, r.Name, r.Type, host, port, udpPort, r.Target, r.Scheme, r.ServerName, r.InsecureSkipVerify,
 		r.Access, jsonList(r.AllowEmails), jsonList(r.AllowDomains), jsonList(r.AllowGroups), jsonList(r.AllowServiceTokens), jsonList(r.AllowIPs), r.PolicyOnly, r.RateLimit, jsonList(r.AllowGuests), r.CreatedAt.Unix())
 	return r, mapErr(err)
+}
+
+// ports are a resource's listen_port and udp_port columns.
+func ports(r api.Resource) (tcp, udp sql.NullInt64) {
+	p := sql.NullInt64{Int64: int64(r.ListenPort), Valid: r.ListenPort != 0}
+	if r.Type == "udp" {
+		return tcp, p
+	}
+	return p, udp
 }
 
 func jsonList(v []string) string {
@@ -706,7 +716,7 @@ func parseList(s string) []string {
 	return v
 }
 
-const resourceCols = `r.id, o.slug, s.name, r.name, r.type, r.hostname, r.listen_port, r.target, r.scheme, r.server_name, r.insecure_skip_verify,
+const resourceCols = `r.id, o.slug, s.name, r.name, r.type, r.hostname, COALESCE(r.listen_port, r.udp_port), r.target, r.scheme, r.server_name, r.insecure_skip_verify,
 	r.access, r.allow_emails, r.allow_domains, r.allow_groups, r.allow_service_tokens, r.allow_ips, r.policy_only, r.rate_limit, r.allow_guests, r.created_at`
 
 const resourceFrom = `FROM resources r JOIN organizations o ON o.id = r.org_id JOIN sites s ON s.id = r.site_id`
@@ -777,9 +787,10 @@ func (s *Store) DeleteResource(ctx context.Context, org api.Organization, name s
 }
 
 // SiteTargets lists the distinct targets of a site's resources: the site's
-// connector allowlist.
+// connector allowlist, with UDP targets marked as such.
 func (s *Store) SiteTargets(ctx context.Context, orgID, siteID string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT target FROM resources WHERE org_id = ? AND site_id = ? ORDER BY target", orgID, siteID)
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT DISTINCT CASE type WHEN 'udp' THEN ? ELSE '' END || target AS t FROM resources WHERE org_id = ? AND site_id = ? ORDER BY t", tunnel.UDPTarget(""), orgID, siteID)
 	if err != nil {
 		return nil, err
 	}

@@ -112,7 +112,7 @@ export function ResourcesPage({ scope }: { scope: Scope }) {
                         <TableCell className="font-medium">{r.name}</TableCell>
                         <TableCell>
                           {r.hostname ? <Mono>{r.hostname}</Mono> : <Mono>:{r.listen_port}</Mono>}
-                          <Sub>{r.type !== 'tcp' ? (r.scheme === 'https' ? 'HTTPS to the target' : 'HTTP to the target') : r.hostname ? 'TCP, with st access tcp' : 'TCP port on every edge'}</Sub>
+                          <Sub>{r.type === 'udp' ? 'UDP port on every edge' : r.type !== 'tcp' ? (r.scheme === 'https' ? 'HTTPS to the target' : 'HTTP to the target') : r.hostname ? 'TCP, with st access tcp' : 'TCP port on every edge'}</Sub>
                         </TableCell>
                         <TableCell className="w-6 px-0 text-muted-foreground">
                           <ArrowRight className="size-4" aria-hidden />

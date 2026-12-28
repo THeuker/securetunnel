@@ -547,7 +547,7 @@ func validateResource(in *api.Resource) error {
 			return errors.New("http resources need a valid hostname")
 		}
 		if in.ListenPort != 0 {
-			return errors.New("listen_port is only for tcp resources")
+			return errors.New("listen_port is only for tcp and udp resources")
 		}
 		switch in.Access {
 		case "":
@@ -590,8 +590,20 @@ func validateResource(in *api.Resource) error {
 		default:
 			return errors.New(`access must be "sso" or "public"`)
 		}
+	case "udp":
+		in.Scheme = "http" // unused for udp
+		switch {
+		case in.Access != "public":
+			return errors.New(`udp resources have no sign-in: set access "public", and allow_ips to limit who can reach it`)
+		case in.ListenPort < 1 || in.ListenPort > 65535:
+			return errors.New("udp resources need listen_port 1-65535")
+		case in.ListenPort == 443:
+			return errors.New("UDP port 443 is taken: connectors use it for their tunnels")
+		case in.Hostname != "":
+			return errors.New("udp resources have a listen_port, not a hostname")
+		}
 	default:
-		return errors.New("type must be http or tcp")
+		return errors.New("type must be http, tcp or udp")
 	}
 	lists := len(in.AllowEmails) + len(in.AllowDomains) + len(in.AllowGroups) + len(in.AllowGuests) + len(in.AllowServiceTokens)
 	if in.Access != "sso" && (lists > 0 || in.PolicyOnly) {

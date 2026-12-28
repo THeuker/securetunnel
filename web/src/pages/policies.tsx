@@ -62,7 +62,7 @@ export function Policies({ scope }: { scope: Scope }) {
                 ) : (
                   <EmptyState title={all.length ? 'Pick a policy to read or change it' : 'Write your first policy'}>Or try a request against the policies in force below.</EmptyState>
                 )}
-                <DryRun scope={scope} resources={(resources.data ?? []).filter((r) => r.type !== 'tcp' && r.access !== 'public')} draft={isNew || current ? draft : null} />
+                <DryRun scope={scope} resources={(resources.data ?? []).filter((r) => r.type === 'http' && r.access !== 'public')} draft={isNew || current ? draft : null} />
                 <Schema />
               </div>
             </div>

@@ -98,7 +98,7 @@ function Services({ scope, toAdvanced }: { scope: Scope; toAdvanced: () => void 
                     <div className="flex flex-wrap items-start gap-x-6 gap-y-2">
                       <div className="min-w-0 flex-1 basis-52">
                         <p className="font-medium">{r.name}</p>
-                        <Mono className="text-muted-foreground">{r.hostname || `:${r.listen_port}`}</Mono>
+                        <Mono className="text-muted-foreground">{r.hostname || `${r.type === 'udp' ? 'udp ' : ''}:${r.listen_port}`}</Mono>
                       </div>
                       <div className="min-w-0 flex-1 basis-52 text-sm">
                         <p className={r.access === 'public' && !r.allow_ips?.length ? 'text-destructive' : undefined}>{who}</p>
@@ -147,6 +147,7 @@ function Change({ scope, resource: r, onClose }: { scope: Scope; resource: Resou
         }}
         advanced={advanced}
         signInFixed={r.type === 'tcp'}
+        noSignIn={r.type === 'udp'}
       />
       <div className="mt-5">
         <ActionError error={problem ? new Error(problem) : save.error} />

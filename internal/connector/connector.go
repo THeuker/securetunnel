@@ -56,7 +56,8 @@ type Config struct {
 	// For redundancy, run a second connector on another machine.
 	Connections int `yaml:"connections"`
 	// Allow lists the host:port targets this connector may dial. Anything
-	// else is refused, even if the edge asks for it.
+	// else is refused, even if the edge asks for it. A UDP target is
+	// written udp/host:port.
 	Allow []string `yaml:"allow"`
 	// DialTimeout bounds dialing a target.
 	DialTimeout time.Duration `yaml:"dial_timeout"`
@@ -434,31 +435,82 @@ func (c *Connector) handle(ctx context.Context, st net.Conn) {
 	}
 	_ = st.SetReadDeadline(time.Time{})
 	log := c.log.With("route", h.Route, "target", h.Target)
-	if h.Proto != tunnel.ProtoTCP {
+	udp := h.Proto == tunnel.ProtoUDP
+	if h.Proto != tunnel.ProtoTCP && !udp {
 		_ = tunnel.WriteReply(st, tunnel.StatusBadRequest, "unsupported protocol")
 		st.Close()
 		return
 	}
-	if !c.allow.Load().targets[normalize(h.Target)] {
+	network, allowed := "tcp", h.Target
+	if udp {
+		network, allowed = "udp", tunnel.UDPTarget(h.Target)
+	}
+	if !c.allow.Load().targets[normalize(allowed)] {
 		log.Warn("refused target not on allowlist")
 		_ = tunnel.WriteReply(st, tunnel.StatusDenied, "target not on connector allowlist")
 		st.Close()
 		return
 	}
-	target, err := c.dialer.DialContext(ctx, "tcp", h.Target)
+	target, err := c.dialer.DialContext(ctx, network, h.Target)
 	if err != nil {
 		log.Warn("dial target failed", "err", err)
 		_ = tunnel.WriteReply(st, tunnel.StatusDialFailed, err.Error())
 		st.Close()
 		return
 	}
+	var packets *tunnel.Packets
+	if udp {
+		packets = tunnel.NewPackets(st)
+		defer packets.Close()
+	}
 	if err := tunnel.WriteReply(st, tunnel.StatusOK, ""); err != nil {
 		target.Close()
 		st.Close()
 		return
 	}
-	log.Debug("stream opened")
+	log.Debug("stream opened", "protocol", network)
+	if udp {
+		packets.Start()
+		pipePackets(log, packets, target)
+		return
+	}
 	tunnel.Pipe(st, target)
+}
+
+// pipePackets carries packets between the tunnel and a target until the edge
+// ends the stream: it knows when a client has gone quiet.
+func pipePackets(log *slog.Logger, p *tunnel.Packets, target net.Conn) {
+	defer target.Close()
+	go func() {
+		buf := make([]byte, tunnel.MaxPacket)
+		warned := false
+		for {
+			n, err := target.Read(buf)
+			switch {
+			case errors.Is(err, net.ErrClosed):
+				return
+			case err != nil:
+				// Mostly "connection refused": nothing listens there now, and
+				// that may change. The pause is for errors that stay.
+				if !warned {
+					log.Warn("udp target does not take packets", "err", err)
+					warned = true
+				}
+				time.Sleep(10 * time.Millisecond)
+			case p.Send(buf[:n]) != nil:
+				p.Close()
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case b := <-p.In():
+			_, _ = target.Write(b)
+		case <-p.Done():
+			return
+		}
+	}
 }
 
 func normalize(hostport string) string { return strings.ToLower(strings.TrimSpace(hostport)) }
