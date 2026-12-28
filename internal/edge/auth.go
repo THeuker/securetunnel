@@ -92,7 +92,7 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 		ok := false
 		if c, err := req.Cookie(sessionCookie); err == nil {
 			cl, err := api.VerifySession(e.cfg.SessionKey, c.Value)
-			ok = err == nil && (cl.Kind == api.SessionApp || cl.Kind == api.SessionGuest) && cl.Host == host && cl.Org == rt.Org && !sessRevoked[cl.SID]
+			ok = err == nil && (cl.Kind == api.SessionApp || cl.Kind == api.SessionGuest) && cl.Host == host && cl.Org == rt.Org && !sessRevoked[cl.SID] && !eng.OldPIN(rt.Name, cl.Subject)
 			claims = cl
 		}
 		if !ok {
@@ -118,7 +118,7 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 	principal := policy.Principal{ID: claims.User, Email: claims.Email, Name: claims.Name, Subject: claims.Subject, Groups: claims.Groups, Guest: claims.Kind == api.SessionGuest}
 	who, visitor := firstNonEmpty(claims.Email, claims.Subject), "user "+claims.User
 	if principal.Guest {
-		who = "guest " + who
+		who, visitor = guestLabel(claims), guestVisitor(claims)
 	}
 	if svc.name != "" {
 		principal, who, visitor = policy.Principal{ServiceToken: svc.name}, "service token "+svc.name, "token "+svc.id
@@ -176,6 +176,23 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 	// The app never sees the session cookie.
 	removeCookie(req.Header, sessionCookie)
 	return req.WithContext(context.WithValue(req.Context(), identityCtxKey{}, tok)), true
+}
+
+// guestLabel names a guest in logs.
+func guestLabel(c api.SessionClaims) string {
+	if api.PINResource(c.Subject) != "" {
+		return api.PINVisitor
+	}
+	return "guest " + firstNonEmpty(c.Email, c.Subject)
+}
+
+// guestVisitor is whose requests count together. Everyone with a PIN is the
+// same user, so they count by address: "".
+func guestVisitor(c api.SessionClaims) string {
+	if api.PINResource(c.Subject) != "" {
+		return ""
+	}
+	return "user " + c.User
 }
 
 // refusesEveryone answers a request without a session that the rules refuse

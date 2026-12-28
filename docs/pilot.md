@@ -217,6 +217,16 @@ With both off, anyone on the internet can open it, and the console says so.
 
 **Advanced** adds groups, service tokens and Cedar policies for the whole organization. Simple keeps such settings and says that they are there. No policy can let in an address that the service itself does not allow.
 
+### PIN
+
+For a service that many people without an account may open, such as a menu or a notice board, set a **PIN** where you choose who can open it. The sign-in page then asks for it, next to signing in with an account.
+
+- Everyone with the PIN gets in, and you cannot see who they are: the Users page and the access log show "PIN visitor", with their address in the log. For a few people you know, use guests instead.
+- It opens only that service. Let **Make one up** choose it, and note it down, because it is not shown again.
+- After 20 wrong PINs an hour from one address, or 100 for the service, nobody there can enter the PIN until an hour has passed. The organization's Audit log shows them as `user.login.failed`.
+- Change the PIN when someone should no longer have it. Everyone who used the old one is signed out within seconds.
+- To keep PINs and guests out of a whole organization, add this policy under Advanced: `forbid (principal is User, action, resource) when { principal.guest };`
+
 ### UDP services
 
 Choose **A UDP service** under Publish for a VPN, a phone system or a game server. UDP has no sign-in: the service gets an open port on every edge, and you can only limit it to certain addresses. So publish only services that check their clients themselves, as WireGuard does.

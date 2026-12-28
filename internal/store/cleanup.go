@@ -34,12 +34,15 @@ func (s *Store) UpdateResource(ctx context.Context, org api.Organization, site a
 		host = sql.NullString{String: r.Hostname, Valid: true}
 	}
 	port, udpPort := ports(r)
+	pinHash := newPIN(&r)
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE resources SET site_id = ?, hostname = ?, listen_port = ?, udp_port = ?, target = ?, scheme = ?, server_name = ?, insecure_skip_verify = ?,
-			access = ?, allow_emails = ?, allow_domains = ?, allow_groups = ?, allow_service_tokens = ?, allow_ips = ?, policy_only = ?, rate_limit = ?, allow_guests = ?
+			access = ?, allow_emails = ?, allow_domains = ?, allow_groups = ?, allow_service_tokens = ?, allow_ips = ?, policy_only = ?, rate_limit = ?, allow_guests = ?,
+			pin_hash = CASE WHEN ? <> '' THEN ? WHEN ? = '' THEN '' ELSE pin_hash END, pin_id = ?
 		WHERE org_id = ? AND name = ?`,
 		site.ID, host, port, udpPort, r.Target, r.Scheme, r.ServerName, r.InsecureSkipVerify,
 		r.Access, jsonList(r.AllowEmails), jsonList(r.AllowDomains), jsonList(r.AllowGroups), jsonList(r.AllowServiceTokens), jsonList(r.AllowIPs), r.PolicyOnly, r.RateLimit, jsonList(r.AllowGuests),
+		pinHash, pinHash, r.PINID, r.PINID,
 		org.ID, r.Name)
 	if err != nil {
 		return api.Resource{}, mapErr(err)

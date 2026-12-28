@@ -35,12 +35,12 @@ export function UsersPage({ scope }: { scope: Scope }) {
               </TableHeader>
               <TableBody>
                 {list.map((u) => {
-                  const who = u.email || u.subject
+                  const who = u.pin_for ? 'PIN visitors' : u.email || u.subject
                   return (
                     <TableRow key={u.id}>
                       <TableCell>
                         <span className="font-medium">{who}</span>
-                        {u.guest ? <Sub>Guest, with a code by email</Sub> : u.name && <Sub>{u.name}</Sub>}
+                        {u.pin_for ? <Sub>Everyone who used the PIN of {u.pin_for}</Sub> : u.guest ? <Sub>Guest, with a code by email</Sub> : u.name && <Sub>{u.name}</Sub>}
                       </TableCell>
                       <TableCell className="whitespace-normal">{u.groups?.length ? u.groups.join(', ') : <span className="text-muted-foreground">None</span>}</TableCell>
                       <TableCell>
@@ -53,7 +53,11 @@ export function UsersPage({ scope }: { scope: Scope }) {
                         <TableCell className="text-right">
                           <Confirm
                             title={`Sign ${who} out?`}
-                            description="Their sessions on every resource end within a second. They can sign in again unless your identity provider stops them."
+                            description={
+                              u.pin_for
+                                ? 'Their sessions end within a second. They can enter the PIN again, unless you change it.'
+                                : 'Their sessions on every resource end within a second. They can sign in again unless your identity provider stops them.'
+                            }
                             confirm="Sign out everywhere"
                             onConfirm={() => signOut.mutateAsync(u.id)}
                           >

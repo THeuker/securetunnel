@@ -83,7 +83,7 @@ func (s *Store) UpsertUser(ctx context.Context, orgID, orgSlug, subject, email, 
 		ON CONFLICT (org_id, subject) DO UPDATE SET email = excluded.email, name = excluded.name, groups = excluded.groups, last_login = excluded.last_login
 		RETURNING id, created_at, last_login`,
 		newID("usr"), orgID, subject, email, name, jsonList(groups), now(), now()).Scan(&u.ID, &created, &last)
-	u.CreatedAt, u.LastLogin, u.Guest = unix(created), unix(last), strings.HasPrefix(u.Subject, api.GuestSubject)
+	u.CreatedAt, u.LastLogin, u.Guest, u.PINFor = unix(created), unix(last), strings.HasPrefix(u.Subject, api.GuestSubject), api.PINResource(u.Subject)
 	return u, err
 }
 
@@ -102,7 +102,7 @@ func (s *Store) ListUsers(ctx context.Context, org api.Organization) ([]api.User
 			return nil, err
 		}
 		u.Groups, u.CreatedAt, u.LastLogin = parseList(groups), unix(created), unix(last)
-		u.Guest = strings.HasPrefix(u.Subject, api.GuestSubject)
+		u.Guest, u.PINFor = strings.HasPrefix(u.Subject, api.GuestSubject), api.PINResource(u.Subject)
 		if u.Groups == nil {
 			u.Groups = []string{}
 		}
@@ -253,6 +253,9 @@ func (s *Store) PurgeExpired(ctx context.Context) error {
 		}
 	}
 	if _, err := s.db.ExecContext(ctx, "DELETE FROM guest_codes WHERE created_at <= ?", unix(now()).Add(-time.Hour).Unix()); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM pin_tries WHERE created_at <= ?", unix(now()).Add(-time.Hour).Unix()); err != nil {
 		return err
 	}
 	s.purgeConsole(ctx)

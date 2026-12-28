@@ -109,6 +109,12 @@ type Resource struct {
 	// code sent to their address, and get into no resource that does not
 	// list them, whatever the policies say.
 	AllowGuests []string `json:"allow_guests,omitempty"`
+	// PIN sets a new PIN: with access sso, whoever knows it gets into this
+	// resource without an account, and into no other. It never comes back in
+	// an answer; PINID tells that there is one. Send that ID back in an
+	// update to keep the PIN, or neither to remove it.
+	PIN   string `json:"pin,omitempty"`
+	PINID string `json:"pin_id,omitempty"`
 	// AllowServiceTokens are names of the organization's service tokens
 	// that may also use the resource. Tokens are never let in by default:
 	// only this list or a Cedar policy admits them.
@@ -434,7 +440,8 @@ type IdentityProvider struct {
 
 type User struct {
 	ID        string    `json:"id"`
-	Guest     bool      `json:"guest,omitempty"` // signs in with a code by email
+	Guest     bool      `json:"guest,omitempty"`   // signs in with a code by email, or a PIN
+	PINFor    string    `json:"pin_for,omitempty"` // stands for everyone who used the PIN of this resource
 	Org       string    `json:"org"`
 	Subject   string    `json:"subject"`
 	Email     string    `json:"email"`
@@ -597,6 +604,23 @@ type SignOutRequest struct {
 
 // GuestSubject starts the subject of every guest, and of nobody else.
 const GuestSubject = "guest:"
+
+// PINVisitor is the name of the user that stands for whoever used a PIN.
+const PINVisitor = "PIN visitor"
+
+// PINSubject is the subject of whoever used the PIN of a resource.
+func PINSubject(resource, pinID string) string { return GuestSubject + "pin:" + resource + ":" + pinID }
+
+// PINResource is the resource in a PINSubject, or "" for anyone else. No
+// email address of a guest has a colon.
+func PINResource(subject string) string {
+	rest, ok := strings.CutPrefix(subject, GuestSubject+"pin:")
+	if !ok {
+		return ""
+	}
+	name, _, _ := strings.Cut(rest, ":")
+	return name
+}
 
 // Session token kinds.
 const (

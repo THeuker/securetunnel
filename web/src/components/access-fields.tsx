@@ -6,7 +6,7 @@ import type { Scope } from '@/App'
 import { TextField } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import type { Access } from '@/lib/access'
+import { newPin, type Access } from '@/lib/access'
 import { list, useGet } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { cn } from '@/lib/utils'
@@ -65,6 +65,59 @@ function Switch({ id, title, text, checked, onChange, children }: { id: string; 
   )
 }
 
+// PinField sets a PIN, or keeps, changes or removes the one there is. Only
+// the server knows that one, and only as a hash.
+function PinField({ value: v, set }: { value: Access; set: (part: Partial<Access>) => void }) {
+  const [had] = useState(v.pinId)
+  const [open, setOpen] = useState(false)
+  if (v.pinId && !open)
+    return (
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+        Anyone with the PIN also gets in.
+        <Button type="button" variant="link" className="h-auto p-0" onClick={() => setOpen(true)}>
+          Change the PIN
+        </Button>
+        <Button type="button" variant="link" className="h-auto p-0" onClick={() => set({ pin: '', pinId: '' })}>
+          Remove it
+        </Button>
+      </p>
+    )
+  return (
+    <div className="grid gap-2">
+      <TextField
+        id="access-pin"
+        label={open ? 'New PIN' : 'PIN (optional)'}
+        autoComplete="off"
+        maxLength={80}
+        help={
+          'For people without an account. Whoever knows it gets into this service, and you cannot see who they are. At least 8 digits or letters. Note it down: it is not shown again.' +
+          (had ? ' People who used the old PIN are signed out.' : '')
+        }
+        value={v.pin}
+        onChange={(e) => set({ pin: e.target.value })}
+      />
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="button" variant="outline" size="sm" onClick={() => set({ pin: newPin() })}>
+          Make one up
+        </Button>
+        {had && (
+          <Button
+            type="button"
+            variant="link"
+            className="h-auto p-0"
+            onClick={() => {
+              setOpen(false)
+              set({ pin: '', pinId: had })
+            }}
+          >
+            Keep the old PIN
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 // AccessFields asks who may open a service. Simple has two switches, for
 // sign-in and for addresses; Advanced adds groups, service tokens and
 // leaving it all to policies. Both edit the same settings, and Simple says
@@ -106,7 +159,7 @@ export function AccessFields({
           checked={v.signIn}
           onChange={(signIn) => !signInFixed && set({ signIn })}
         >
-          {nobody && !v.guests && (
+          {nobody && !v.guests && !v.pin && !v.pinId && (
             <p role="status" className="rounded-md border border-warning/40 px-3 py-2 text-sm text-warning">
               Nobody can sign in to this organization yet.{' '}
               <Link to={`${scope.base}/sign-in`} className="font-medium underline underline-offset-4">
@@ -154,6 +207,7 @@ export function AccessFields({
               {advanced && !v.everyone && (
                 <TextField id="access-groups" label="Groups" placeholder="engineering, Domain Admins" help="As your identity provider names them, with commas between." value={v.groups} onChange={(e) => set({ groups: e.target.value })} />
               )}
+              <PinField value={v} set={set} />
               {settings.email || v.guests ? (
                 <TextField
                   id="access-guests"

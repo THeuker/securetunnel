@@ -57,17 +57,33 @@ func startURL(rd *url.URL, more url.Values) string {
 // guestStart asks people whether they have an account.
 func (s *Server) guestStart(w http.ResponseWriter, r *http.Request, org api.Organization, res api.Resource, rd *url.URL) {
 	name := firstNonEmpty(org.Name, org.Slug)
-	message, account, label := "Enter your email address, and you get a code to sign in with.", "", "Email address"
+	mail, pin := s.takesGuests(res), res.PINID != ""
+	message, body, label := "Enter your email address, and you get a code to sign in with.", "", "Email address"
+	switch {
+	case mail && pin:
+		message, label = "Enter the PIN, or get a code by email.", "No PIN? Get a code by email"
+	case pin:
+		message = "Enter the PIN to open it."
+	}
+	pinLabel := "PIN"
 	if _, _, err := s.identityProvider(r.Context(), org.ID); err == nil {
 		message = "Use your account at " + name + ", if you have one."
-		account = `<p><a class="button" href="` + html.EscapeString(startURL(rd, url.Values{"with": {"account"}})) + `">Sign in with your account</a></p>`
-		label = "No account there? Get a code by email"
+		body = `<p><a class="button" href="` + html.EscapeString(startURL(rd, url.Values{"with": {"account"}})) + `">Sign in with your account</a></p>`
+		label, pinLabel = "No account there? Get a code by email", "No account there? Enter the PIN"
+		if pin {
+			label = "Or get a code by email"
+		}
 	}
-	page.Form(w, http.StatusOK, "Sign in to "+res.Hostname, message, account+
-		`<form method="post" action="`+html.EscapeString("/auth/email?"+url.Values{"rd": {rd.String()}}.Encode())+`">`+
-		`<label for="email">`+label+`</label>`+
-		`<input id="email" name="email" type="email" autocomplete="email" maxlength="254" required placeholder="you@example.com">`+
-		`<button>Send the code</button></form>`)
+	if pin {
+		body += pinForm(rd, pinLabel, "Open")
+	}
+	if mail {
+		body += `<form method="post" action="` + html.EscapeString("/auth/email?"+url.Values{"rd": {rd.String()}}.Encode()) + `">` +
+			`<label for="email">` + label + `</label>` +
+			`<input id="email" name="email" type="email" autocomplete="email" maxlength="254" required placeholder="you@example.com">` +
+			`<button>Send the code</button></form>`
+	}
+	page.Form(w, http.StatusOK, "Sign in to "+res.Hostname, message, body)
 }
 
 // guestForm reads a form from the login host's own pages.
@@ -211,13 +227,19 @@ func (s *Server) guestCode(w http.ResponseWriter, r *http.Request) {
 		page.Write(w, http.StatusInternalServerError, "Error", "Could not record the sign-in.")
 		return
 	}
+	http.SetCookie(w, &http.Cookie{Name: guestCookie, Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+	s.guestIn(w, r, org, u, res, rd, "with a code by email")
+}
+
+// guestIn starts a guest's session and takes them back to where they were.
+func (s *Server) guestIn(w http.ResponseWriter, r *http.Request, org api.Organization, u api.User, res api.Resource, rd *url.URL, how string) {
+	ctx := r.Context()
 	sid, exp, err := s.store.CreateSession(ctx, org.ID, u.ID, s.cfg.SessionLifetime)
 	if err != nil {
 		page.Write(w, http.StatusInternalServerError, "Error", "Could not start a session.")
 		return
 	}
-	s.audit(ctx, "guest:"+g.Email, org.ID, "user.login", g.Email, "with a code by email")
-	http.SetCookie(w, &http.Cookie{Name: guestCookie, Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+	s.audit(ctx, "guest:"+userLabel(u), org.ID, "user.login", firstNonEmpty(u.Email, res.Name), how)
 	s.setCentral(w, org, u, sid, exp)
 	// Not a redirect: browsers apply form-action 'self' to every redirect
 	// after a form, and the next ones go to the application's own host.

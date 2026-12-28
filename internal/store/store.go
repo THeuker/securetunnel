@@ -71,8 +71,11 @@ var schemaV14 string
 //go:embed schema_v15.sql
 var schemaV15 string
 
+//go:embed schema_v16.sql
+var schemaV16 string
+
 // migrations[i] takes the schema from version i to i+1.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14, schemaV15}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14, schemaV15, schemaV16}
 
 var (
 	ErrNotFound = errors.New("not found")
@@ -676,6 +679,8 @@ func (s *Store) CertificateUsable(ctx context.Context, serial, kind, subjectID s
 
 func (s *Store) CreateResource(ctx context.Context, org api.Organization, site api.Site, r api.Resource) (api.Resource, error) {
 	r.ID, r.Org, r.Site, r.CreatedAt = newID("res"), org.Slug, site.Name, unix(now())
+	r.PINID = ""
+	pinHash := newPIN(&r)
 	var host sql.NullString
 	if r.Hostname != "" {
 		host = sql.NullString{String: r.Hostname, Valid: true}
@@ -683,10 +688,10 @@ func (s *Store) CreateResource(ctx context.Context, org api.Organization, site a
 	port, udpPort := ports(r)
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO resources (id, org_id, site_id, name, type, hostname, listen_port, udp_port, target, scheme, server_name, insecure_skip_verify,
-			access, allow_emails, allow_domains, allow_groups, allow_service_tokens, allow_ips, policy_only, rate_limit, allow_guests, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			access, allow_emails, allow_domains, allow_groups, allow_service_tokens, allow_ips, policy_only, rate_limit, allow_guests, pin_id, pin_hash, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, org.ID, site.ID, r.Name, r.Type, host, port, udpPort, r.Target, r.Scheme, r.ServerName, r.InsecureSkipVerify,
-		r.Access, jsonList(r.AllowEmails), jsonList(r.AllowDomains), jsonList(r.AllowGroups), jsonList(r.AllowServiceTokens), jsonList(r.AllowIPs), r.PolicyOnly, r.RateLimit, jsonList(r.AllowGuests), r.CreatedAt.Unix())
+		r.Access, jsonList(r.AllowEmails), jsonList(r.AllowDomains), jsonList(r.AllowGroups), jsonList(r.AllowServiceTokens), jsonList(r.AllowIPs), r.PolicyOnly, r.RateLimit, jsonList(r.AllowGuests), r.PINID, pinHash, r.CreatedAt.Unix())
 	return r, mapErr(err)
 }
 
@@ -717,7 +722,7 @@ func parseList(s string) []string {
 }
 
 const resourceCols = `r.id, o.slug, s.name, r.name, r.type, r.hostname, COALESCE(r.listen_port, r.udp_port), r.target, r.scheme, r.server_name, r.insecure_skip_verify,
-	r.access, r.allow_emails, r.allow_domains, r.allow_groups, r.allow_service_tokens, r.allow_ips, r.policy_only, r.rate_limit, r.allow_guests, r.created_at`
+	r.access, r.allow_emails, r.allow_domains, r.allow_groups, r.allow_service_tokens, r.allow_ips, r.policy_only, r.rate_limit, r.allow_guests, r.pin_id, r.created_at`
 
 const resourceFrom = `FROM resources r JOIN organizations o ON o.id = r.org_id JOIN sites s ON s.id = r.site_id`
 
@@ -731,7 +736,7 @@ func scanResources(rows *sql.Rows) ([]api.Resource, error) {
 		var created int64
 		var emails, domains, groups, tokens, ips, guests string
 		if err := rows.Scan(&r.ID, &r.Org, &r.Site, &r.Name, &r.Type, &host, &port, &r.Target, &r.Scheme, &r.ServerName, &r.InsecureSkipVerify,
-			&r.Access, &emails, &domains, &groups, &tokens, &ips, &r.PolicyOnly, &r.RateLimit, &guests, &created); err != nil {
+			&r.Access, &emails, &domains, &groups, &tokens, &ips, &r.PolicyOnly, &r.RateLimit, &guests, &r.PINID, &created); err != nil {
 			return nil, err
 		}
 		r.Hostname, r.ListenPort, r.CreatedAt = host.String, int(port.Int64), unix(created)

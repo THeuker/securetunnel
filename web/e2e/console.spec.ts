@@ -130,6 +130,35 @@ test('a UDP service gets a port and no sign-in', async ({ page }) => {
   await expect(page.getByLabel('IP addresses')).toHaveValue('198.51.100.7')
 })
 
+test('a PIN is set, kept, changed and removed', async ({ page }) => {
+  await page.goto(`${as.admin}/#/orgs/acme/policies`)
+  const item = page.getByRole('listitem').filter({ hasText: 'grafana' })
+  const open = () => item.getByRole('button', { name: 'Change who can open grafana' }).click()
+  const save = async () => {
+    await item.getByRole('button', { name: 'Save' }).click()
+    await expect(item.getByRole('button', { name: 'Save' })).toHaveCount(0)
+  }
+  await open()
+  await item.getByLabel('PIN (optional)').fill('1234')
+  await item.getByRole('button', { name: 'Save' }).click()
+  await expect(item.getByText('The PIN needs at least 8 digits or letters.')).toBeVisible()
+  await item.getByRole('button', { name: 'Make one up' }).click()
+  await expect(item.getByLabel('PIN (optional)')).toHaveValue(/^\d{4} \d{4}$/)
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/pin-field.png' })
+  await save()
+  await expect(item).toContainText('and anyone with the PIN')
+  await open()
+  await expect(item.getByText('Anyone with the PIN also gets in.')).toBeVisible()
+  await item.getByRole('button', { name: 'Change the PIN' }).click()
+  await item.getByRole('button', { name: 'Keep the old PIN' }).click()
+  await save()
+  await expect(item).toContainText('and anyone with the PIN')
+  await open()
+  await item.getByRole('button', { name: 'Remove it' }).click()
+  await save()
+  await expect(item).not.toContainText('PIN')
+})
+
 test('viewers only read', async ({ page }) => {
   await page.goto(`${as.viewer}/#/orgs/acme/resources`)
   await expect(page.getByRole('cell', { name: 'wiki', exact: true })).toBeVisible()

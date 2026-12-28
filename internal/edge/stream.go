@@ -179,6 +179,7 @@ func (e *Edge) streamAuth(req *http.Request, rt *httpRoute, host string) (*strea
 	if ap, ok := addrOf(req.RemoteAddr); ok {
 		s.ip = ap.Addr()
 	}
+	var visitor string // see overLimit
 	if secret, present := takeServiceToken(req.Header); present {
 		t, ok := checkServiceToken(svcTokens, secret, rt.Org, now)
 		if e.limits.guess(rt.Org, s.ip, secret, ok, now) > 0 {
@@ -190,13 +191,14 @@ func (e *Edge) streamAuth(req *http.Request, rt *httpRoute, host string) (*strea
 			e.log.Info("service token refused", "org", rt.Org, "resource", rt.Name, "client", s.ip.String())
 			return nil, http.StatusUnauthorized, "invalid or expired service token"
 		}
+		visitor = "token " + t.id
 		s.tokenID, s.who, s.expires = t.id, "service token "+t.name, t.expires
 		s.principal = policy.Principal{ServiceToken: t.name}
 		e.uses.note(t.org, t.name, now)
 	} else {
 		tok, _ := bearer(req.Header)
 		cl, err := api.VerifySession(e.cfg.SessionKey, tok)
-		if err != nil || (cl.Kind != api.SessionApp && cl.Kind != api.SessionGuest) || cl.Host != host || cl.Org != rt.Org || sessRevoked[cl.SID] {
+		if err != nil || (cl.Kind != api.SessionApp && cl.Kind != api.SessionGuest) || cl.Host != host || cl.Org != rt.Org || sessRevoked[cl.SID] || eng.OldPIN(rt.Name, cl.Subject) {
 			// Without this, st access would open the browser to sign in.
 			if why := e.whyNobody(rt, streamRequest(s.ip, now), eng, host, visitOf(req.Context())); why != "" {
 				return nil, http.StatusForbidden, strings.TrimSuffix(why, ".")
@@ -208,16 +210,13 @@ func (e *Edge) streamAuth(req *http.Request, rt *httpRoute, host string) (*strea
 			return nil, http.StatusUnauthorized, "sign-in required: run st access login " + host
 		}
 		s.sid, s.who, s.expires = cl.SID, firstNonEmpty(cl.Email, cl.Subject), time.Unix(cl.Expires, 0)
+		visitor = "user " + cl.User
 		s.principal = policy.Principal{ID: cl.User, Email: cl.Email, Name: cl.Name, Subject: cl.Subject, Groups: cl.Groups, Guest: cl.Kind == api.SessionGuest}
 		if s.principal.Guest {
-			s.who = "guest " + s.who
+			s.who, visitor = guestLabel(cl), guestVisitor(cl)
 		}
 	}
 	visitOf(req.Context()).who = s.who
-	visitor := "user " + s.principal.ID
-	if s.tokenID != "" {
-		visitor = "token " + s.tokenID
-	}
 	if e.overLimit(&rt.Route, visitor, s.ip) > 0 {
 		visitOf(req.Context()).refused(reasonLimit)
 		return nil, http.StatusTooManyRequests, "too many connections: wait a moment"

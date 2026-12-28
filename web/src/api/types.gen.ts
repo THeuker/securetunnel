@@ -67,6 +67,8 @@ export interface Resource {
   allow_domains?: string[]
   allow_groups?: string[]
   allow_guests?: string[]
+  pin?: string
+  pin_id?: string
   allow_service_tokens?: string[]
   policy_only?: boolean
   allow_ips?: string[]
@@ -132,6 +134,7 @@ export interface IdentityProvider {
 export interface User {
   id: string
   guest?: boolean
+  pin_for?: string
   org: string
   subject: string
   email: string

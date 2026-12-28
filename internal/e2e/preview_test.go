@@ -77,6 +77,7 @@ func TestConsolePreview(t *testing.T) {
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "backup", Type: "tcp", Access: "public", ListenPort: freePort(t), Site: "office", Target: "10.0.0.30:873", AllowIPs: []string{"198.51.100.7"}}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/globex/resources", api.Resource{Name: "erp", Hostname: "erp.globex.test", Site: "hq", Target: target}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "vpn", Type: "udp", Access: "public", ListenPort: freeUDPPort(t), Site: "home", Target: udpEcho(t)}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "menu", Hostname: "menu.acme.test", Site: "home", Target: target, PIN: "2468 1357"}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "partners", Hostname: "partners.acme.test", Site: "home", Target: target, AllowGuests: []string{"ada@supplier.test"}}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/domains", api.Domain{Name: "example.com"}, nil, 201)
 	cp.mustCall("PUT", "/v1/orgs/acme/policies/contractors-read-only", api.Policy{Description: "Contractors may read, not write",

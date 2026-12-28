@@ -1,9 +1,9 @@
 import { expect, test } from 'vitest'
 import type { Resource } from '@/api/types.gen'
-import { accessFields, accessOf, accessProblem, DEFAULT_ACCESS, describeAccess, needsAdvanced } from '@/lib/access'
+import { accessFields, accessOf, accessProblem, DEFAULT_ACCESS, describeAccess, needsAdvanced, newPin } from '@/lib/access'
 
 const base: Resource = { name: 'wiki', type: 'http', site: 'home', target: 'a:80', access: 'sso' }
-const none = { allow_emails: [], allow_domains: [], allow_groups: [], allow_guests: [], allow_service_tokens: [], allow_ips: [], policy_only: false }
+const none = { allow_emails: [], allow_domains: [], allow_groups: [], allow_guests: [], pin: '', pin_id: '', allow_service_tokens: [], allow_ips: [], policy_only: false }
 
 test('a new service asks everyone in the organization to sign in', () => {
   expect(accessFields(DEFAULT_ACCESS)).toEqual({ ...none, access: 'sso' })
@@ -14,6 +14,20 @@ test('sign-in and addresses combine', () => {
   const a = { ...DEFAULT_ACCESS, everyone: false, people: 'ana@acme.com, acme.org @acme.net', limit: true, addresses: '203.0.113.7' }
   expect(accessFields(a)).toEqual({ ...none, access: 'sso', allow_emails: ['ana@acme.com'], allow_domains: ['acme.org', 'acme.net'], allow_ips: ['203.0.113.7'] })
   expect(accessFields({ ...a, signIn: false })).toEqual({ ...none, access: 'public', allow_ips: ['203.0.113.7'] })
+})
+
+test('a PIN is kept, replaced or removed', () => {
+  const had = accessOf({ name: 'a', type: 'http', site: 's', target: 't:1', access: 'sso', pin_id: 'pin_1' })
+  expect(accessFields(had)).toMatchObject({ pin: '', pin_id: 'pin_1' })
+  expect(accessFields({ ...had, pin: ' 1234 5679 ' })).toMatchObject({ pin: '1234 5679', pin_id: '' })
+  expect(accessFields({ ...had, pinId: '' })).toMatchObject({ pin: '', pin_id: '' })
+  expect(accessFields({ ...had, pin: '12345679', signIn: false })).toMatchObject({ pin: '', pin_id: '' })
+  expect(accessProblem({ ...had, pin: '12-34' })).toMatch(/8 digits/)
+  for (let i = 0; i < 5000; i++) {
+    const pin = newPin()
+    expect(pin).toMatch(/^\d{4} \d{4}$/)
+    expect(new Set(pin.replace(' ', '')).size).toBeGreaterThan(3)
+  }
 })
 
 test('guests come next to everyone, and go when sign-in does', () => {

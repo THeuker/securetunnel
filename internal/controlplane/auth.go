@@ -72,6 +72,7 @@ func (s *Server) authRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /auth/callback", s.authCallback)
 	mux.HandleFunc("POST /auth/email", s.guestEmail)
 	mux.HandleFunc("POST /auth/email/code", s.guestCode)
+	mux.HandleFunc("POST /auth/pin", s.enterPIN)
 	mux.HandleFunc("GET /auth/signed-out", func(w http.ResponseWriter, r *http.Request) {
 		page.Write(w, http.StatusOK, "Signed out", "You have been signed out.")
 	})
@@ -106,7 +107,7 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 		if claims, err := api.VerifySession(s.SigningPublicKey(), c.Value); err == nil && claims.Kind == api.SessionCentral && claims.Org == org.Slug {
 			if ss, err := s.store.ActiveSession(ctx, claims.SID); err == nil && ss.OrgID == org.ID &&
 				// A guest of another service may have an account for this one.
-				(!ss.User.Guest || !account && policy.GuestListed(res.AllowGuests, ss.User.Email)) {
+				(!ss.User.Guest || !account && policy.GuestOf(res, principalOf(ss.User))) {
 				s.finishLogin(w, r, ss, res, rd)
 				return
 			}
@@ -124,7 +125,7 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.takesGuests(res) && !account {
+	if (s.takesGuests(res) || res.PINID != "") && !account {
 		s.guestStart(w, r, org, res, rd)
 		return
 	}

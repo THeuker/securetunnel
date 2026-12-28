@@ -606,11 +606,21 @@ func validateResource(in *api.Resource) error {
 		return errors.New("type must be http, tcp or udp")
 	}
 	lists := len(in.AllowEmails) + len(in.AllowDomains) + len(in.AllowGroups) + len(in.AllowGuests) + len(in.AllowServiceTokens)
+	if in.PIN != "" || in.PINID != "" {
+		if in.PIN = cleanPIN(in.PIN); in.PIN != "" {
+			if err := checkPIN(in.PIN); err != nil {
+				return err
+			}
+		} else if in.PINID == "" {
+			return errors.New("the PIN must have 8 to 64 digits or letters")
+		}
+		lists++
+	}
 	if in.Access != "sso" && (lists > 0 || in.PolicyOnly) {
-		return errors.New("allow_emails, allow_domains, allow_groups, allow_guests, allow_service_tokens and policy_only need access sso")
+		return errors.New("allow_emails, allow_domains, allow_groups, allow_guests, pin, allow_service_tokens and policy_only need access sso")
 	}
 	if in.PolicyOnly && lists > 0 {
-		return errors.New("policy_only resources ignore allow lists; leave them out")
+		return errors.New("policy_only resources ignore allow lists and the PIN; leave them out")
 	}
 	if l := in.RateLimit; l != 0 && l != -1 && (l < api.MinRateLimit || l > api.MaxRateLimit) {
 		return fmt.Errorf("rate_limit: want %d to %d requests a minute, 0 for the default or -1 for no limit", api.MinRateLimit, api.MaxRateLimit)
@@ -792,6 +802,9 @@ func (s *Server) updateResource(w http.ResponseWriter, r *http.Request, actor st
 		return
 	}
 	in.Name, in.Type = old.Name, old.Type
+	if in.PINID != "" { // keep the PIN, if it still has one
+		in.PINID = old.PINID
+	}
 	in.Hostname = strings.ToLower(in.Hostname)
 	st, ok := s.checkResource(w, r, o, &in, old.Hostname)
 	if !ok {
@@ -801,6 +814,9 @@ func (s *Server) updateResource(w http.ResponseWriter, r *http.Request, actor st
 	if err != nil {
 		storeErr(w, err, "resource (hostname or listen port)")
 		return
+	}
+	if res.PINID != old.PINID {
+		s.retirePIN(r.Context(), o, old)
 	}
 	changes := resourceChanges(old, res)
 	if changes == "" {
@@ -834,6 +850,15 @@ func resourceChanges(a, b api.Resource) string {
 	add("domains", list(a.AllowDomains), list(b.AllowDomains))
 	add("groups", list(a.AllowGroups), list(b.AllowGroups))
 	add("guests", list(a.AllowGuests), list(b.AllowGuests))
+	switch {
+	case a.PINID == b.PINID:
+	case a.PINID == "":
+		out = append(out, "PIN set")
+	case b.PINID == "":
+		out = append(out, "PIN removed")
+	default:
+		out = append(out, "PIN changed")
+	}
 	add("service_tokens", list(a.AllowServiceTokens), list(b.AllowServiceTokens))
 	add("ips", list(a.AllowIPs), list(b.AllowIPs))
 	add("rate_limit", strconv.Itoa(a.RateLimit), strconv.Itoa(b.RateLimit))
@@ -860,10 +885,15 @@ func (s *Server) deleteResource(w http.ResponseWriter, r *http.Request, actor st
 		return
 	}
 	name := r.PathValue("name")
-	if err := s.store.DeleteResource(r.Context(), o, name); err != nil {
+	old, err := s.store.GetResource(r.Context(), o, name)
+	if err == nil {
+		err = s.store.DeleteResource(r.Context(), o, name)
+	}
+	if err != nil {
 		storeErr(w, err, "resource")
 		return
 	}
+	s.retirePIN(r.Context(), o, old)
 	s.audit(r.Context(), actor, o.ID, "resource.delete", name, "")
 	s.changed(r.Context())
 	w.WriteHeader(http.StatusNoContent)

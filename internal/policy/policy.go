@@ -152,8 +152,8 @@ func BuiltIn(r api.Resource) *cedar.Policy {
 	}
 	users := ast.Principal().Is(typeUser)
 	if len(conds) > 0 {
-		if len(r.AllowGuests) > 0 {
-			// Authorize only looks further for guests on the list.
+		if len(r.AllowGuests) > 0 || r.PINID != "" {
+			// Authorize only looks further for guests of this resource.
 			conds = append(conds, ast.Principal().Access("guest"))
 		}
 		c := conds[0]
@@ -224,6 +224,21 @@ func GuestListed(guests []string, email string) bool {
 	return at > 0 && (slices.Contains(guests, email) || slices.Contains(guests, email[at+1:]))
 }
 
+// GuestOf reports whether r takes p, a guest: by email address, or because
+// they used the PIN that it has now.
+func GuestOf(r api.Resource, p Principal) bool {
+	if api.PINResource(p.Subject) != "" {
+		return r.PINID != "" && p.Subject == api.PINSubject(r.Name, r.PINID)
+	}
+	return GuestListed(r.AllowGuests, p.Email)
+}
+
+// OldPIN reports whether subject entered a PIN that the resource no longer
+// has. They are to sign in again, not to be refused.
+func (e *Engine) OldPIN(resource, subject string) bool {
+	return e != nil && api.PINResource(subject) != "" && !GuestOf(e.resources[resource], Principal{Subject: subject})
+}
+
 // Principal is the signed-in user a decision is about, or with
 // ServiceToken set, the service token of that name.
 type Principal struct {
@@ -274,7 +289,7 @@ func (e *Engine) Authorize(p Principal, resource string, req Request) Decision {
 	if !ok {
 		return Decision{Errors: []string{"unknown resource " + resource}}
 	}
-	if p.Guest && !GuestListed(r.AllowGuests, p.Email) {
+	if p.Guest && !GuestOf(r, p) {
 		return Decision{}
 	}
 	entities := types.EntityMap{}
