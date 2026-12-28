@@ -234,6 +234,7 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, ss store.Se
 	}
 	if !dec.Allowed {
 		s.audit(r.Context(), "user:"+userLabel(ss.User), ss.OrgID, "access.denied", res.Name, res.Hostname+" "+strings.Join(dec.Policies, ","))
+		s.logRefusal(r, ss, res, rd, dec)
 		why := "you do not have access to " + res.Hostname + "."
 		if slices.Contains(dec.Policies, policy.AddressPolicyID(res.Name)) {
 			why = res.Hostname + " cannot be opened from this network."

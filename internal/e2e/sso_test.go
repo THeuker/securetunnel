@@ -410,13 +410,14 @@ func TestSSOThroughRemoteEdge(t *testing.T) {
 		t.Fatal(err)
 	}
 	e, err := edge.New(edge.Config{
-		Listen:           edge.Listen{HTTPS: fmt.Sprintf("127.0.0.1:%d", s.port), QUIC: "127.0.0.1:0"},
-		TLS:              edge.TLS{Mode: "internal"},
-		ConnectorCAPool:  ag.CAPool(),
-		GetCertificate:   cp.srv.InternalCertificates(),
-		Auth:             ag.AuthBackend(),
-		SessionKey:       ag.SigningKey(),
-		TokenUseInterval: 200 * time.Millisecond,
+		Listen:            edge.Listen{HTTPS: fmt.Sprintf("127.0.0.1:%d", s.port), QUIC: "127.0.0.1:0"},
+		TLS:               edge.TLS{Mode: "internal"},
+		ConnectorCAPool:   ag.CAPool(),
+		GetCertificate:    cp.srv.InternalCertificates(),
+		Auth:              ag.AuthBackend(),
+		SessionKey:        ag.SigningKey(),
+		TokenUseInterval:  200 * time.Millisecond,
+		AccessLogInterval: 200 * time.Millisecond,
 	}, testLogger(t))
 	if err != nil {
 		t.Fatal(err)
@@ -482,6 +483,13 @@ func TestSSOThroughRemoteEdge(t *testing.T) {
 	if resp, _ := fetch(t, b3, s.app("app.acme.test")+"/"); resp.StatusCode != 403 {
 		t.Fatalf("unverified email: %d", resp.StatusCode)
 	}
+	// The access log has both: the visit from the remote edge, and the
+	// refusal from the control plane.
+	eventually(t, "access log of a remote edge", func() bool {
+		opened := cp.accessLog("acme", "outcome=opened&q=alice@")
+		refused := cp.accessLog("acme", "outcome=refused&q=mallory@")
+		return len(opened) > 0 && opened[0].Path == "/r" && len(refused) == 1 && refused[0].Reason == "No rule lets them in" && refused[0].Client == "127.0.0.1"
+	})
 
 	// Service tokens work on a remote edge, which reports their use back.
 	var tk api.ServiceToken

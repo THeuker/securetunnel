@@ -57,6 +57,9 @@ type Config struct {
 	// TokenUseInterval is how often service token use is reported to the
 	// control plane; 0 means once a minute.
 	TokenUseInterval time.Duration `yaml:"-"`
+	// AccessLogInterval is how often the access log is reported. Tests
+	// shorten it.
+	AccessLogInterval time.Duration `yaml:"-"`
 
 	// StateDir, if set, is an enrolled edge's state directory: routes and
 	// revocations come from the control plane, and connector_ca is not
@@ -154,6 +157,8 @@ type AuthBackend interface {
 	SignOut(ctx context.Context, token string) error
 	// ServiceTokensUsed reports when service tokens were last used.
 	ServiceTokensUsed(ctx context.Context, used []api.ServiceTokenUse) error
+	// AccessLog reports who used which resource, and what was refused.
+	AccessLog(ctx context.Context, events []api.AccessEvent) error
 }
 
 // LoadConfig reads and validates a YAML config file.

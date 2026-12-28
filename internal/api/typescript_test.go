@@ -26,7 +26,7 @@ const tsFile = "../../web/src/api/types.gen.ts"
 var tsTypes = []any{
 	Organization{}, Site{}, Connector{}, Edge{}, Resource{}, Domain{},
 	Policy{}, PolicyTest{}, PolicyTestResult{}, IdentityProvider{}, User{},
-	EnrollmentToken{}, CreateEnrollmentToken{}, AuditEvent{},
+	EnrollmentToken{}, CreateEnrollmentToken{}, AuditEvent{}, AccessEvent{},
 	Admin{}, APIToken{}, ServiceToken{}, Whoami{}, Settings{}, OrgContents{}, Alert{}, Channel{}, ChannelTest{}, Instance{}, UpdateInstance{}, Checklist{}, ResourceCheck{}, ResetRequest{}, ResetResult{}, SetupState{}, Error{},
 }
 

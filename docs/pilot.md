@@ -268,6 +268,12 @@ Then restart what runs there, because the buffers are set when it starts: `docke
 - **A site:** Delete site appears once it has no active connectors and no resources. Revoke its connectors and delete or move its resources first.
 - **An organization:** Delete next to its heading, for provider admins, after typing its short name. It removes everything in it, stops its connectors at once and signs its users out. Its audit history stays. It cannot be undone, so make a backup first (see below). Removing its admins' assignments in Entra is up to you or the customer.
 
+### Who opened what
+
+An organization's **Access log** shows who opened which service and from where, who was refused and by which rule, and what failed and why. New visits show within seconds. Requests for the same thing in the same minute are one row with a count.
+
+The log holds personal data: email addresses, IP addresses and the paths people opened, but never the part of an address after the question mark. It is kept for 30 days. Set `access_log_days` in `server.yaml` to keep it for longer or shorter, or `-1` to keep none. A backup of the database includes it.
+
 ## 7. Alerts
 
 The control plane checks every minute for:
@@ -361,7 +367,7 @@ The database schema only migrates forward. To go back to an older release, resto
 | A connector container is unhealthy or restarting | `docker logs` of it: no tunnel to the edge (443 out), or it could not enroll because the token was used or expired (1 hour), or the server or pin is wrong. Remove the volume and start again with a new token |
 | A connector is Behind | It cannot reach `cp.example.com:9443`, or it is stopped |
 | Connector without a tunnel | It reaches the control plane but not the edge: outbound 443 (TCP and UDP) is blocked or inspected, or `edge.example.com` resolves wrong; see [Firewall rules for a connector](#firewall-rules-for-a-connector) |
-| Sometimes 502 bad gateway | On the server: `docker compose logs securetunnel \| grep "proxy error"`. Each line names the service and the reason |
+| Sometimes 502 bad gateway | The organization's Access log, with Show set to Failed: each row names the service and the reason |
 | A service on HTTPS gives 502, or the console says the secure connection fails | The connector reaches it, but TLS with it fails. Accept a self-signed certificate, which also allows the older encryption of older devices. If the server wants a particular name, set Server name in the service's settings |
 | Large transfers are slow, or the log mentions the receive buffer size | See [Larger UDP buffers](#larger-udp-buffers) |
 | A notification channel failed | Its last error is under Notifications. Teams: the workflow was deleted or turned off. Organization channels refuse private addresses and redirects |

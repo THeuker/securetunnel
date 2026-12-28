@@ -48,6 +48,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /v1/connector/allowlist", s.machineAuth(s.connectorAllowlist))
 	mux.HandleFunc("POST /v1/edge/sessions/redeem", s.machineAuth(s.redeemHandler))
 	mux.HandleFunc("POST /v1/edge/sessions/signout", s.machineAuth(s.signOutHandler))
+	mux.HandleFunc("POST /v1/edge/access-log", s.machineAuth(s.accessLogHandler))
 	mux.HandleFunc("POST /v1/edge/service-tokens/used", s.machineAuth(s.serviceTokensUsedHandler))
 
 	// The login host, for remote edges that proxy it here.
@@ -108,6 +109,7 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	route("PUT /v1/orgs/{org}/resources/{name}", scopeOrg, o, s.updateResource)
 	route("DELETE /v1/orgs/{org}/resources/{name}", scopeOrg, o, s.deleteResource)
 	route("GET /v1/orgs/{org}/audit", scopeOrg, v, s.listOrgAudit)
+	route("GET /v1/orgs/{org}/access-log", scopeOrg, v, s.listAccessLog)
 	s.alertRoutes(route)
 	route("GET /v1/orgs/{org}/identity-provider", scopeOrg, v, s.getIdP)
 	route("PUT /v1/orgs/{org}/identity-provider", scopeOrg, a, s.putIdP)
@@ -850,7 +852,7 @@ func (s *Server) audit(ctx context.Context, actor, orgID, action, target, detail
 
 func auditLimit(r *http.Request) int {
 	n, err := strconv.Atoi(r.URL.Query().Get("limit"))
-	if err != nil || n <= 0 || n > 1000 {
+	if err != nil || n <= 0 || n > 2000 {
 		return 100
 	}
 	return n

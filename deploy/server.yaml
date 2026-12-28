@@ -16,6 +16,7 @@ default_domain: tunnel.example.com   # organization acme gets *.acme.tunnel.exam
 session_lifetime: 12h
 cert_lifetime: 24h
 token_lifetime: 1h
+# access_log_days: 30          # who opened what, per organization; -1 keeps none
 
 # Alerts are always on; these are the defaults. Channels (Teams, Slack,
 # webhooks, email) are set up in the console under Notifications.

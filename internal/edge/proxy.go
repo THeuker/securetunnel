@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/page"
 )
 
@@ -58,6 +59,12 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 			}
 		},
 		Transport: newUpstream(tr, r),
+		ModifyResponse: func(resp *http.Response) error {
+			if v := visitOf(resp.Request.Context()); resp.StatusCode == http.StatusSwitchingProtocols && v.upgraded != nil {
+				v.upgraded()
+			}
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, req *http.Request, err error) {
 			host := strings.ToLower(hostOnly(req.Host))
 			status, title, why := http.StatusBadGateway, "Not available - 502 bad gateway", host+" does not answer right now. Try again in a few minutes."
@@ -67,6 +74,7 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 			case errors.Is(err, context.Canceled):
 				return // client went away
 			}
+			visitOf(req.Context()).failed(failure(err))
 			e.log.Warn("proxy error", "route", r.displayName(), "host", req.Host, "err", err)
 			page.Error(w, req, status, title, why, http.StatusText(status))
 		},
@@ -149,7 +157,18 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 	w = rec
-	defer func() { e.counters.countHTTP(rt.Org, rt.Name, rec.status) }()
+	v, start, in := &visit{}, time.Now(), req
+	req = req.WithContext(context.WithValue(req.Context(), visitCtxKey{}, v))
+	defer func() {
+		e.counters.countHTTP(rt.Org, rt.Name, rec.status)
+		if v.upgraded != nil {
+			e.logVisit(rt, v, in, rec.status, start)
+		}
+	}()
+	v.upgraded = func() {
+		e.logVisit(rt, v, in, http.StatusSwitchingProtocols, start)
+		v.upgraded = nil // nothing more to note
+	}
 	if rt.Access == "sso" {
 		var ok bool
 		if req, ok = e.authorize(w, req, rt); !ok {
@@ -158,9 +177,11 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	} else if ap, _ := addrOf(req.RemoteAddr); !rt.allows(ap.Addr()) {
 		e.log.Info("access denied: address not allowed", "route", rt.displayName(), "client", req.RemoteAddr)
 		e.counters.countDenied(rt.Org, rt.Name)
+		v.refused(reasonAddress)
 		page.Write(w, http.StatusForbidden, page.NoAccess, host+" cannot be opened from this network.")
 		return
 	}
+	v.outcome = api.AccessOpened
 	rt.proxy.ServeHTTP(w, req)
 }
 

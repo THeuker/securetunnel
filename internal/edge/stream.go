@@ -56,6 +56,8 @@ type stream struct {
 
 func (e *Edge) serveStream(w http.ResponseWriter, req *http.Request, rt *httpRoute) {
 	host := strings.ToLower(hostOnly(req.Host))
+	v, start := &visit{}, time.Now()
+	req = req.WithContext(context.WithValue(req.Context(), visitCtxKey{}, v))
 	switch req.URL.Path {
 	case CLILoginPath:
 		e.mu.RLock()
@@ -69,7 +71,8 @@ func (e *Edge) serveStream(w http.ResponseWriter, req *http.Request, rt *httpRou
 		if ap, ok := addrOf(req.RemoteAddr); ok {
 			ip = ap.Addr()
 		}
-		if e.refusesEveryone(rt, streamRequest(ip, time.Now()), eng, w, host) {
+		if e.refusesEveryone(rt, streamRequest(ip, time.Now()), eng, w, host, v) {
+			e.logVisit(rt, v, req, http.StatusForbidden, start)
 			return
 		}
 		// The control plane checks the loopback port, state and challenge,
@@ -105,6 +108,7 @@ func (e *Edge) serveStream(w http.ResponseWriter, req *http.Request, rt *httpRou
 	}
 	s, status, msg := e.streamAuth(req, rt, host)
 	if status != 0 {
+		e.logVisit(rt, v, req, status, start)
 		http.Error(w, msg, status)
 		return
 	}
@@ -118,6 +122,8 @@ func (e *Edge) serveStream(w http.ResponseWriter, req *http.Request, rt *httpRou
 		if errors.Is(err, ErrNoConnector) {
 			status = http.StatusServiceUnavailable
 		}
+		v.failed(failure(err))
+		e.logVisit(rt, v, req, status, start)
 		http.Error(w, http.StatusText(status), status)
 		return
 	}
@@ -144,7 +150,9 @@ func (e *Edge) serveStream(w http.ResponseWriter, req *http.Request, rt *httpRou
 		return
 	}
 	defer e.removeStream(s)
-	start := time.Now()
+	v.outcome = api.AccessOpened
+	e.logVisit(rt, v, req, http.StatusSwitchingProtocols, start)
+	start = time.Now()
 	e.log.Info("tcp stream open", "route", rt.displayName(), "user", s.who, "client", s.ip.String())
 	tunnel.Pipe(s.conn, up)
 	e.log.Info("tcp stream closed", "route", rt.displayName(), "user", s.who, "client", s.ip.String(), "duration", time.Since(start).Round(time.Millisecond))
@@ -167,6 +175,7 @@ func (e *Edge) streamAuth(req *http.Request, rt *httpRoute, host string) (*strea
 	if secret, present := takeServiceToken(req.Header); present {
 		t, ok := checkServiceToken(svcTokens, secret, rt.Org, now)
 		if !ok {
+			visitOf(req.Context()).refused(reasonToken)
 			e.log.Info("service token refused", "org", rt.Org, "resource", rt.Name, "client", s.ip.String())
 			return nil, http.StatusUnauthorized, "invalid or expired service token"
 		}
@@ -178,7 +187,7 @@ func (e *Edge) streamAuth(req *http.Request, rt *httpRoute, host string) (*strea
 		cl, err := api.VerifySession(e.cfg.SessionKey, tok)
 		if err != nil || cl.Kind != api.SessionApp || cl.Host != host || cl.Org != rt.Org || sessRevoked[cl.SID] {
 			// Without this, st access would open the browser to sign in.
-			if why := e.whyNobody(rt, streamRequest(s.ip, now), eng, host); why != "" {
+			if why := e.whyNobody(rt, streamRequest(s.ip, now), eng, host, visitOf(req.Context())); why != "" {
 				return nil, http.StatusForbidden, strings.TrimSuffix(why, ".")
 			}
 			return nil, http.StatusUnauthorized, "sign-in required: run st access login " + host
@@ -186,11 +195,14 @@ func (e *Edge) streamAuth(req *http.Request, rt *httpRoute, host string) (*strea
 		s.sid, s.who, s.expires = cl.SID, firstNonEmpty(cl.Email, cl.Subject), time.Unix(cl.Expires, 0)
 		s.principal = policy.Principal{ID: cl.User, Email: cl.Email, Name: cl.Name, Subject: cl.Subject, Groups: cl.Groups}
 	}
+	visitOf(req.Context()).who = s.who
 	if eng == nil {
+		visitOf(req.Context()).failed(reasonEngine)
 		return nil, http.StatusServiceUnavailable, "access rules for this organization could not be loaded"
 	}
 	dec := eng.Authorize(s.principal, rt.Name, streamRequest(s.ip, now))
 	if !dec.Allowed {
+		visitOf(req.Context()).refused(dec.Refusal(rt.Name))
 		e.log.Info("access denied", "org", rt.Org, "resource", rt.Name, "user", s.who, "method", "CONNECT",
 			"client", s.ip.String(), "policies", dec.Policies, "errors", dec.Errors)
 		if slices.Contains(dec.Policies, policy.AddressPolicyID(rt.Name)) {

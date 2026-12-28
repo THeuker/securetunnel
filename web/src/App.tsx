@@ -30,6 +30,7 @@ import { OrgSignInPage, ProviderSignInPage } from '@/pages/sign-in'
 import { AdminsPage } from '@/pages/admins'
 import { TokensPage } from '@/pages/tokens'
 import { ServiceTokensPage } from '@/pages/service-tokens'
+import { AccessLogPage } from '@/pages/access-log'
 import { AuditPage } from '@/pages/audit'
 import { EdgesPage } from '@/pages/edges'
 import { AlertsPage } from '@/pages/alerts'
@@ -50,6 +51,7 @@ const ORG_TABS: Tab[] = [
   { id: 'policies', label: 'Access', need: 'viewer', page: AccessPage },
   { id: 'sites', label: 'Sites and connectors', need: 'viewer', page: SitesPage },
   { id: 'alerts', label: 'Alerts', need: 'viewer', page: AlertsPage },
+  { id: 'access-log', label: 'Access log', need: 'viewer', page: AccessLogPage },
   { id: 'domains', label: 'Domains', need: 'viewer', page: DomainsPage },
   { id: 'users', label: 'Users', need: 'viewer', page: UsersPage },
   { id: 'service-tokens', label: 'Service tokens', need: 'viewer', page: ServiceTokensPage },

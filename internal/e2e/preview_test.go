@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -88,6 +89,16 @@ func TestConsolePreview(t *testing.T) {
 	// A user who signed in to a resource, so the users page has a row.
 	s.idp.SetUser(oidctest.User{Subject: "u-1", Email: "dana@acme.test", EmailVerified: true, Name: "Dana", Groups: []string{"ops", "staff"}})
 	fetch(t, ssoBrowser(t, cp, s.idp, edgeAddr, true), s.app("wiki.acme.test")+"/")
+
+	// The access log, with what can go wrong.
+	ago := func(m int) time.Time { return time.Now().Add(-time.Duration(m) * time.Minute) }
+	if err := cp.srv.AccessLog(context.Background(), []api.AccessEvent{
+		{Time: ago(9), Until: ago(9), Org: "acme", Resource: "grafana", Who: "eve@acme.test", Client: "203.0.113.7", Outcome: api.AccessRefused, Reason: "No rule lets them in", Status: 403, Method: "GET", Path: "/dashboards", Count: 2},
+		{Time: ago(5), Until: ago(5), Org: "acme", Resource: "wiki", Who: "dana@acme.test", Client: "198.51.100.7", Outcome: api.AccessFailed, Reason: "The connector cannot reach it: dial tcp 10.0.0.9:443: i/o timeout", Status: 502, Method: "GET", Path: "/", Count: 1, Millis: 10000},
+		{Time: ago(3), Until: ago(3), Org: "acme", Resource: "wiki", Who: "dana@acme.test", Client: "198.51.100.7", Outcome: api.AccessOpened, Status: 200, Method: "GET", Path: "/", Count: 62},
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	people := []struct {
 		user oidctest.User

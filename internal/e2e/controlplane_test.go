@@ -133,14 +133,15 @@ func newCPFull(t *testing.T, embeddedEdge bool, sso *ssoOpts, configure func(*co
 	}
 	if embeddedEdge {
 		e, err := edge.New(edge.Config{
-			Listen:           edge.Listen{HTTPS: edgeHTTPS, QUIC: "127.0.0.1:0", TCPHost: "127.0.0.1"},
-			TLS:              edge.TLS{Mode: "internal"},
-			ConnectorCAPool:  srv.CAPool(),
-			GetCertificate:   srv.InternalCertificates(),
-			Auth:             srv,
-			SessionKey:       srv.SigningPublicKey(),
-			TrustedProxies:   trusted,
-			TokenUseInterval: 200 * time.Millisecond,
+			Listen:            edge.Listen{HTTPS: edgeHTTPS, QUIC: "127.0.0.1:0", TCPHost: "127.0.0.1"},
+			TLS:               edge.TLS{Mode: "internal"},
+			ConnectorCAPool:   srv.CAPool(),
+			GetCertificate:    srv.InternalCertificates(),
+			Auth:              srv,
+			SessionKey:        srv.SigningPublicKey(),
+			TrustedProxies:    trusted,
+			TokenUseInterval:  200 * time.Millisecond,
+			AccessLogInterval: 200 * time.Millisecond,
 		}, testLogger(t))
 		if err != nil {
 			t.Fatal(err)

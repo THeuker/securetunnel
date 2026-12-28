@@ -74,6 +74,9 @@ type Config struct {
 	AllowUnverifiedHostnames bool `yaml:"allow_unverified_hostnames"`
 	// Alerts sets when alerts open.
 	Alerts AlertConfig `yaml:"alerts"`
+	// AccessLogDays is how long the access log is kept, 30 days by default.
+	// -1 keeps none: it says who used what, and from which address.
+	AccessLogDays int `yaml:"access_log_days"`
 	// SMTP is the mail server for email notifications; without it there
 	// are none.
 	SMTP *notify.SMTP `yaml:"smtp"`
@@ -493,6 +496,9 @@ func (s *Server) purgeLoop() {
 		if err := s.store.PurgeExpired(context.Background()); err != nil {
 			s.log.Warn("purge expired records", "err", err)
 		}
+		if err := s.store.PurgeAccess(context.Background(), time.Now().AddDate(0, 0, -s.accessLogDays()), 0); err != nil {
+			s.log.Warn("purge the access log", "err", err)
+		}
 		select {
 		case <-s.stop:
 			return
@@ -608,6 +614,27 @@ func (s *Server) warnInvalidPolicies() {
 // embedded edge calls it directly.
 func (s *Server) ServiceTokensUsed(ctx context.Context, used []api.ServiceTokenUse) error {
 	return s.store.ServiceTokensUsed(ctx, used)
+}
+
+// AccessLog records edges' reports of who used which resource. An embedded
+// edge calls it directly.
+func (s *Server) AccessLog(ctx context.Context, events []api.AccessEvent) error {
+	if s.accessLogDays() == 0 {
+		return nil
+	}
+	return s.store.AddAccess(ctx, events)
+}
+
+// accessLogDays is how many days of the access log are kept; 0 is none.
+func (s *Server) accessLogDays() int {
+	switch d := s.cfg.AccessLogDays; {
+	case d < 0:
+		return 0
+	case d == 0:
+		return 30
+	default:
+		return d
+	}
 }
 
 // WatchEdgeConfig calls apply with the current edge config and again after

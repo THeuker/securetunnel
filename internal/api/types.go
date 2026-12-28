@@ -449,6 +449,39 @@ type AuditEvent struct {
 	Detail string    `json:"detail,omitempty"`
 }
 
+// AccessEvent is someone using a resource, or trying to: the same thing in
+// the same minute is one event, Count times.
+type AccessEvent struct {
+	ID       int64     `json:"id,omitempty"`
+	Time     time.Time `json:"time"`  // the first
+	Until    time.Time `json:"until"` // the last
+	Org      string    `json:"org,omitempty"`
+	Resource string    `json:"resource"`
+	Who      string    `json:"who,omitempty"` // empty without sign-in
+	Client   string    `json:"client,omitempty"`
+	Outcome  string    `json:"outcome"`          // one of the Access constants
+	Reason   string    `json:"reason,omitempty"` // why it was refused or failed
+	Status   int       `json:"status,omitempty"` // the HTTP status, of the first
+	Method   string    `json:"method,omitempty"`
+	Path     string    `json:"path,omitempty"` // of the first, without the query
+	Count    int       `json:"count"`
+	Millis   int64     `json:"ms"` // the slowest
+}
+
+const (
+	AccessOpened  = "opened"  // let through; Status is the app's answer
+	AccessRefused = "refused" // by the access rules
+	AccessFailed  = "failed"  // allowed, but the resource did not answer
+)
+
+// MaxAccessText bounds an AccessEvent's path and reason.
+const MaxAccessText = 300
+
+// AccessLog is a batch of events from an edge.
+type AccessLog struct {
+	Events []AccessEvent `json:"events"`
+}
+
 type Error struct {
 	Error string `json:"error"`
 }

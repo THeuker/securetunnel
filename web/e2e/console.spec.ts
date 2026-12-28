@@ -19,13 +19,30 @@ test('staff land on the organizations and can open one', async ({ page }) => {
 })
 
 test('every page loads for staff', async ({ page }) => {
-  const org = ['resources', 'sites', 'alerts', 'domains', 'policies', 'users', 'service-tokens', 'sign-in', 'notifications', 'admins', 'tokens', 'audit']
+  const org = ['resources', 'sites', 'alerts', 'access-log', 'domains', 'policies', 'users', 'service-tokens', 'sign-in', 'notifications', 'admins', 'tokens', 'audit']
   const provider = ['edges', 'alerts', 'notifications', 'staff', 'tokens', 'sign-in', 'audit']
   for (const p of [...org.map((t) => `/orgs/acme/${t}`), ...provider.map((t) => `/provider/${t}`)]) {
     await page.goto(`${as.staff}/#${p}`)
     await expect(page.locator('main h2').first()).toBeVisible()
     await expect(page.getByRole('alert')).toHaveCount(0)
   }
+})
+
+test('the access log finds what failed and who was refused', async ({ page }) => {
+  await page.goto(`${as.viewer}/#/orgs/acme/access-log`)
+  await expect(page.getByRole('row').filter({ hasText: '62' })).toContainText('dana@acme.test')
+  await page.getByLabel('Show', { exact: true }).click()
+  await page.getByRole('option', { name: 'Failed' }).click()
+  await expect(page.getByRole('row').filter({ hasText: 'i/o timeout' })).toBeVisible()
+  await expect(page.getByText('eve@acme.test')).toHaveCount(0)
+  await page.getByLabel('Show', { exact: true }).click()
+  await page.getByRole('option', { name: 'Everything' }).click()
+  await page.getByLabel('Search').fill('eve@')
+  await expect(page.getByRole('row').filter({ hasText: 'No rule lets them in' })).toBeVisible()
+  await expect(page.getByText('dana@acme.test')).toHaveCount(0)
+  await expect(page).toHaveURL(/q=eve/)
+  await page.getByLabel('Search').fill('nobody-like-this')
+  await expect(page.getByText('Nothing matches')).toBeVisible()
 })
 
 test('the policy dry run uses the policies in force', async ({ page }) => {

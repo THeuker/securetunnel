@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -237,6 +238,20 @@ type Decision struct {
 	// that denied; empty for a denial because nothing permitted.
 	Policies []string
 	Errors   []string
+}
+
+// RefusedAddress is the Refusal of a resource's own list of addresses.
+const RefusedAddress = "This address is not allowed"
+
+// Refusal says for the access log why d refused the named resource.
+func (d Decision) Refusal(resource string) string {
+	if len(d.Policies) == 0 {
+		return "No rule lets them in"
+	}
+	if slices.Contains(d.Policies, AddressPolicyID(resource)) {
+		return RefusedAddress
+	}
+	return "Refused by policy " + strings.Join(d.Policies, ", ")
 }
 
 // Authorize decides whether p may use the named resource for req.

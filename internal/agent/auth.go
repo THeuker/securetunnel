@@ -52,6 +52,10 @@ func (b *AuthBackend) ServiceTokensUsed(ctx context.Context, used []api.ServiceT
 	return b.post(ctx, "/v1/edge/service-tokens/used", api.ServiceTokensUsed{Used: used}, nil)
 }
 
+func (b *AuthBackend) AccessLog(ctx context.Context, events []api.AccessEvent) error {
+	return b.post(ctx, "/v1/edge/access-log", api.AccessLog{Events: events}, nil)
+}
+
 func (b *AuthBackend) post(ctx context.Context, path string, in, out any) error {
 	body, _ := json.Marshal(in)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.a.state.Server+path, bytes.NewReader(body))

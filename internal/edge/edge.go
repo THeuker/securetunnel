@@ -68,6 +68,7 @@ type Edge struct {
 	engines     map[string]*policy.Engine // by org; nil means its policies failed to compile
 	svcTokens   map[string]serviceToken   // by hex SHA-256 of the secret
 	uses        tokenUses
+	access      accessEvents         // see reportAccess
 	streams     map[*stream]struct{} // open TCP streams behind sign-in
 	addrs       Addrs
 	closers     []func() error
@@ -186,8 +187,9 @@ func (e *Edge) Start(ctx context.Context) error {
 	if e.cfg.Auth != nil {
 		stop := make(chan struct{})
 		e.addCloser(func() error { close(stop); return nil })
-		e.wg.Add(2)
+		e.wg.Add(3)
 		go e.reportTokenUse(stop)
+		go e.reportAccess(stop)
 		go func() {
 			defer e.wg.Done()
 			t := time.NewTicker(time.Minute)
@@ -593,18 +595,22 @@ func (e *Edge) startTCPRoute(ctx context.Context, r Route) error {
 				}
 				if ap, _ := addrOf(c.RemoteAddr().String()); !r.allows(ap.Addr()) {
 					e.log.Info("tcp route connection refused: address not allowed", "route", r.displayName(), "client", c.RemoteAddr().String())
+					e.noteAccess(r, &visit{outcome: api.AccessRefused, reason: reasonAddress}, c.RemoteAddr().String(), "", "", 0, time.Now())
 					c.Close()
 					return
 				}
+				start := time.Now()
 				dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 				st, err := e.reg.dial(dctx, siteKey(r.Org, r.Site), r.Name, r.Target)
 				cancel()
 				if err != nil {
 					e.log.Warn("tcp route dial failed", "route", r.displayName(), "client", c.RemoteAddr().String(), "err", err)
+					e.noteAccess(r, &visit{outcome: api.AccessFailed, reason: failure(err)}, c.RemoteAddr().String(), "", "", 0, start)
 					c.Close()
 					return
 				}
-				start := time.Now()
+				e.noteAccess(r, &visit{outcome: api.AccessOpened}, c.RemoteAddr().String(), "", "", 0, start)
+				start = time.Now()
 				tunnel.Pipe(c, st)
 				e.log.Info("tcp", "route", r.displayName(), "client", c.RemoteAddr().String(), "duration", time.Since(start).Round(time.Millisecond))
 			}()

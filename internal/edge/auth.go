@@ -74,6 +74,7 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 	if secret, present := takeServiceToken(req.Header); present {
 		t, ok := checkServiceToken(svcTokens, secret, rt.Org, now)
 		if !ok {
+			visitOf(req.Context()).refused(reasonToken)
 			e.log.Info("service token refused", "org", rt.Org, "resource", rt.Name, "client", ip.String())
 			http.Error(w, "invalid or expired service token", http.StatusUnauthorized)
 			return nil, false
@@ -88,7 +89,7 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 		}
 		if !ok {
 			// Signing in cannot help when nobody gets in from here.
-			if e.refusesEveryone(rt, policy.Request{Method: req.Method, Path: req.URL.Path, IP: ip, Time: now}, eng, w, host) {
+			if e.refusesEveryone(rt, policy.Request{Method: req.Method, Path: req.URL.Path, IP: ip, Time: now}, eng, w, host, visitOf(req.Context())) {
 				return nil, false
 			}
 			if req.Method != http.MethodGet && req.Method != http.MethodHead || req.Header.Get("Upgrade") != "" {
@@ -103,6 +104,7 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 		}
 	}
 	if eng == nil {
+		visitOf(req.Context()).failed(reasonEngine)
 		page.Write(w, http.StatusServiceUnavailable, "Access check failed", "Access rules for this organization could not be loaded.")
 		return nil, false
 	}
@@ -112,7 +114,9 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 		principal, who = policy.Principal{ServiceToken: svc.name}, "service token "+svc.name
 	}
 	dec := eng.Authorize(principal, rt.Name, policy.Request{Method: req.Method, Path: req.URL.Path, IP: ip, Time: now})
+	visitOf(req.Context()).who = who
 	if !dec.Allowed {
+		visitOf(req.Context()).refused(dec.Refusal(rt.Name))
 		e.counters.countDenied(rt.Org, rt.Name)
 		e.log.Info("access denied", "org", rt.Org, "resource", rt.Name, "user", who,
 			"method", req.Method, "path", req.URL.Path, "client", ip.String(), "policies", dec.Policies, "errors", dec.Errors)
@@ -154,8 +158,8 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 
 // refusesEveryone answers a request without a session that the rules refuse
 // whoever signs in, and says whether it did.
-func (e *Edge) refusesEveryone(rt *httpRoute, req policy.Request, eng *policy.Engine, w http.ResponseWriter, host string) bool {
-	why := e.whyNobody(rt, req, eng, host)
+func (e *Edge) refusesEveryone(rt *httpRoute, req policy.Request, eng *policy.Engine, w http.ResponseWriter, host string, v *visit) bool {
+	why := e.whyNobody(rt, req, eng, host, v)
 	if why == "" {
 		return false
 	}
@@ -165,7 +169,7 @@ func (e *Edge) refusesEveryone(rt *httpRoute, req policy.Request, eng *policy.En
 
 // whyNobody returns why the rules refuse a request whoever signs in, or ""
 // when that depends on the user.
-func (e *Edge) whyNobody(rt *httpRoute, req policy.Request, eng *policy.Engine, host string) string {
+func (e *Edge) whyNobody(rt *httpRoute, req policy.Request, eng *policy.Engine, host string, v *visit) string {
 	if eng == nil {
 		return ""
 	}
@@ -175,7 +179,9 @@ func (e *Edge) whyNobody(rt *httpRoute, req policy.Request, eng *policy.Engine, 
 	}
 	e.counters.countDenied(rt.Org, rt.Name)
 	e.log.Info("access denied before sign-in", "org", rt.Org, "resource", rt.Name, "method", req.Method, "path", req.Path, "client", req.IP.String())
+	v.refused(reasonNobody)
 	if network {
+		v.refused(reasonAddress)
 		return host + " cannot be opened from this network."
 	}
 	return "You do not have access to this page on " + host + "."

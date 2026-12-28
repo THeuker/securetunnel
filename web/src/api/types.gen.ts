@@ -162,6 +162,23 @@ export interface AuditEvent {
   detail?: string
 }
 
+export interface AccessEvent {
+  id?: number
+  time: string
+  until: string
+  org?: string
+  resource: string
+  who?: string
+  client?: string
+  outcome: string
+  reason?: string
+  status?: number
+  method?: string
+  path?: string
+  count: number
+  ms: number
+}
+
 export interface Admin {
   id: string
   org?: string
