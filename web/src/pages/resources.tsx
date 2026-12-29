@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import { ArrowRight, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useQueries } from '@tanstack/react-query'
-import type { Connector, Resource, Site } from '@/api/types.gen'
+import type { Connector, Domain, Resource, Site } from '@/api/types.gen'
 import type { Scope } from '@/App'
 import { Confirm, EmptyState, Loadable, Mono, PageHeader, Sub } from '@/components/common'
 import { ServiceCheck } from '@/components/service-check'
@@ -11,11 +11,14 @@ import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { describeAccess } from '@/lib/access'
 import { api, can, enc, useChange, useGet } from '@/lib/api'
+import { lapsedFor } from '@/lib/domains'
 import { labelOf } from '@/lib/services'
 import { useSession } from '@/lib/session'
 
 export function ResourcesPage({ scope }: { scope: Scope }) {
-  const { me } = useSession()
+  const { me, settings } = useSession()
+  const domains = useGet<Domain[]>(`${scope.base}/domains`)
+  const included = scope.kind === 'org' && settings.default_domain ? `${scope.org}.${settings.default_domain}` : ''
   const resources = useGet<Resource[]>(`${scope.base}/resources`)
   const sites = useGet<Site[]>(`${scope.base}/sites`)
   const connectors = useQueries({
@@ -107,6 +110,7 @@ export function ResourcesPage({ scope }: { scope: Scope }) {
                 <TableBody>
                   {rs.map((r) => {
                     const n = live[r.site]
+                    const lapsed = lapsedFor(r.hostname, included, domains.data ?? [])
                     const { who, from } = describeAccess(r)
                     return (
                       <TableRow key={r.name} className={r.name === saved?.name ? 'bg-accent/60' : undefined}>
@@ -114,6 +118,14 @@ export function ResourcesPage({ scope }: { scope: Scope }) {
                         <TableCell>
                           {r.hostname ? <Mono>{r.hostname}</Mono> : <Mono>:{r.listen_port}</Mono>}
                           <Sub>{r.type === 'udp' ? 'UDP port on every edge' : r.type !== 'tcp' ? (r.scheme === 'https' ? 'HTTPS to the target' : 'HTTP to the target') : r.hostname ? 'TCP, with st access tcp' : 'TCP port on every edge'}</Sub>
+                          {lapsed && (
+                            <Sub className="text-destructive">
+                              Off: {lapsed.name} is{' '}
+                              <Link to={`${scope.base}/domains`} className="underline underline-offset-4">
+                                no longer verified
+                              </Link>
+                            </Sub>
+                          )}
                         </TableCell>
                         <TableCell className="w-6 px-0 text-muted-foreground">
                           <ArrowRight className="size-4" aria-hidden />

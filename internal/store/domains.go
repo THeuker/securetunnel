@@ -15,7 +15,7 @@ func (s *Store) AddDomain(ctx context.Context, org api.Organization, name string
 	return d, mapErr(err)
 }
 
-const domainCols = `d.name, o.slug, d.token, d.verified_at, d.created_at`
+const domainCols = `d.name, o.slug, d.token, d.verified_at, d.lapsed_at, d.created_at`
 
 func (s *Store) scanDomains(ctx context.Context, q string, args ...any) ([]api.Domain, error) {
 	rows, err := s.db.QueryContext(ctx, q, args...)
@@ -26,14 +26,17 @@ func (s *Store) scanDomains(ctx context.Context, q string, args ...any) ([]api.D
 	out := []api.Domain{}
 	for rows.Next() {
 		var d api.Domain
-		var verified sql.NullInt64
+		var verified, lapsed sql.NullInt64
 		var created int64
-		if err := rows.Scan(&d.Name, &d.Org, &d.Token, &verified, &created); err != nil {
+		if err := rows.Scan(&d.Name, &d.Org, &d.Token, &verified, &lapsed, &created); err != nil {
 			return nil, err
 		}
 		d.CreatedAt = unix(created)
 		if verified.Valid {
 			d.Verified, d.VerifiedAt = true, unix(verified.Int64)
+		}
+		if lapsed.Valid {
+			d.LapsedAt = unix(lapsed.Int64)
 		}
 		out = append(out, d)
 	}
@@ -49,6 +52,17 @@ func (s *Store) VerifiedDomains(ctx context.Context) ([]api.Domain, error) {
 	return s.scanDomains(ctx, "SELECT "+domainCols+" FROM domains d JOIN organizations o ON o.id = d.org_id WHERE d.verified_at IS NOT NULL ORDER BY d.name")
 }
 
+// LapsedDomains returns every organization's domains that were verified and
+// lost their TXT record.
+func (s *Store) LapsedDomains(ctx context.Context) ([]api.Domain, error) {
+	return s.scanDomains(ctx, "SELECT "+domainCols+" FROM domains d JOIN organizations o ON o.id = d.org_id WHERE d.lapsed_at IS NOT NULL ORDER BY d.name")
+}
+
+func (s *Store) MarkDomainLapsed(ctx context.Context, org api.Organization, name string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE domains SET verified_at = NULL, lapsed_at = ? WHERE org_id = ? AND name = ? AND verified_at IS NOT NULL", now(), org.ID, name)
+	return err
+}
+
 func (s *Store) GetDomain(ctx context.Context, org api.Organization, name string) (api.Domain, error) {
 	list, err := s.scanDomains(ctx, "SELECT "+domainCols+" FROM domains d JOIN organizations o ON o.id = d.org_id WHERE d.org_id = ? AND d.name = ?", org.ID, name)
 	if err != nil {
@@ -61,7 +75,7 @@ func (s *Store) GetDomain(ctx context.Context, org api.Organization, name string
 }
 
 func (s *Store) MarkDomainVerified(ctx context.Context, org api.Organization, name string) error {
-	_, err := s.db.ExecContext(ctx, "UPDATE domains SET verified_at = ? WHERE org_id = ? AND name = ? AND verified_at IS NULL", now(), org.ID, name)
+	_, err := s.db.ExecContext(ctx, "UPDATE domains SET verified_at = ?, lapsed_at = NULL WHERE org_id = ? AND name = ? AND verified_at IS NULL", now(), org.ID, name)
 	return err
 }
 

@@ -376,6 +376,9 @@ type Domain struct {
 	Org        string    `json:"org,omitempty"`
 	Verified   bool      `json:"verified"`
 	VerifiedAt time.Time `json:"verified_at,omitzero"`
+	// LapsedAt is when a domain that was verified turned out to have lost
+	// its TXT record. Resources under it are off until it is back.
+	LapsedAt time.Time `json:"lapsed_at,omitzero"`
 	// Token goes into the TXT record; TXTName and TXTValue spell it out.
 	Token     string    `json:"-"`
 	TXTName   string    `json:"txt_name,omitempty"`
@@ -794,10 +797,11 @@ const (
 	AlertConfigRejected    = "config.rejected"
 	AlertCertExpiring      = "certificate.expiring"
 	AlertSecretExpiring    = "secret.expiring"
+	AlertDomainLapsed      = "domain.lapsed"
 )
 
 // AlertKinds are every kind, in the order the console offers them.
-var AlertKinds = []string{AlertConnectorOffline, AlertConnectorNoTunnel, AlertEdgeOffline, AlertConfigRejected, AlertCertExpiring, AlertSecretExpiring}
+var AlertKinds = []string{AlertConnectorOffline, AlertConnectorNoTunnel, AlertEdgeOffline, AlertConfigRejected, AlertCertExpiring, AlertSecretExpiring, AlertDomainLapsed}
 
 // Alert is something wrong that the control plane noticed. It is open until
 // ResolvedAt. Org is empty for the provider's own: edges and staff sign-in.

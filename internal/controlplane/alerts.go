@@ -201,6 +201,19 @@ func (s *Server) firing(ctx context.Context) (map[[2]string]store.Firing, error)
 		}
 		add(f)
 	}
+
+	lapsed, err := s.lapsedDomains(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range lapsed {
+		o, err := s.store.GetOrg(ctx, d.Org)
+		if err != nil {
+			return nil, err
+		}
+		add(store.Firing{OrgID: o.ID, Kind: api.AlertDomainLapsed, Subject: "domain:" + d.Org + "/" + d.Name, Label: d.Name, Link: "/orgs/" + d.Org + "/domains",
+			Detail: "Its TXT record " + withTXT(d).TXTName + " is gone, so services under it are off. Add the record again, and they come back within a few minutes."})
+	}
 	return out, nil
 }
 

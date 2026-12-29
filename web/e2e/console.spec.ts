@@ -350,7 +350,9 @@ test('a domain says which DNS records it needs, and when they work', async ({ pa
   await page.goto(`${as.admin}/#/orgs/acme/domains`)
   const fine = page.getByRole('region', { name: 'acme-apps.example' })
   await expect(fine).toContainText('Ready. Choose it when you publish or edit a service.')
-  await expect(fine).toContainText('Every address under acme-apps.example leads here. Keep this record.')
+  await expect(fine).toContainText('Done. We have verified domain ownership.')
+  await expect(fine).toContainText('Every address under acme-apps.example leads here.')
+  await expect(fine).not.toContainText('Keep this record')
   const card = page.getByRole('region', { name: 'example.com', exact: true })
   await expect(card).toContainText('Not ready yet')
   await expect(card).toContainText('_securetunnel-challenge.example.com')
@@ -379,6 +381,26 @@ test('a domain says which DNS records it needs, and when they work', async ({ pa
   await page.route('**/domains/example.com/dns', (r) => r.fulfill({ json: { proven: true, edge: ['203.0.113.7'], wildcard: { hostname: '*.example.com', state: 'missing', certificate: false }, hosts: [] } }))
   await card.getByRole('button', { name: /Check the DNS records/ }).click()
   await expect.poll(() => verified).toBe(1)
+})
+
+test('a domain that is no longer verified says which services are off', async ({ page }) => {
+  const gone = { name: 'acme.test', verified: false, lapsed_at: '2030-01-01T00:00:00Z', txt_name: '_securetunnel-challenge.gone.example', txt_value: 'securetunnel-domain-verification=abc' }
+  await page.route('**/orgs/acme/domains', (r) => r.fulfill({ json: [{ ...gone, name: 'gone.example' }] }))
+  await page.route('**/domains/gone.example/dns', (r) => r.fulfill({ json: { proven: false, edge: ['203.0.113.7'], wildcard: { hostname: '*.gone.example', state: 'ok', certificate: false }, hosts: [] } }))
+  await page.route('**/orgs/acme/resources', async (r) => {
+    const list = await (await r.fetch()).json()
+    await r.fulfill({ json: [...list, { ...list[0], name: 'lost', label: 'Lost', hostname: 'lost.gone.example' }] })
+  })
+  await page.goto(`${as.admin}/#/orgs/acme/resources`)
+  await expect(page.getByText('Off: gone.example is no longer verified')).toHaveCount(1)
+  await expect(page.getByRole('row').filter({ hasText: 'lost.gone.example' })).toContainText('Off:')
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/lapsed-resources.png', fullPage: true })
+  await page.getByRole('link', { name: 'no longer verified' }).click()
+  const card = page.getByRole('region', { name: 'gone.example' })
+  await expect(card).toContainText('Services under it are off until the TXT record is back.')
+  await expect(card).toContainText('The record is gone from your DNS. Add it again, and keep it.')
+  await expect(card).toContainText('_securetunnel-challenge.gone.example')
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/lapsed-domain.png', fullPage: true })
 })
 
 test('publishing under a domain that does not lead here says so', async ({ page }) => {

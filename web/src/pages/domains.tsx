@@ -105,7 +105,7 @@ function DomainCard({ scope, domain: d, edit }: { scope: Scope; domain: Domain; 
   const { settings } = useSession()
   const path = `${scope.base}/domains`
   const dns = useDomainDNS(scope, d.name)
-  const verify = useChange((n: string) => api('POST', `${path}/${enc(n)}/verify`), [path])
+  const verify = useChange((n: string) => api('POST', `${path}/${enc(n)}/verify`), [path, `${scope.base}/resources`])
   const remove = useChange((n: string) => api('DELETE', `${path}/${enc(n)}`), [path])
   const look = dns.data
   // As soon as the record is there, the domain is verified without a click.
@@ -124,7 +124,7 @@ function DomainCard({ scope, domain: d, edit }: { scope: Scope; domain: Domain; 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <h3 className="font-semibold break-all">{d.name}</h3>
-          <p className="text-sm text-muted-foreground">{all ? 'Ready. Choose it when you publish or edit a service.' : dns.isPending ? 'Looking at your DNS…' : 'Not ready yet. We check every few seconds while this page is open.'}</p>
+          <p className="text-sm text-muted-foreground">{all ? 'Ready. Choose it when you publish or edit a service.' : d.lapsed_at ? 'No longer verified. Services under it are off until the TXT record is back.' : dns.isPending ? 'Looking at your DNS…' : 'Not ready yet. We check every few seconds while this page is open.'}</p>
         </div>
         <div className="flex gap-1">
           {!all && (
@@ -164,8 +164,8 @@ function DomainCard({ scope, domain: d, edit }: { scope: Scope; domain: Domain; 
       <ol className="mt-5 space-y-6 border-t pt-5">
         <Step
           title="1. Show that the domain is yours"
-          state={d.verified ? 'done' : 'todo'}
-          status={d.verified ? 'Done. We do not need this TXT record anymore; you may delete it or leave it.' : proven ? 'We see the record.' : 'Add this record at your DNS provider.'}
+          state={d.verified ? 'done' : d.lapsed_at && !proven ? 'wrong' : 'todo'}
+          status={d.verified ? 'Done. We have verified domain ownership.' : proven ? 'We see the record.' : d.lapsed_at ? 'The record is gone from your DNS. Add it again, and keep it.' : 'Add this record at your DNS provider, and keep it.'}
         >
           {!d.verified && <RecordToAdd record={{ type: 'TXT', name: d.txt_name ?? '', value: d.txt_value ?? '' }} />}
         </Step>
@@ -205,7 +205,7 @@ function PointStep({ domain, look, edge }: { domain: string; look?: DomainDNS; e
       state={ok ? 'done' : w?.state === 'elsewhere' || w?.state === 'unknown' ? 'wrong' : 'todo'}
       status={
         ok
-          ? `Done. Every address under ${domain} leads here. Keep this record.`
+          ? `Done. Every address under ${domain} leads here.`
           : w && w.state !== 'missing'
             ? problem(w, look?.edge)
             : own

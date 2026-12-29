@@ -83,6 +83,7 @@ export interface Domain {
   org?: string
   verified: boolean
   verified_at?: string
+  lapsed_at?: string
   txt_name?: string
   txt_value?: string
   created_at?: string

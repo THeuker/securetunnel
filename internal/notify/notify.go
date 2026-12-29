@@ -90,6 +90,7 @@ var titles = map[string]string{
 	api.AlertConfigRejected:    "Config rejected",
 	api.AlertCertExpiring:      "Certificate about to expire",
 	api.AlertSecretExpiring:    "Sign-in secret expiring",
+	api.AlertDomainLapsed:      "Domain no longer verified",
 }
 
 // Title names the alert's kind.

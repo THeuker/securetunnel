@@ -79,6 +79,9 @@ func (f *fakeDNS) LookupTXT(_ context.Context, name string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if v, ok := f.txt[name]; ok {
+		if len(v) == 1 && v[0] == "broken" {
+			return nil, &net.DNSError{Err: "server misbehaving", Name: name}
+		}
 		return v, nil
 	}
 	return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
@@ -113,8 +116,9 @@ func newCPFull(t *testing.T, embeddedEdge bool, sso *ssoOpts, configure func(*co
 		Hostnames:   []string{"localhost", "127.0.0.1"},
 		EdgeAddress: "localhost:1", // tests point connectors at the real port
 		// Test hostnames are <name>.<org>.test.
-		DefaultDomain: "test",
-		Resolver:      &fakeDNS{txt: map[string][]string{}, ips: map[string]string{"localhost": "127.0.0.1"}},
+		DefaultDomain:       "test",
+		DomainCheckInterval: 100 * time.Millisecond,
+		Resolver:            &fakeDNS{txt: map[string][]string{}, ips: map[string]string{"localhost": "127.0.0.1"}},
 	}
 	edgeHTTPS := "127.0.0.1:0"
 	var trusted []string

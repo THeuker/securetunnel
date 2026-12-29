@@ -3,7 +3,6 @@ package controlplane
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -18,9 +17,9 @@ import (
 //
 //	_securetunnel-challenge.<domain>  TXT  "securetunnel-domain-verification=<token>"
 //
-// A verified domain covers itself and every name under it. No two
-// organizations can hold overlapping verified domains. Names under
-// <org>.<default_domain> need no verification.
+// The record has to stay: see domain_checks.go. A verified domain covers
+// itself and every name under it. No two organizations can hold overlapping
+// verified domains. Names under <org>.<default_domain> need no verification.
 
 const (
 	txtPrefix = "_securetunnel-challenge."
@@ -94,6 +93,9 @@ func (s *Server) listDomains(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	for i := range list {
 		list[i] = withTXT(list[i])
+		if s.cfg.AllowUnverifiedHostnames {
+			list[i].LapsedAt = time.Time{} // nothing is off
+		}
 	}
 	writeJSON(w, http.StatusOK, list)
 }
@@ -141,44 +143,24 @@ func (s *Server) verifyDomain(w http.ResponseWriter, r *http.Request, actor stri
 		return
 	}
 	d = withTXT(d)
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	records, err := s.cfg.Resolver.LookupTXT(ctx, d.TXTName)
-	cancel()
-	var dnsErr *net.DNSError
-	if err != nil && !(errors.As(err, &dnsErr) && dnsErr.IsNotFound) {
+	switch err := s.proveDomain(r.Context(), d); {
+	case errors.Is(err, errNoRecord):
+		writeErr(w, http.StatusUnprocessableEntity, "no TXT record "+d.TXTName+" with value "+d.TXTValue+" yet; DNS changes can take a few minutes")
+		return
+	case err != nil:
 		writeErr(w, http.StatusBadGateway, "looking up "+d.TXTName+": "+err.Error())
 		return
 	}
-	found := false
-	for _, rec := range records {
-		found = found || strings.TrimSpace(rec) == d.TXTValue
-	}
-	if !found {
-		writeErr(w, http.StatusUnprocessableEntity, "no TXT record "+d.TXTName+" with value "+d.TXTValue+" yet; DNS changes can take a few minutes")
-		return
-	}
-
-	// One organization per domain tree: the overlap check and the update
-	// must not interleave with another verification.
-	s.domainMu.Lock()
-	defer s.domainMu.Unlock()
-	all, err := s.store.VerifiedDomains(r.Context())
+	conflict, err := s.markVerified(r.Context(), actor, o, d.Name)
 	if err != nil {
 		storeErr(w, err, "domain")
 		return
 	}
-	for _, other := range all {
-		if other.Org != o.Slug && (under(d.Name, other.Name) || under(other.Name, d.Name)) {
-			s.audit(r.Context(), actor, o.ID, "domain.verify.conflict", d.Name, "overlaps a domain of another organization")
-			writeErr(w, http.StatusConflict, "this domain overlaps a domain verified by another organization")
-			return
-		}
-	}
-	if err := s.store.MarkDomainVerified(r.Context(), o, d.Name); err != nil {
-		storeErr(w, err, "domain")
+	if conflict {
+		s.audit(r.Context(), actor, o.ID, "domain.verify.conflict", d.Name, "overlaps a domain of another organization")
+		writeErr(w, http.StatusConflict, "this domain overlaps a domain verified by another organization")
 		return
 	}
-	s.audit(r.Context(), actor, o.ID, "domain.verify", d.Name, "")
 	d, err = s.store.GetDomain(r.Context(), o, d.Name)
 	if err != nil {
 		storeErr(w, err, "domain")
@@ -200,7 +182,7 @@ func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request, actor stri
 		storeErr(w, err, "domain")
 		return
 	}
-	if d.Verified {
+	if d.Verified || !d.LapsedAt.IsZero() {
 		// Refuse while a resource depends on it and nothing else covers it.
 		domains, err := s.store.ListDomains(r.Context(), o)
 		if err != nil {

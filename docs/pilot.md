@@ -212,11 +212,13 @@ Without this, services use the included names, such as `app.acme.tunnel.example.
 
 | Type | Name | Value | For |
 | --- | --- | --- | --- |
-| TXT | `_securetunnel-challenge.apps.acme.com` | As shown on the page | Proves that the domain is theirs. It may go once the domain is verified |
+| TXT | `_securetunnel-challenge.apps.acme.com` | As shown on the page | Proves that the domain is theirs. Keep it; see below |
 | CNAME | `*.apps.acme.com` | `edge.example.com` | Leads every name under it to the edge. Keep it; without it, nothing under the domain opens |
 
 The page checks both every few seconds while it is open, verifies the domain as soon as the TXT record is there, and says where a name leads if that is not the edge. Good to know:
 
+- **Keep the TXT record.** Whenever the server starts, it checks the TXT record of every verified domain again. If the record is gone, the domain is no longer verified and the services under it stop opening, an alert opens, and the Domains and Resources pages say so. Put the record back, and they return by themselves within about five minutes, or at once when someone who may edit has the Domains page open. If DNS cannot be reached, nothing is turned off; the server keeps trying.
+- Versions up to v0.1.16 said that the TXT record could go. Before you update from one of those, check that every domain still has it: `dig +short TXT _securetunnel-challenge.apps.acme.com`.
 - The names must lead straight to the edge. At Cloudflare, set the record to **DNS only** (the gray cloud).
 - `*.apps.acme.com` does not include `apps.acme.com` itself. If a service uses that name, it needs a record of its own. Many providers refuse a CNAME on a domain itself, such as `acme.com`; use an A record to the edge's address there, plus an AAAA record if it has IPv6.
 - A CAA record on the domain must allow `letsencrypt.org`.

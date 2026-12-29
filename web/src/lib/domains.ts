@@ -1,4 +1,4 @@
-import type { DomainDNS, HostDNS } from '@/api/types.gen'
+import type { Domain, DomainDNS, HostDNS } from '@/api/types.gen'
 
 export interface DnsRecord {
   type: string
@@ -14,6 +14,14 @@ export function pointRecord(name: string, edge: string): DnsRecord {
 
 // ready says whether every service has a working address, and new ones will.
 export const ready = (d: DomainDNS) => d.proven && d.wildcard.state === 'ok' && d.hosts.every((h) => h.state === 'ok' && h.certificate)
+
+// lapsedFor returns the domain that keeps a service off because it is no
+// longer verified. The included domain needs no verification.
+export function lapsedFor(host: string | undefined, included: string, domains: Domain[]): Domain | undefined {
+  const under = (d: string) => !!d && (host === d || !!host?.endsWith('.' + d))
+  if (!host || under(included) || domains.some((d) => d.verified && under(d.name))) return undefined
+  return domains.find((d) => d.lapsed_at && under(d.name))
+}
 
 // problem says in words what is wrong with where a name leads, or ''.
 export function problem(h: HostDNS, edge: string[] = []): string {

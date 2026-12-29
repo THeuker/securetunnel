@@ -13,6 +13,7 @@ export const ALERT_KINDS: [string, string][] = [
   ['config.rejected', 'Config rejected'],
   ['certificate.expiring', 'Certificate about to expire'],
   ['secret.expiring', 'Sign-in secret expiring'],
+  ['domain.lapsed', 'Domain no longer verified'],
 ]
 
 export const kindLabel = (k: string) => ALERT_KINDS.find(([v]) => v === k)?.[1] ?? k

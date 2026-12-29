@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -82,8 +81,7 @@ func (s *Server) domainDNS(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	if !d.Verified {
 		do(func() {
-			recs, _ := s.cfg.Resolver.LookupTXT(ctx, d.TXTName)
-			out.Proven = slices.ContainsFunc(recs, func(v string) bool { return strings.TrimSpace(v) == d.TXTValue })
+			out.Proven = s.proveDomain(ctx, d) == nil
 		})
 	}
 	// A name nobody asked for before: resolvers remember for a while that a

@@ -101,6 +101,9 @@ type Config struct {
 	HTTPClient *http.Client `yaml:"-"`
 	// Resolver looks up the DNS records of domains. Tests swap it.
 	Resolver DNSResolver `yaml:"-"`
+	// DomainCheckInterval is the pause between looks at domains whose
+	// ownership is not settled after a start. Tests shorten it.
+	DomainCheckInterval time.Duration `yaml:"-"`
 }
 
 // FillFromDomain sets the addresses that are empty from Domain.
@@ -152,6 +155,9 @@ func (c *Config) setDefaults() error {
 	if c.Resolver == nil {
 		c.Resolver = freshResolver{net.DefaultResolver}
 	}
+	if c.DomainCheckInterval <= 0 {
+		c.DomainCheckInterval = 10 * time.Second
+	}
 	c.Alerts.setDefaults()
 	if c.SMTP != nil {
 		if err := c.SMTP.Setup(); err != nil {
@@ -184,15 +190,16 @@ func (c *Config) setDefaults() error {
 
 // Server is a running control plane.
 type Server struct {
-	domainMu sync.Mutex // serializes domain verification and deletion
-	resetMu  sync.Mutex // one reset request at a time
-	cfg      Config
-	log      *slog.Logger
-	store    *store.Store
-	ca       *pki.CA
-	signKey  ed25519.PrivateKey
-	caPool   *x509.CertPool
-	notify   *notifier
+	domainMu     sync.Mutex // serializes domain verification and deletion
+	domainChecks sync.WaitGroup
+	resetMu      sync.Mutex // one reset request at a time
+	cfg          Config
+	log          *slog.Logger
+	store        *store.Store
+	ca           *pki.CA
+	signKey      ed25519.PrivateKey
+	caPool       *x509.CertPool
+	notify       *notifier
 	// builtin is the edge running in this process, once WatchEdgeConfig
 	// has started.
 	builtin builtinEdge
@@ -462,6 +469,7 @@ func (s *Server) Start() error {
 	}()
 	go s.purgeLoop()
 	s.startAlerts()
+	s.startDomainChecks()
 	if err := s.startMetrics(); err != nil {
 		return err
 	}
@@ -513,6 +521,7 @@ func (s *Server) Close() error {
 		s.metrics.Close()
 	}
 	s.alerts.wg.Wait()
+	s.domainChecks.Wait()
 	return s.store.Close()
 }
 
@@ -548,6 +557,9 @@ func (s *Server) EdgeConfig(ctx context.Context) (api.EdgeConfig, error) {
 	}
 	routes, err := s.store.AllResources(ctx)
 	if err != nil {
+		return api.EdgeConfig{}, err
+	}
+	if routes, err = s.withoutLapsed(ctx, routes); err != nil {
 		return api.EdgeConfig{}, err
 	}
 	revoked, err := s.store.RevokedSerials(ctx)
