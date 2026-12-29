@@ -271,7 +271,7 @@ func (c *Connector) Run(ctx context.Context) error {
 		}()
 		go func() {
 			defer wg.Done()
-			c.agent.Watch(ctx, "/v1/connector/allowlist", agent.ConnectorCache, c.applyAllowlist)
+			c.agent.Watch(ctx, agent.ConnectorPath, agent.ConnectorCache, c.applyAllowlist)
 		}()
 	}
 	if c.cfg.StateDir != "" {

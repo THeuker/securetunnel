@@ -257,21 +257,61 @@ func enrolledWith(dir, caPin string) bool {
 	return c != nil && strings.EqualFold(CAPin(c.Raw), strings.TrimSpace(caPin))
 }
 
+// unusable says why the control plane no longer takes the identity in dir, or
+// "" if it does or cannot be asked: then the agent goes on with what it has.
+func unusable(ctx context.Context, dir string) string {
+	a, err := Load(dir, slog.New(slog.DiscardHandler))
+	if err != nil {
+		return ""
+	}
+	defer a.client.CloseIdleConnections()
+	if time.Now().After(a.NotAfter()) {
+		return "the certificate of this " + a.state.Kind + " has expired"
+	}
+	if a.state.Kind != pki.KindConnector {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, _, err := a.Poll(ctx, ConnectorPath, -1, 0); Removed(err) {
+		return "this connector was removed in the console"
+	}
+	return ""
+}
+
+// ConnectorPath is where connectors get their allowlist.
+const ConnectorPath = "/v1/connector/allowlist"
+
 // EnsureEnrolled lets an agent enroll on its first start, so one command,
 // or one container, both enrolls and runs it. If dir holds no identity yet
 // it trades token for one of kind there and reports true. If it does, the
-// token is spent and not needed: it returns false and leaves dir alone,
-// unless caPin is another control plane's: then it enrolls there instead.
+// token is spent and not needed: it returns false and leaves dir alone.
+//
+// It does enroll again if the identity is of no use anymore: it is from
+// another control plane than caPin's, was removed in the console, or has
+// expired. That is what a new token with an old volume means.
 func EnsureEnrolled(ctx context.Context, dir, kind, server, token, caPin string) (bool, error) {
 	if Enrolled(dir) {
 		if k := Kind(dir); k != kind {
 			return false, fmt.Errorf("%s holds a %s identity, not a %s", dir, k, kind)
 		}
-		if token == "" || server == "" || caPin == "" || enrolledWith(dir, caPin) {
+		if token == "" || server == "" || caPin == "" {
 			return false, nil
 		}
-		// The token is from another control plane, or from the same one
-		// after a reset, which knows nothing of the old identity.
+		// Otherwise the token is from another control plane, or from the
+		// same one after a reset, which knows nothing of the old identity.
+		if enrolledWith(dir, caPin) {
+			why := unusable(ctx, dir)
+			if why == "" {
+				return false, nil
+			}
+			if st, err := Enroll(ctx, server, token, caPin, dir); err != nil {
+				return false, fmt.Errorf("%s: add it again there and start it with the new token (the one it has does not work: %w)", why, err)
+			} else if st.Kind != kind {
+				return false, fmt.Errorf("the token was for a %s, not a %s; %s holds a %s identity now", st.Kind, kind, dir, st.Kind)
+			}
+			return true, nil
+		}
 	}
 	if token == "" {
 		return false, fmt.Errorf("%s holds no enrolled %s: give an enrollment token (ST_ENROLL_TOKEN) with the server (ST_SERVER) and CA pin (ST_CA_SHA256), or run st %s enroll", dir, kind, kind)
@@ -508,7 +548,11 @@ func (a *Agent) Watch(ctx context.Context, path, cacheName string, apply func([]
 				return
 			}
 			d := backoff/2 + rand.N(backoff/2+1)
-			a.log.Warn("control plane poll failed; keeping last config", "path", path, "err", err, "retry_in", d.Round(time.Millisecond))
+			if Removed(err) {
+				a.log.Error("this "+a.state.Kind+" was removed or revoked in the console; add it again there and start it with the new token", "name", a.state.Name, "err", err, "retry_in", d.Round(time.Millisecond))
+			} else {
+				a.log.Warn("control plane poll failed; keeping last config", "path", path, "err", err, "retry_in", d.Round(time.Millisecond))
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -560,12 +604,27 @@ func do(c *http.Client, req *http.Request, out any) error {
 	return json.Unmarshal(b, out)
 }
 
+// refusal is an error answer from the control plane.
+type refusal struct {
+	status int
+	msg    string
+}
+
+func (r *refusal) Error() string { return fmt.Sprintf("control plane: %d %s", r.status, r.msg) }
+
+// Removed reports whether err means that the control plane no longer knows
+// this edge or connector, or has revoked it.
+func Removed(err error) bool {
+	var r *refusal
+	return errors.As(err, &r) && r.status == http.StatusForbidden
+}
+
 func apiError(status int, body []byte) error {
 	var e api.Error
 	if json.Unmarshal(body, &e) == nil && e.Error != "" {
-		return fmt.Errorf("control plane: %d %s", status, e.Error)
+		return &refusal{status, e.Error}
 	}
-	return fmt.Errorf("control plane: %d %s", status, http.StatusText(status))
+	return &refusal{status, http.StatusText(status)}
 }
 
 func writeAtomic(path string, data []byte, mode os.FileMode) error {

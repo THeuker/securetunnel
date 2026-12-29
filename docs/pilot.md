@@ -258,7 +258,7 @@ What it can reach, the targets of its resources:
 - Other containers: put the connector on their Docker network and use the container name, such as `app:8080`.
 - Services on the Docker host itself: `127.0.0.1` is the container, not the host. Use the host's own address, such as `192.168.1.10:8080`, and let the service listen on it; on Docker Desktop, `host.docker.internal` works too.
 
-The connector only dials out, so it needs no published ports; see the next section for what the network must let through. Each connector on a host needs its own name and volume. To upgrade, pull the new image and recreate the container (`docker compose pull && docker compose up -d`); the volume keeps it enrolled. To enroll it again, remove the volume and use a new token. The volume holds the connector's private key: anyone who copies it can act as that connector until you revoke it in the console.
+The connector only dials out, so it needs no published ports; see the next section for what the network must let through. Each connector on a host needs its own name and volume. To upgrade, pull the new image and recreate the container (`docker compose pull && docker compose up -d`); the volume keeps it enrolled. To enroll it again after you removed it in the console, add it there again, remove the old container and run the new command; the volume may stay. The volume holds the connector's private key: anyone who copies it can act as that connector until you revoke it in the console.
 
 ### Firewall rules for a connector
 
@@ -407,7 +407,8 @@ The database schema only migrates forward. To go back to an older release, resto
 | The container is unhealthy | `docker compose logs`: the database, or the API port |
 | No certificate | Port 80 is closed, DNS points elsewhere, or Let's Encrypt's rate limit (use the staging CA while you test) |
 | A connector does not connect | Its logs; port 9443 for config, 443 for tunnels; the clock on its machine |
-| A connector container is unhealthy or restarting | `docker logs` of it: no tunnel to the edge (443 out), or it could not enroll because the token was used or expired (1 hour), or the server or pin is wrong. Remove the volume and start again with a new token |
+| A connector container is unhealthy or restarting | `docker logs` of it: no tunnel to the edge (443 out), or it could not enroll because the token was used or expired (1 hour), or the server or pin is wrong. Add the connector in the console again and start it with the new token |
+| A connector logs "was removed or revoked in the console" | It runs with an identity the server no longer accepts. Add it in the console again, remove the old container and run the new command. Connectors before 0.1.15 log "connector is not active" and also need their volume removed |
 | A connector is Behind | It cannot reach `cp.example.com:9443`, or it is stopped |
 | Connector without a tunnel | It reaches the control plane but not the edge: outbound 443 (TCP and UDP) is blocked or inspected, or `edge.example.com` resolves wrong; see [Firewall rules for a connector](#firewall-rules-for-a-connector) |
 | "Too many requests - 429" | The Access log shows who and for which service. If it is normal use of a busy app, edit the service and raise its limit per visitor. If the log shows one address, such as `172.17.0.1`, for everyone, the edge does not see real addresses, and visitors without sign-in share one limit |

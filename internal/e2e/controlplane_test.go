@@ -582,6 +582,69 @@ func TestEnrolledRemoteEdge(t *testing.T) {
 	}
 }
 
+// Someone removes a connector in the console and adds it again under the same
+// name, so its container gets the old volume with a new token.
+func TestRemovedConnectorEnrollsWithANewToken(t *testing.T) {
+	cp := newCP(t, true)
+	cp.mustCall("POST", "/v1/orgs", api.Organization{Slug: "acme"}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/sites", api.Site{Name: "home"}, nil, 201)
+	ctx, dir := context.Background(), t.TempDir()
+	start := func(tok api.EnrollmentToken) (bool, error) {
+		return agent.EnsureEnrolled(ctx, dir, pki.KindConnector, cp.url, tok.Token, tok.CAPin)
+	}
+	first := cp.connectorToken("acme", "home", "box")
+	if done, err := start(first); err != nil || !done {
+		t.Fatalf("first start: %v %v", done, err)
+	}
+	// While it still works, a new token changes nothing and stays unused.
+	second := cp.connectorToken("acme", "home", "box")
+	if done, err := start(second); err != nil || done {
+		t.Fatalf("a token too many: %v %v", done, err)
+	}
+	cp.mustCall("DELETE", "/v1/orgs/acme/sites/home/connectors/box", nil, nil, 204)
+	if _, err := start(first); err == nil || !strings.Contains(err.Error(), "removed in the console") || !agent.Enrolled(dir) {
+		t.Fatalf("removed, with its spent token: %v", err)
+	}
+	if done, err := start(second); err != nil || !done {
+		t.Fatalf("removed, with a new token: %v %v", done, err)
+	}
+	cp.runConnector(dir, cp.edge)
+	eventually(t, "the connector to be online", func() bool { return len(cp.edge.Connectors("acme", "home")) == 1 })
+	if done, err := start(second); err != nil || done {
+		t.Fatalf("a restart: %v %v", done, err)
+	}
+	// So does one that was off until its certificate expired.
+	ca, err := pki.NewCA("test CA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := t.TempDir()
+	third, fourth := cp.connectorToken("acme", "home", "box-2"), cp.connectorToken("acme", "home", "box-2")
+	if _, err := agent.EnsureEnrolled(ctx, off, pki.KindConnector, cp.url, third.Token, third.CAPin); err != nil {
+		t.Fatal(err)
+	}
+	crt, key, err := ca.IssueConnector("acme", "home", "box-2", -time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pki.WritePair(off, "cert", crt, key); err != nil {
+		t.Fatal(err)
+	}
+	for from, to := range map[string]string{"cert.crt": "cert.pem", "cert.key": "key.pem"} {
+		if err := os.Rename(filepath.Join(off, from), filepath.Join(off, to)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if done, err := agent.EnsureEnrolled(ctx, off, pki.KindConnector, cp.url, fourth.Token, fourth.CAPin); err != nil || !done {
+		t.Fatalf("expired, with a new token: %v %v", done, err)
+	}
+	// A server that does not answer is no reason to give up an identity.
+	cp.stop()
+	if done, err := start(second); err != nil || done {
+		t.Fatalf("server down: %v %v", done, err)
+	}
+}
+
 // A connector can enroll on its first start, as a container does: the same
 // command enrolls it the first time and only runs it after that. Its status
 // file says whether it has a tunnel, for "st health".

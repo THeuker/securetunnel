@@ -168,6 +168,10 @@ func (s *Server) machineAuth(h func(http.ResponseWriter, *http.Request, machine)
 		switch id.Kind {
 		case pki.KindConnector:
 			ref, err := s.store.GetConnector(r.Context(), id.Org, id.Site, id.Name)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				writeErr(w, http.StatusInternalServerError, "database error")
+				return
+			}
 			if err != nil || ref.Status != "active" {
 				writeErr(w, http.StatusForbidden, "connector is not active")
 				return
@@ -175,6 +179,10 @@ func (s *Server) machineAuth(h func(http.ResponseWriter, *http.Request, machine)
 			m.subjectID, m.orgID, m.siteID = ref.ID, ref.OrgID, ref.SiteID
 		case pki.KindEdge:
 			eid, status, err := s.store.GetEdge(r.Context(), id.Name)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				writeErr(w, http.StatusInternalServerError, "database error")
+				return
+			}
 			if err != nil || status != "active" {
 				writeErr(w, http.StatusForbidden, "edge is not active")
 				return
@@ -183,7 +191,12 @@ func (s *Server) machineAuth(h func(http.ResponseWriter, *http.Request, machine)
 		}
 		// The subject may be active again after re-enrolling; certificates
 		// from before a revocation stay refused.
-		if ok, err := s.store.CertificateUsable(r.Context(), pki.SerialHex(cert), id.Kind, m.subjectID); err != nil || !ok {
+		ok, err := s.store.CertificateUsable(r.Context(), pki.SerialHex(cert), id.Kind, m.subjectID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "database error")
+			return
+		}
+		if !ok {
 			writeErr(w, http.StatusForbidden, "certificate is revoked or unknown")
 			return
 		}

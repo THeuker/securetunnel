@@ -427,7 +427,7 @@ func enrollIfNeeded(dir, server, token, pin string, log *slog.Logger) error {
 			log.Info("enrolled", "org", s.Org, "site", s.Site, "name", s.Name, "state_dir", dir)
 		}
 	case token != "":
-		log.Info("already enrolled; ignoring the enrollment token", "state_dir", dir)
+		log.Info("already enrolled; the enrollment token is not needed", "state_dir", dir)
 	}
 	return nil
 }
