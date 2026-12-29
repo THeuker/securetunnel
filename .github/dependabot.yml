@@ -9,6 +9,10 @@ updates:
     schedule: { interval: weekly }
     groups:
       go: { patterns: ["*"] }
+    ignore:
+      # Its v2 tags are from 2019, years older than the v1.5 we use.
+      - dependency-name: github.com/xtaci/smux
+        versions: [">= 2.0.0"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
