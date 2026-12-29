@@ -47,7 +47,7 @@ func (e *Edge) Check(ctx context.Context, r api.Resource) api.ResourceCheck {
 	rt := e.newHTTPRoute(Route{Org: r.Org, Name: r.Name, Type: "http", Site: r.Site, Target: r.Target,
 		Hostname: r.Hostname,
 		Scheme:   r.Scheme, ServerName: r.ServerName, InsecureSkipVerify: r.InsecureSkipVerify})
-	tr := rt.proxy.Transport.(*upstream)
+	tr := rt.proxy.Transport.(*visitorTransport).shared
 	defer tr.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.Scheme+"://"+r.Target+"/", nil)
 	if err != nil {

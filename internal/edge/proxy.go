@@ -25,21 +25,18 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 		return &httpRoute{Route: r} // streams, see serveStream
 	}
 	target := &url.URL{Scheme: r.Scheme, Host: r.Target}
-	tr := &http.Transport{
-		// Every upstream connection is a stream through a connector of the
-		// route's site; the address net/http asks for is ignored.
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			c, err := e.reg.dial(ctx, siteKey(r.Org, r.Site), r.Name, r.Target)
-			if err != nil {
-				return nil, &reachError{err}
-			}
-			return c, nil
-		},
-		ForceAttemptHTTP2:     r.Scheme == "https",
-		MaxIdleConnsPerHost:   32,
-		IdleConnTimeout:       90 * time.Second,
-		ExpectContinueTimeout: time.Second,
-	}
+	site := siteKey(r.Org, r.Site)
+	open := e.openTo(site)
+	// Every upstream connection is a stream through a connector of the
+	// route's site; the address net/http asks for is ignored.
+	d := newUpstreamDialer(r, func(ctx context.Context, _, _ string) (net.Conn, error) {
+		c, err := e.reg.dial(ctx, site, r.Name, r.Target)
+		if err != nil {
+			return nil, &reachError{err}
+		}
+		open.Add(1)
+		return &countedConn{Conn: c, n: open}, nil
+	})
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
@@ -58,7 +55,12 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 				pr.Out.Header.Set(IdentityHeader, tok)
 			}
 		},
-		Transport: newUpstream(tr, r),
+		Transport: &visitorTransport{
+			share:  r.ShareConnections,
+			shared: d.upstream(32, 0, 90*time.Second),
+			fresh:  func(limit int) *upstream { return d.upstream(limit, limit, visitorIdle) },
+			open:   open,
+		},
 		ModifyResponse: func(resp *http.Response) error {
 			if v := visitOf(resp.Request.Context()); resp.StatusCode == http.StatusSwitchingProtocols && v.upgraded != nil {
 				v.upgraded()
@@ -92,20 +94,41 @@ type upstream struct {
 	upgrade          *http.Transport // for WebSockets, which need HTTP/1.1
 }
 
-func newUpstream(tr *http.Transport, r Route) *upstream {
+// upstreamDialer opens the connections of every upstream of a route.
+type upstreamDialer struct{ plain, tls, tlsHTTP1 dialFunc }
+
+func newUpstreamDialer(r Route, raw dialFunc) *upstreamDialer {
+	o := make(opener, openAtOnce)
+	d := &upstreamDialer{plain: o.dial(raw)}
 	if r.Scheme == "https" {
-		d := newTLSDialer(r, tr.DialContext)
-		tr.DialTLSContext = d.dial("h2", "http/1.1")
-		up := tr.Clone()
-		up.DialTLSContext = d.dial("http/1.1")
-		up.ForceAttemptHTTP2 = false
-		once := tr.Clone()
-		once.IdleConnTimeout = time.Second
-		return &upstream{repeatable: tr, once: once, upgrade: up}
+		// Through the handshake, which proves that the app has accepted.
+		t := newTLSDialer(r, raw)
+		d.tls, d.tlsHTTP1 = o.dial(t.dial("h2", "http/1.1")), o.dial(t.dial("http/1.1"))
 	}
-	once := tr.Clone()
-	once.IdleConnTimeout = time.Second
-	return &upstream{repeatable: tr, once: once, upgrade: tr}
+	return d
+}
+
+// upstream returns a set of connections that shares none with another set. At
+// most limit are open for each kind of request, or any number if it is 0;
+// WebSockets do not count.
+func (d *upstreamDialer) upstream(maxIdle, limit int, idle time.Duration) *upstream {
+	transport := func(limit int, idle time.Duration, dialTLS dialFunc, h2 bool) *http.Transport {
+		return &http.Transport{
+			DialContext:           d.plain,
+			DialTLSContext:        dialTLS,
+			ForceAttemptHTTP2:     h2,
+			MaxIdleConnsPerHost:   maxIdle,
+			MaxConnsPerHost:       limit,
+			IdleConnTimeout:       idle,
+			ExpectContinueTimeout: time.Second,
+		}
+	}
+	h2 := d.tls != nil
+	return &upstream{
+		repeatable: transport(limit, idle, d.tls, h2),
+		once:       transport(limit, time.Second, d.tls, h2),
+		upgrade:    transport(0, idle, d.tlsHTTP1, false),
+	}
 }
 
 func (u *upstream) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -183,6 +206,10 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	} else if wait := e.overLimit(&rt.Route, "", ap.Addr()); wait > 0 {
 		e.tooMany(w, req, rt, wait, reasonLimit)
 		return
+	}
+	if v.session == "" {
+		ap, _ := addrOf(req.RemoteAddr)
+		v.session = ap.Addr().String()
 	}
 	v.outcome = api.AccessOpened
 	rt.proxy.ServeHTTP(w, req)

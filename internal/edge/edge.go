@@ -74,6 +74,8 @@ type Edge struct {
 	access      accessEvents // see reportAccess
 	limits      limiter
 	streams     map[*stream]struct{} // open TCP streams behind sign-in
+	browsers    sync.Map             // net.Conn to its *browserConn
+	siteConns   sync.Map             // site key to its *atomic.Int64, see openTo
 	addrs       Addrs
 	closers     []func() error
 	wg          sync.WaitGroup
@@ -241,7 +243,7 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 			rt.Listen = net.JoinHostPort(e.cfg.Listen.TCPHost, fmt.Sprint(r.ListenPort))
 		}
 		rt.Access, rt.AllowEmails, rt.AllowDomains, rt.AllowGroups, rt.PolicyOnly = r.Access, r.AllowEmails, r.AllowDomains, r.AllowGroups, r.PolicyOnly
-		rt.AllowIPs, rt.RateLimit = r.AllowIPs, r.RateLimit
+		rt.AllowIPs, rt.RateLimit, rt.ShareConnections = r.AllowIPs, r.RateLimit, r.ShareConnections
 		routes = append(routes, rt)
 	}
 	if err := validateRoutes(routes); err != nil {
@@ -479,6 +481,8 @@ func (e *Edge) startHTTPS() error {
 		Handler:           e.realClient(e.accessLog(e)),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
+		ConnContext:       e.connContext,
+		ConnState:         e.connState,
 		ErrorLog:          slog.NewLogLogger(e.log.Handler(), slog.LevelDebug),
 		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){
 			tunnel.ALPN: func(_ *http.Server, c *tls.Conn, _ http.Handler) { e.serveTunnelTLS(c) },

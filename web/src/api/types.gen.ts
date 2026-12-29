@@ -74,6 +74,7 @@ export interface Resource {
   policy_only?: boolean
   allow_ips?: string[]
   rate_limit?: number
+  share_connections?: boolean
   created_at?: string
 }
 

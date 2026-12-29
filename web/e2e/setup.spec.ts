@@ -97,6 +97,8 @@ test('just me: from the link to a console without organizations', async ({ page 
   await expect(page.getByLabel('Limit per visitor')).toContainText('Normal: 6,000 requests a minute')
   await page.getByLabel('Limit per visitor').click()
   await page.getByRole('option', { name: 'No limit' }).click()
+  await expect(page.getByLabel('Share connections between visitors')).not.toBeChecked()
+  await page.getByLabel('Share connections between visitors').click()
   await page.getByRole('button', { name: 'Save changes' }).click()
   await page.getByRole('button', { name: 'Allow older encryption' }).click()
   await expect(page.getByText('Old switch is working')).toBeVisible()

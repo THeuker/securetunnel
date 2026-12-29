@@ -40,10 +40,14 @@ func QUICConfig() *quic.Config {
 		KeepAlivePeriod:      10 * time.Second,
 		MaxIncomingStreams:   10000,
 		EnableDatagrams:      true, // see ProtoUDP
-		// All streams share this. Twice the default, because one tunnel
-		// carries everything: a few downloads that nobody reads must not
-		// hold up the rest.
-		MaxConnectionReceiveWindow: 30 << 20,
+		// What one stream may have under way. More makes a single download
+		// over a long distance faster: this gives some 160 Mbit/s at 100 ms.
+		MaxStreamReceiveWindow: 2 << 20,
+		// All streams share this, because one tunnel carries everything. It
+		// must be many times the above, also at the start: a few downloads
+		// that nobody reads would hold up everyone else.
+		InitialConnectionReceiveWindow: 64 << 20,
+		MaxConnectionReceiveWindow:     64 << 20,
 	}
 }
 
@@ -53,7 +57,12 @@ func SmuxConfig() *smux.Config {
 	c.Version = 2
 	c.KeepAliveInterval = 10 * time.Second
 	c.KeepAliveTimeout = 30 * time.Second
-	c.MaxReceiveBuffer = 8 << 20 // shared by all streams, as above
+	// A stream waits for the other side after this much, so a small buffer
+	// makes it slow over a distance.
+	c.MaxStreamBuffer = 512 << 10
+	// Shared by all streams, as above: 128 stalled ones do not hold up the
+	// rest.
+	c.MaxReceiveBuffer = 64 << 20
 	return c
 }
 

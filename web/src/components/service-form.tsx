@@ -64,6 +64,7 @@ export function ServiceForm({
     trust: e?.insecure_skip_verify ?? false,
     serverName: e?.server_name ?? '',
     limit: String(e?.rate_limit ?? 0),
+    share: e?.share_connections ?? false,
   })
   const domains = useGet<Domain[]>(`${scope.base}/domains`)
   const resources = useGet<Resource[]>(`${scope.base}/resources`)
@@ -132,6 +133,7 @@ export function ServiceForm({
         insecure_skip_verify: web && read.scheme === 'https' && v.trust,
         server_name: web && read.scheme === 'https' ? v.serverName.trim() : '',
         rate_limit: Number(v.limit),
+        share_connections: web && v.share,
         hostname: named ? hostname : '',
         listen_port: named ? 0 : Number(v.port),
         ...accessFields(who),
@@ -315,6 +317,15 @@ export function ServiceForm({
           onChange={(limit) => setV({ ...v, limit })}
           options={limitOptions(e?.rate_limit ?? 0, web ? 'requests' : udp ? 'new connections' : 'connections')}
         />
+      )}
+      {web && (e || advanced) && (
+        <label className="flex cursor-pointer items-start gap-2 text-sm">
+          <Checkbox checked={v.share} onCheckedChange={(c) => setV({ ...v, share: c === true })} className="mt-0.5" />
+          <span>
+            Share connections between visitors
+            <span className="block text-muted-foreground">Lighter for a very busy service. Leave it off if you are not sure: some services then log people out or into each other’s accounts.</span>
+          </span>
+        </label>
       )}
       {e?.hostname && e.hostname !== (named ? hostname : '') && <p className="text-sm text-muted-foreground">Signed-in users sign in again on the new address. Links to {e.hostname} stop working.</p>}
       <div>

@@ -124,6 +124,8 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 		principal, who, visitor = policy.Principal{ServiceToken: svc.name}, "service token "+svc.name, "token "+svc.id
 	}
 	visitOf(req.Context()).who = who
+	// Whoever signs in again starts with new connections to the app.
+	visitOf(req.Context()).session = visitor + " " + claims.SID
 	if wait := e.overLimit(&rt.Route, visitor, ip); wait > 0 {
 		e.tooMany(w, req, rt, wait, reasonLimit)
 		return nil, false

@@ -138,6 +138,10 @@ type Route struct {
 	// RateLimit is how many requests a visitor may make in a minute: 0 for
 	// the default, -1 for no limit. See api.Resource.
 	RateLimit int `yaml:"rate_limit"`
+	// ShareConnections sends the requests of all visitors to the target over
+	// the same connections. That is only safe for an app that looks at a
+	// cookie or token in every request.
+	ShareConnections bool `yaml:"share_connections"`
 }
 
 // allows reports whether a client may use a public route.

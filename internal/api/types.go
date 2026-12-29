@@ -131,8 +131,12 @@ type Resource struct {
 	// many connections to a TCP resource or new clients of a UDP one: 0 for DefaultRateLimit, -1 for no
 	// limit. A visitor is a signed-in user, a service token or, without
 	// either, an address. Each edge counts for itself.
-	RateLimit int       `json:"rate_limit,omitempty"`
-	CreatedAt time.Time `json:"created_at,omitzero"`
+	RateLimit int `json:"rate_limit,omitempty"`
+	// ShareConnections sends the requests of all visitors to a web service
+	// over the same connections, which costs a busy one less. A service that
+	// remembers who signed in on a connection then mixes up its users.
+	ShareConnections bool      `json:"share_connections,omitempty"`
+	CreatedAt        time.Time `json:"created_at,omitzero"`
 }
 
 // DefaultRateLimit is far above what people do: 100 requests a second, all
