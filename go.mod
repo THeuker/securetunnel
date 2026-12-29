@@ -8,7 +8,7 @@ toolchain go1.26.12
 
 require (
 	github.com/caddyserver/certmagic v0.25.6
-	github.com/cedar-policy/cedar-go v1.9.4
+	github.com/cedar-policy/cedar-go v1.9.5
 	github.com/quic-go/quic-go v0.67.0
 	github.com/xtaci/smux v1.5.63
 	gopkg.in/yaml.v3 v3.0.1
