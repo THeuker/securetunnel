@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -122,8 +123,9 @@ func (w *watched) reached() {
 // edge did, the target owes an answer.
 type watched struct {
 	net.Conn
-	s    *session
-	owes atomic.Bool
+	s     *session
+	owes  atomic.Bool
+	ended func() // called when the visitor sends no more; may be nil
 }
 
 func (w *watched) Read(b []byte) (int, error) {
@@ -142,8 +144,49 @@ func (w *watched) Write(b []byte) (int, error) {
 }
 
 func (w *watched) CloseWrite() error {
+	if w.ended != nil {
+		w.ended()
+	}
 	if c, ok := w.Conn.(interface{ CloseWrite() error }); ok {
 		return c.CloseWrite()
 	}
 	return w.Conn.Close()
+}
+
+// goneAfter is how long an answer may be stuck after the visitor's side
+// ended, before the visitor counts as gone.
+const goneAfter = 2 * time.Minute
+
+// visitor is a stream of a tunnel over TCP. There, the edge says the same
+// when a visitor has nothing more to send as when they left, such as halfway
+// a download. The rest of the answer then waits for room that never comes,
+// and would keep the connection to the target open for as long as the tunnel
+// lasts. Over QUIC, writing fails at once when the visitor has left.
+type visitor struct {
+	net.Conn
+	wait time.Duration
+	done atomic.Bool
+}
+
+// ended also puts a limit on a write that is waiting already.
+func (v *visitor) ended() {
+	v.done.Store(true)
+	_ = v.SetWriteDeadline(time.Now().Add(v.wait))
+}
+
+func (v *visitor) Write(b []byte) (int, error) {
+	if v.done.Load() {
+		_ = v.SetWriteDeadline(time.Now().Add(v.wait))
+	}
+	return v.Conn.Write(b)
+}
+
+// WriteTo lets io.Copy use the stream's own, which copies less.
+func (v *visitor) WriteTo(w io.Writer) (int64, error) { return io.Copy(w, v.Conn) }
+
+func (v *visitor) CloseWrite() error {
+	if c, ok := v.Conn.(interface{ CloseWrite() error }); ok {
+		return c.CloseWrite()
+	}
+	return v.Conn.Close()
 }

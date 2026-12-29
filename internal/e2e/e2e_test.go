@@ -100,6 +100,7 @@ type connOpts struct {
 	ca                    *pki.CA // signs the connector cert; defaults to the edge's CA
 	quicAddr              string  // where to reach the edge over QUIC; defaults to its own address
 	connections           int     // defaults to 1
+	goneAfter             time.Duration
 }
 
 // startConnector runs a connector and returns once the edge reports it online
@@ -129,6 +130,7 @@ func (v *env) startConnector(o connOpts, wantOnline bool) {
 		QUICTimeout: 500 * time.Millisecond,
 		Connections: max(o.connections, 1),
 		Allow:       o.allow,
+		GoneAfter:   o.goneAfter,
 	}
 	if o.quicAddr != "" {
 		cfg.EdgeQUIC = o.quicAddr

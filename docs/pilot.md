@@ -386,6 +386,8 @@ Each visitor may make 6,000 requests a minute to a service, far above normal use
 
 Every visitor of a web service gets connections of their own to it, so a service that remembers who signed in on a connection cannot mix people up. This costs a very busy service more. If it gets too many connections, and it is one that checks a cookie with every request, as most do, edit the service and turn on **Share connections between visitors**.
 
+This goes by who signed in or used a PIN. For a service that is open to everyone, it goes by the browser's connection and address. So if a proxy or load balancer in front of the edge sends several people's requests over one connection from one address, they count as one visitor there. If the service has its own sign-in that depends on the connection, put it behind sign-in here too.
+
 If people still end up in each other's accounts, the service probably tells them apart by IP address: it sees everyone come from the connector. Look for a setting to use the `X-Forwarded-For` header instead, which holds the visitor's own address, and let it trust that header only from the connector.
 
 An HTTP load balancer in front of the edge may send several people's requests over one connection. Signed-in people are still kept apart, but visitors of a service without sign-in only by address.

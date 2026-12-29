@@ -4,6 +4,7 @@
 package connector
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -64,6 +65,8 @@ type Config struct {
 	Allow []string `yaml:"allow"`
 	// DialTimeout bounds dialing a target.
 	DialTimeout time.Duration `yaml:"dial_timeout"`
+	// GoneAfter replaces goneAfter, for tests.
+	GoneAfter time.Duration `yaml:"-"`
 }
 
 // LoadConfig reads and validates a YAML config file.
@@ -571,6 +574,11 @@ func (c *Connector) handle(s *session, st net.Conn) {
 		return
 	}
 	flow.Conn = target
+	if s.Transport() == tunnel.TransportTCP {
+		v := &visitor{Conn: st, wait: cmp.Or(c.cfg.GoneAfter, goneAfter)}
+		flow.ended = v.ended
+		st = v
+	}
 	tunnel.Pipe(st, flow)
 }
 
