@@ -54,11 +54,13 @@ export function UsersPage({ scope }: { scope: Scope }) {
                       {edit && (
                         <TableCell className="text-right">
                           <Confirm
-                            title={`Sign ${who} out?`}
+                            title={`Sign ${who} out everywhere?`}
                             description={
                               u.pin_for
-                                ? 'Their sessions end within a second. They can enter the PIN again, unless you change it.'
-                                : 'Their sessions on every resource end within a second. They can sign in again unless your identity provider stops them.'
+                                ? 'Everything they have open closes within a second, in every tab. They can enter the PIN again, unless you change it.'
+                                : u.guest
+                                  ? 'Everything they have open closes within a second, in every tab. To get back in, they need a new code by email.'
+                                  : 'Everything they have open closes within a second, in every tab and on every device, and so does this console if they are an admin here. To get back in, they have to sign in again at your identity provider.'
                             }
                             confirm="Sign out everywhere"
                             onConfirm={() => signOut.mutateAsync(u.id)}

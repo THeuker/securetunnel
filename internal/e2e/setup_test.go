@@ -373,6 +373,10 @@ func TestUpgradeFromV015(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
+		"ALTER TABLE users DROP COLUMN signed_out_at",
+		"ALTER TABLE login_states DROP COLUMN again_at",
+		"ALTER TABLE console_logins DROP COLUMN again_at",
+		"ALTER TABLE sessions DROP COLUMN clean",
 		"ALTER TABLE domains DROP COLUMN lapsed_at",
 		"ALTER TABLE resources DROP COLUMN share_connections",
 		"ALTER TABLE resources DROP COLUMN label",

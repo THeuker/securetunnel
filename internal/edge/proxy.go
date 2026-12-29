@@ -79,6 +79,10 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 			switch {
 			case errors.Is(err, ErrNoConnector):
 				status, title, why = http.StatusServiceUnavailable, "Not available - 503 service unavailable", host+" is offline right now. Try again in a few minutes."
+			case signedOut(req.Context()):
+				visitOf(req.Context()).refused("Signed out")
+				page.Error(w, req, http.StatusUnauthorized, "Signed out - 401 unauthorized", "You were signed out while "+host+" was answering. Open the page again to sign in.", "signed out")
+				return
 			case errors.Is(err, context.Canceled):
 				return // client went away
 			}
@@ -222,6 +226,11 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		v.session = ap.Addr().String()
 	}
 	v.outcome = api.AccessOpened
+	if v.claims.SID != "" {
+		ctx, u, done := e.useSession(req.Context(), rt, v.claims)
+		defer done()
+		req = req.WithContext(context.WithValue(ctx, sessionUseKey{}, u))
+	}
 	rt.proxy.ServeHTTP(w, req)
 }
 

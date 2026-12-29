@@ -26,8 +26,9 @@ const (
 // request's context, because what happened is known in several places.
 type visit struct {
 	who, outcome, reason string
-	session              string // tells the visitor's requests from those of others
-	upgraded             func() // notes an upgrade at once: it can stay open for hours
+	session              string            // tells the visitor's requests from those of others
+	upgraded             func()            // notes an upgrade at once: it can stay open for hours
+	claims               api.SessionClaims // of the visitor's session, if the request came with one
 }
 
 type visitCtxKey struct{}

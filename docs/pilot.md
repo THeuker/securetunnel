@@ -235,6 +235,19 @@ With both off, anyone on the internet can open it, and the console says so.
 
 **Advanced** adds groups, service tokens and Cedar policies for the whole organization. Simple keeps such settings and says that they are there. No policy can let in an address that the service itself does not allow.
 
+### Signing someone out
+
+**Sign out everywhere**, under Users, ends everything a person has open within a second: pages, downloads, remote desktops and other live connections in any tab, `st access` connections, and the console if they are an admin of that organization. A page that is already on their screen stays there until they click something. When they come back:
+
+- They have to sign in at the identity provider again, also if they still have a session there. This holds for each browser they use.
+- The app no longer knows them in that browser: its cookies, storage and cache for that address are gone. Cookies that an app sets for a whole domain, such as `.acme.com`, stay, because other websites use those too.
+
+Good to know:
+
+- To keep someone out, also block their account at the identity provider. Signing out does not stop a person who knows their password.
+- Google does not let other services ask for the password again. It shows its list of accounts, and may let someone pick theirs without a password.
+- In Entra, add the optional claim `auth_time` to the ID token (App registrations, your app, Token configuration). SecureTunnel then also checks that Microsoft really asked, and refuses the sign-in if not.
+
 ### PIN
 
 For a service that many people without an account may open, such as a menu or a notice board, set a **PIN** where you choose who can open it. The sign-in page then asks for it, next to signing in with an account.

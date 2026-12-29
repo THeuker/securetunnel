@@ -76,6 +76,7 @@ type Edge struct {
 	access      accessEvents // see reportAccess
 	limits      limiter
 	streams     map[*stream]struct{} // open TCP streams behind sign-in
+	sessions    sessionUses          // open requests of signed-in users
 	browsers    sync.Map             // net.Conn to its *browserConn
 	siteConns   sync.Map             // site key to its *siteConns
 	addrs       Addrs
@@ -316,6 +317,7 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 		e.log.Error("apply routes", "err", err)
 	}
 	e.recheckStreams()
+	e.endSessionUses()
 	if n := e.reg.closeWhere(func(en *entry) bool { return revoked[en.serial] }); n > 0 {
 		e.log.Warn("dropped tunnels of revoked connectors", "tunnels", n)
 	}

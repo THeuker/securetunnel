@@ -1261,7 +1261,7 @@ func (s *Server) revokeUserSessions(w http.ResponseWriter, r *http.Request, acto
 		storeErr(w, err, "user")
 		return
 	}
-	s.audit(r.Context(), actor, o.ID, "user.sessions.revoke", r.PathValue("id"), fmt.Sprintf("%d sessions", n))
+	s.audit(r.Context(), actor, o.ID, "user.sessions.revoke", r.PathValue("id"), fmt.Sprintf("%d sessions; has to sign in again", n))
 	s.changed(r.Context())
 	w.WriteHeader(http.StatusNoContent)
 }

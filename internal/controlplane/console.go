@@ -133,7 +133,7 @@ func (s *Server) startConsoleLogin(w http.ResponseWriter, r *http.Request, prov 
 	}
 	http.SetCookie(w, &http.Cookie{Name: consoleLoginCookie, Value: browser, Path: "/callback", MaxAge: int(stateLifetime / time.Second),
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
-	http.Redirect(w, r, prov.AuthCodeURL(s.consoleCallbackURL(), state, l.Nonce, challenge), http.StatusFound)
+	http.Redirect(w, r, prov.AuthCodeURL(s.consoleCallbackURL(), state, l.Nonce, challenge, !l.Again.IsZero()), http.StatusFound)
 }
 
 // consoleOrgLogin is where the sign-in page's organization form goes. The
@@ -218,6 +218,32 @@ func (s *Server) consoleCallback(w http.ResponseWriter, r *http.Request) {
 		s.startAdminSession(w, r, a)
 		return
 	}
+	if l.OrgID != "" {
+		org, err := s.store.GetOrgByID(ctx, l.OrgID)
+		if err != nil {
+			consolePage(w, http.StatusNotFound, "Unknown organization", "This organization no longer exists.")
+			return
+		}
+		verdict, err := s.judgeSignIn(ctx, r, org, claims, l.Again)
+		switch {
+		case err != nil:
+			consolePage(w, http.StatusInternalServerError, "Error", "Could not check the sign-in.")
+			return
+		case verdict == signInAgain:
+			l.Again, l.Nonce = time.Now(), oidc.RandomString(24)
+			s.startConsoleLogin(w, r, prov, l)
+			return
+		case verdict == signInStale:
+			s.audit(ctx, "anonymous", l.OrgID, "admin.login.failed", firstNonEmpty(claims.Email, claims.Subject), "the identity provider did not ask for a new sign-in")
+			consolePage(w, http.StatusUnauthorized, "Sign in again", staleSignIn)
+			return
+		}
+		if !l.Again.IsZero() {
+			if id, _, err := s.store.SignedOutAt(ctx, org.ID, claims.Subject); err == nil && id != "" {
+				s.setAgain(w, org, id, l.Again)
+			}
+		}
+	}
 	a, err := s.store.AdminSignIn(ctx, l.OrgID, claims.Subject, claims.Email, claims.Name)
 	if err != nil {
 		who := firstNonEmpty(claims.Email, claims.Subject)
@@ -297,7 +323,7 @@ func (s *Server) cliToken(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "admin account no longer exists")
 		return
 	}
-	t, err := s.personalToken(r.Context(), a.ID, "st admin login", s.cfg.SessionLifetime)
+	t, err := s.personalToken(r.Context(), a.ID, store.CLILoginToken, s.cfg.SessionLifetime)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not create a token")
 		return

@@ -329,18 +329,23 @@ func (s *Store) DeleteProviderIdentityProvider(ctx context.Context) error {
 
 // --- console sign-in state ---
 
+// CLILoginToken is the name of the tokens of "st admin login", which are
+// sessions.
+const CLILoginToken = "st admin login"
+
 type ConsoleLogin struct {
 	OrgID, Nonce, Verifier string
 	CLIPort                int
 	CLIState, CLIChallenge string
 	// Setup finishes setup: whoever signs in becomes a staff admin.
 	Setup bool
+	Again time.Time // when the provider was told to ask for a new sign-in
 }
 
 func (s *Store) SaveConsoleLogin(ctx context.Context, state, browser string, l ConsoleLogin, ttl time.Duration) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO console_logins (state_hash, browser_hash, org_id, nonce, verifier, cli_port, cli_state, cli_challenge, setup, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, hashSecret(state), hashSecret(browser), sql.NullString{String: l.OrgID, Valid: l.OrgID != ""},
-		l.Nonce, l.Verifier, l.CLIPort, l.CLIState, l.CLIChallenge, l.Setup, unix(now()).Add(ttl).Unix())
+	_, err := s.db.ExecContext(ctx, `INSERT INTO console_logins (state_hash, browser_hash, org_id, nonce, verifier, cli_port, cli_state, cli_challenge, setup, again_at, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, hashSecret(state), hashSecret(browser), sql.NullString{String: l.OrgID, Valid: l.OrgID != ""},
+		l.Nonce, l.Verifier, l.CLIPort, l.CLIState, l.CLIChallenge, l.Setup, stamp(l.Again), unix(now()).Add(ttl).Unix())
 	return err
 }
 
@@ -349,9 +354,10 @@ func (s *Store) TakeConsoleLogin(ctx context.Context, state, browser string) (Co
 	var l ConsoleLogin
 	var bh string
 	var org sql.NullString
+	var again int64
 	err := s.db.QueryRowContext(ctx, `DELETE FROM console_logins WHERE state_hash = ? AND expires_at > ?
-		RETURNING browser_hash, org_id, nonce, verifier, cli_port, cli_state, cli_challenge, setup`, hashSecret(state), now()).
-		Scan(&bh, &org, &l.Nonce, &l.Verifier, &l.CLIPort, &l.CLIState, &l.CLIChallenge, &l.Setup)
+		RETURNING browser_hash, org_id, nonce, verifier, cli_port, cli_state, cli_challenge, setup, again_at`, hashSecret(state), now()).
+		Scan(&bh, &org, &l.Nonce, &l.Verifier, &l.CLIPort, &l.CLIState, &l.CLIChallenge, &l.Setup, &again)
 	if err != nil {
 		return l, mapErr(err)
 	}
@@ -359,6 +365,9 @@ func (s *Store) TakeConsoleLogin(ctx context.Context, state, browser string) (Co
 		return ConsoleLogin{}, ErrNotFound
 	}
 	l.OrgID = org.String
+	if again > 0 {
+		l.Again = time.UnixMilli(again)
+	}
 	return l, nil
 }
 

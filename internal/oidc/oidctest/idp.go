@@ -43,12 +43,17 @@ type IdP struct {
 	user      User
 	codes     map[string]grant
 	logins    int
-	redirects []string // registered redirect URIs; none accepts any
+	again     int       // logins that had to ask for a password
+	since     time.Time // when the user signed in here: the provider's own session
+	authTime  bool      // say so in ID tokens
+	deaf      bool      // ignore prompt=login
+	redirects []string  // registered redirect URIs; none accepts any
 }
 
 type grant struct {
 	nonce, challenge, redirect string
 	user                       User
+	since                      time.Time
 }
 
 // New starts a provider on loopback TLS. Its certificate is trusted by
@@ -65,7 +70,7 @@ func New() *IdP {
 	mux.HandleFunc("GET /authorize", p.authorize)
 	mux.HandleFunc("POST /token", p.token)
 	p.Server = httptest.NewTLSServer(mux)
-	p.Issuer = p.Server.URL
+	p.Issuer, p.since = p.Server.URL, time.Now()
 	p.user = User{Subject: "u-1", Email: "alice@acme.test", EmailVerified: true, Name: "Alice", Groups: []string{"staff"}}
 	return p
 }
@@ -91,6 +96,29 @@ func (p *IdP) Logins() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.logins
+}
+
+// SignIns counts the authorize requests for which the user had to enter their
+// password. The others went by the session they have at the provider.
+func (p *IdP) SignIns() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.again
+}
+
+// Behave sets whether ID tokens say when the user signed in, and whether the
+// provider ignores a request to have them do it again.
+func (p *IdP) Behave(authTime, deaf bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.authTime, p.deaf = authTime, deaf
+}
+
+// SignedInAt changes when the user signed in at the provider.
+func (p *IdP) SignedInAt(t time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.since = t
 }
 
 func (p *IdP) discovery(w http.ResponseWriter, _ *http.Request) {
@@ -122,8 +150,12 @@ func (p *IdP) authorize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "redirect_uri not registered", http.StatusBadRequest)
 		return
 	}
+	if q.Get("prompt") == "login" && !p.deaf {
+		p.again++
+		p.since = time.Now()
+	}
 	code := oidc.RandomString(16)
-	p.codes[code] = grant{nonce: q.Get("nonce"), challenge: q.Get("code_challenge"), redirect: q.Get("redirect_uri"), user: p.user}
+	p.codes[code] = grant{nonce: q.Get("nonce"), challenge: q.Get("code_challenge"), redirect: q.Get("redirect_uri"), user: p.user, since: p.since}
 	p.logins++
 	u, _ := url.Parse(q.Get("redirect_uri"))
 	v := u.Query()
@@ -159,6 +191,11 @@ func (p *IdP) token(w http.ResponseWriter, r *http.Request) {
 		"nonce": g.nonce, "email": g.user.Email, "email_verified": g.user.EmailVerified,
 		"name": g.user.Name, "groups": g.user.Groups,
 	}
+	p.mu.Lock()
+	if p.authTime {
+		claims["auth_time"] = g.since.Unix()
+	}
+	p.mu.Unlock()
 	_ = json.NewEncoder(w).Encode(map[string]string{"id_token": p.Sign(claims), "token_type": "Bearer", "access_token": "unused"})
 }
 

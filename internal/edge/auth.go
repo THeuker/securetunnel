@@ -59,6 +59,7 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 			if err := e.cfg.Auth.SignOut(req.Context(), c.Value); err != nil {
 				e.log.Warn("sign out", "err", err)
 			}
+			forgetApp(w, req, host)
 		}
 		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 		http.Redirect(w, req, authURL+"/auth/signed-out", http.StatusFound)
@@ -94,6 +95,9 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 			cl, err := api.VerifySession(e.cfg.SessionKey, c.Value)
 			ok = err == nil && (cl.Kind == api.SessionApp || cl.Kind == api.SessionGuest) && cl.Host == host && cl.Org == rt.Org && !sessRevoked[cl.SID] && !eng.OldPIN(rt.Name, cl.Subject)
 			claims = cl
+			if err == nil && cl.Host == host && cl.Org == rt.Org && e.sessionEnded(rt, cl) {
+				forgetApp(w, req, host)
+			}
 		}
 		if !ok {
 			// Signing in cannot help when nobody gets in from here.
@@ -126,6 +130,9 @@ func (e *Edge) authorize(w http.ResponseWriter, req *http.Request, rt *httpRoute
 	visitOf(req.Context()).who = who
 	// Whoever signs in again starts with new connections to the app.
 	visitOf(req.Context()).session = visitor + " " + claims.SID
+	if svc.name == "" {
+		visitOf(req.Context()).claims = claims
+	}
 	if wait := e.overLimit(&rt.Route, visitor, ip); wait > 0 {
 		e.tooMany(w, req, rt, wait, reasonLimit)
 		return nil, false
@@ -245,6 +252,9 @@ func (e *Edge) authCallback(w http.ResponseWriter, req *http.Request, host strin
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: resp.Token, Path: "/", MaxAge: int(time.Until(resp.ExpiresAt) / time.Second),
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	if resp.Clean {
+		forgetApp(w, req, host)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, req, rd, http.StatusFound)
 }

@@ -62,6 +62,7 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 3. On return, it verifies the ID token (signature from the provider's JWKS, issuer, audience, expiry, nonce; RS256, ES256 or EdDSA only), records the user and starts a session (12 hours by default). An email the provider marks unverified is ignored.
 4. If the resource's rules allow the user, it hands the app host a one-time code (60 seconds, single use, valid for that host only); the edge redeems it for a `__Host-` session cookie that browsers keep to that exact hostname.
 5. The edge checks the cookie on every request, strips it before proxying, and adds `X-St-Identity`. Signing out, or an admin revoking a user's sessions, reaches all edges within a second.
+6. **Sign out everywhere** (Users in the console) ends every session of a user, and everything open with them: requests under way, WebSockets, TCP streams and, for an admin of the organization, the console. The next sign-in then asks the identity provider for a new one (`prompt=login`), so that its own session does not let the user straight back in. If ID tokens carry `auth_time`, that is checked too. The edge also has the browser forget the app's cookies for that hostname, its storage and its cache.
 
 The login host only redirects back to hostnames of SSO resources, and the app callback only to paths on its own host, so neither is an open redirector. The OIDC and JWT code uses only Go's standard library.
 
@@ -216,7 +217,7 @@ The JSON quoting above is for PowerShell 7; in Git Bash, set `MSYS_NO_PATHCONV=1
 | `GET /v1/edges`, `POST /v1/edges/enrollment-tokens`, `DELETE /v1/edges/{name}` | Edges |
 | `GET/PUT/DELETE /v1/orgs/{org}/identity-provider` | The organization's OIDC provider (`issuer`, `client_id`, `client_secret`, optional `scopes`, `groups_claim`, `secret_expires` as YYYY-MM-DD); reads return the `redirect_uri` to register and never the secret |
 | `GET /v1/orgs/{org}/users` | Users who have signed in |
-| `DELETE /v1/orgs/{org}/users/{id}/sessions` | Sign a user out everywhere |
+| `DELETE /v1/orgs/{org}/users/{id}/sessions` | Sign a user out everywhere; they have to sign in again at the identity provider |
 | `GET /v1/policy-schema` | The Cedar schema policies are checked against |
 | `GET /v1/orgs/{org}/policies`, `GET/PUT/DELETE .../policies/{name}` | Cedar policies (`text`, optional `description`, `disabled`) |
 | `POST /v1/orgs/{org}/policies/test` | Dry run: would this user get in? (`resource`, `email`, `groups`, `method`, `path`, `ip`, `time`, optional draft `with_policies`) |

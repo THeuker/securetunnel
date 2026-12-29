@@ -637,6 +637,9 @@ type RedeemRequest struct {
 type RedeemResponse struct {
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
+	// Clean says that the user was signed out everywhere before, so the edge
+	// has the browser forget what the app left in it.
+	Clean bool `json:"clean,omitempty"`
 }
 
 // SignOutRequest ends the session a cookie belongs to.
@@ -669,6 +672,7 @@ const (
 	SessionApp     = "app"     // cookie on one app hostname
 	SessionGuest   = "guest"   // SessionApp of a guest: edges that do not know guests refuse it
 	SessionCentral = "central" // cookie on the login host
+	SessionAgain   = "again"   // not a session: says when this browser's user last had to sign in again
 )
 
 // SessionClaims are carried in session cookies, signed by the control plane.
@@ -683,6 +687,7 @@ type SessionClaims struct {
 	Name    string   `json:"name,omitempty"`
 	Groups  []string `json:"groups,omitempty"`
 	Expires int64    `json:"exp"`
+	At      int64    `json:"at,omitempty"` // of SessionAgain, in milliseconds
 }
 
 // The session signature covers this prefix too, so a session token and a

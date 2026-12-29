@@ -234,7 +234,7 @@ func (s *Server) guestCode(w http.ResponseWriter, r *http.Request) {
 // guestIn starts a guest's session and takes them back to where they were.
 func (s *Server) guestIn(w http.ResponseWriter, r *http.Request, org api.Organization, u api.User, res api.Resource, rd *url.URL, how string) {
 	ctx := r.Context()
-	sid, exp, err := s.store.CreateSession(ctx, org.ID, u.ID, s.cfg.SessionLifetime)
+	sid, exp, err := s.store.CreateSession(ctx, org.ID, u.ID, s.cfg.SessionLifetime, false)
 	if err != nil {
 		page.Write(w, http.StatusInternalServerError, "Error", "Could not start a session.")
 		return

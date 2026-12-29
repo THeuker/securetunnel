@@ -87,8 +87,9 @@ func RandomString(n int) string {
 	return b64.EncodeToString(b)
 }
 
-// AuthCodeURL is where to send the browser to log in.
-func (p *Provider) AuthCodeURL(redirectURI, state, nonce, challenge string) string {
+// AuthCodeURL is where to send the browser to log in. again asks the provider
+// not to go by a session it has, but to have the user sign in.
+func (p *Provider) AuthCodeURL(redirectURI, state, nonce, challenge string, again bool) string {
 	scopes := []string{"openid"}
 	for _, s := range p.cfg.Scopes {
 		if s != "openid" && !slices.Contains(scopes, s) {
@@ -104,6 +105,13 @@ func (p *Provider) AuthCodeURL(redirectURI, state, nonce, challenge string) stri
 		"nonce":                 {nonce},
 		"code_challenge":        {challenge},
 		"code_challenge_method": {"S256"},
+	}
+	if again {
+		v.Set("prompt", "login")
+		if p.cfg.Issuer == "https://accounts.google.com" {
+			// Google has no "login". This at least stops at its page.
+			v.Set("prompt", "select_account")
+		}
 	}
 	sep := "?"
 	if strings.Contains(p.disc.AuthorizationEndpoint, "?") {
@@ -159,6 +167,9 @@ type Claims struct {
 	Name    string
 	Groups  []string
 	Expiry  time.Time
+	// AuthTime is when the user signed in at the provider, zero if it does
+	// not say.
+	AuthTime time.Time
 }
 
 const skew = 2 * time.Minute
@@ -209,6 +220,7 @@ func (p *Provider) VerifyIDToken(ctx context.Context, raw, nonce string) (*Claim
 		return nil, errors.New("id token: no subject")
 	}
 	out := &Claims{Subject: sub, Expiry: exp}
+	out.AuthTime, _ = numericDate(c["auth_time"])
 	out.Email, _ = c["email"].(string)
 	if v, ok := c["email_verified"].(bool); ok && !v {
 		out.Email = ""

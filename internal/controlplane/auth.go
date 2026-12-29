@@ -102,6 +102,7 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 	}
 	// account is whoever chose to sign in with an account, not as a guest.
 	account := r.URL.Query().Get("with") == "account"
+	var again time.Time // set to have the provider ask for a new sign-in
 	// Already signed in to this organization on the login host?
 	if c, err := r.Cookie(centralCookie(org.Slug)); err == nil {
 		if claims, err := api.VerifySession(s.SigningPublicKey(), c.Value); err == nil && claims.Kind == api.SessionCentral && claims.Org == org.Slug {
@@ -110,6 +111,11 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 				(!ss.User.Guest || !account && policy.GuestOf(res, principalOf(ss.User))) {
 				s.finishLogin(w, r, ss, res, rd)
 				return
+			} else if err != nil {
+				// Saves whoever was signed out everywhere a detour.
+				if v, err := s.judgeSignIn(ctx, r, org, &oidc.Claims{Subject: claims.Subject}, again); err == nil && v == signInAgain {
+					again = time.Now()
+				}
 			}
 		}
 	}
@@ -135,15 +141,22 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 		page.Write(w, http.StatusServiceUnavailable, "Sign-in unavailable", "Single sign-on is not set up for this organization, or its identity provider cannot be reached.")
 		return
 	}
+	s.startLogin(w, r, prov, store.LoginState{OrgID: org.ID, Redirect: rd.String(), Again: again})
+}
+
+// startLogin remembers a sign-in and sends the browser to the identity
+// provider.
+func (s *Server) startLogin(w http.ResponseWriter, r *http.Request, prov *oidc.Provider, ls store.LoginState) {
 	state, nonce, browser := oidc.RandomString(24), oidc.RandomString(24), oidc.RandomString(24)
 	verifier, challenge := oidc.NewPKCE()
-	if err := s.store.SaveLoginState(ctx, state, browser, store.LoginState{OrgID: org.ID, Nonce: nonce, Verifier: verifier, Redirect: rd.String()}, stateLifetime); err != nil {
+	ls.Nonce, ls.Verifier = nonce, verifier
+	if err := s.store.SaveLoginState(r.Context(), state, browser, ls, stateLifetime); err != nil {
 		page.Write(w, http.StatusInternalServerError, "Error", "Could not start sign-in.")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: loginCookie, Value: browser, Path: "/auth/callback", MaxAge: int(stateLifetime / time.Second),
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
-	http.Redirect(w, r, prov.AuthCodeURL(s.callbackURL(), state, nonce, challenge), http.StatusFound)
+	http.Redirect(w, r, prov.AuthCodeURL(s.callbackURL(), state, nonce, challenge, !ls.Again.IsZero()), http.StatusFound)
 }
 
 func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
@@ -186,6 +199,19 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 		page.Write(w, http.StatusUnauthorized, "Sign-in failed", "The identity provider's answer could not be verified.")
 		return
 	}
+	verdict, err := s.judgeSignIn(ctx, r, org, claims, ls.Again)
+	switch {
+	case err != nil:
+		page.Write(w, http.StatusInternalServerError, "Error", "Could not check the sign-in.")
+		return
+	case verdict == signInAgain:
+		s.startLogin(w, r, prov, store.LoginState{OrgID: org.ID, Redirect: ls.Redirect, Again: time.Now()})
+		return
+	case verdict == signInStale:
+		s.audit(ctx, "anonymous", org.ID, "user.login.failed", firstNonEmpty(claims.Email, claims.Subject), "the identity provider did not ask for a new sign-in")
+		page.Write(w, http.StatusUnauthorized, "Sign in again", staleSignIn)
+		return
+	}
 	groups := claims.Groups
 	if len(groups) > maxGroups {
 		groups = groups[:maxGroups]
@@ -195,13 +221,16 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 		page.Write(w, http.StatusInternalServerError, "Error", "Could not record the sign-in.")
 		return
 	}
-	sid, exp, err := s.store.CreateSession(ctx, org.ID, u.ID, s.cfg.SessionLifetime)
+	sid, exp, err := s.store.CreateSession(ctx, org.ID, u.ID, s.cfg.SessionLifetime, !ls.Again.IsZero())
 	if err != nil {
 		page.Write(w, http.StatusInternalServerError, "Error", "Could not start a session.")
 		return
 	}
 	s.audit(ctx, "user:"+userLabel(u), org.ID, "user.login", userLabel(u), "")
 	s.setCentral(w, org, u, sid, exp)
+	if !ls.Again.IsZero() {
+		s.setAgain(w, org, u.ID, ls.Again)
+	}
 
 	rd, res, ok := s.redirectTarget(ctx, w, ls.Redirect)
 	if !ok {
@@ -410,7 +439,7 @@ func (s *Server) Redeem(ctx context.Context, code, verifier, host string) (api.R
 	}
 	tok := api.SignSession(s.signKey, api.SessionClaims{SID: ss.ID, Kind: kind, Org: ss.OrgSlug, Host: host,
 		User: ss.User.ID, Subject: ss.User.Subject, Email: ss.User.Email, Name: ss.User.Name, Groups: ss.User.Groups, Expires: ss.Expires.Unix()})
-	return api.RedeemResponse{Token: tok, ExpiresAt: ss.Expires}, nil
+	return api.RedeemResponse{Token: tok, ExpiresAt: ss.Expires, Clean: ss.Clean}, nil
 }
 
 // SignOut ends the session a token belongs to, on every host.

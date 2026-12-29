@@ -1,5 +1,5 @@
 import { chromium, expect, test } from '@playwright/test'
-import { mailbox, service } from './fixture'
+import { as, mailbox, service } from './fixture'
 
 // In a real browser: what it does with the login host's cookies, forms and
 // refresh is what matters here.
@@ -51,5 +51,48 @@ test('a PIN opens a service', async () => {
   await page.getByRole('button', { name: 'Open' }).click()
   await page.waitForURL(app + '/today')
   await expect(page.locator('body')).toContainText('menu.acme.test')
+  await browser.close()
+})
+
+// What browsers do with Clear-Site-Data and expired cookies on a redirect is
+// what matters here.
+test('signing out everywhere leaves nothing of the app in the browser', async () => {
+  const browser = await chromium.launch({ channel: process.env.ST_E2E_BROWSER ?? 'msedge', args: ['--host-resolver-rules=MAP *.test 127.0.0.1'] })
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })
+  const page = await context.newPage()
+  const app = service('menu.acme.test')
+  const enter = async () => {
+    await page.getByLabel('Enter the PIN').fill('24681357')
+    await page.getByRole('button', { name: 'Open' }).click()
+    await page.waitForURL(app + '/vault/one')
+  }
+  await page.goto(app + '/vault/one')
+  await enter()
+  await page.evaluate(() => {
+    document.cookie = 'appsession=1; Path=/; Secure'
+    document.cookie = 'secret=1; Path=/vault; Secure'
+    document.cookie = 'elsewhere=1; Path=/; Domain=acme.test; Secure'
+    localStorage.setItem('token', '1')
+  })
+  const names = async () => (await context.cookies(app + '/vault/one')).map((c) => c.name)
+  expect(await names()).toEqual(expect.arrayContaining(['appsession', 'secret', 'elsewhere']))
+
+  const console = await context.newPage()
+  await console.goto(as.admin + '/#/orgs/acme/users')
+  await console.getByRole('button', { name: 'Sign PIN visitors out everywhere' }).click()
+  await expect(console.getByRole('heading', { name: 'Sign PIN visitors out everywhere?' })).toBeVisible()
+  if (process.env.ST_E2E_SHOTS) await console.screenshot({ path: process.env.ST_E2E_SHOTS + '/sign-out.png' })
+  await console.getByRole('button', { name: 'Sign out everywhere', exact: true }).last().click()
+  await expect(console.getByRole('heading', { name: 'Sign PIN visitors out everywhere?' })).toBeHidden()
+
+  await expect(async () => {
+    await page.reload()
+    await expect(page.getByLabel('Enter the PIN')).toBeVisible({ timeout: 1000 })
+  }).toPass()
+  expect(await names()).not.toEqual(expect.arrayContaining(['appsession']))
+  expect(await names()).not.toEqual(expect.arrayContaining(['secret']))
+  expect(await names()).toContain('elsewhere') // other websites may use it
+  await enter()
+  expect(await page.evaluate(() => localStorage.getItem('token'))).toBeNull()
   await browser.close()
 })
