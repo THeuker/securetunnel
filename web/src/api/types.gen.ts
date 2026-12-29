@@ -178,12 +178,7 @@ export interface IdentityProvider {
   console_redirect_uri?: string
   secret_expires?: string
   staff?: boolean
-  require_mfa?: boolean
   created_at?: string
-}
-
-export interface RequireMFA {
-  required: boolean
 }
 
 export interface User {
@@ -288,8 +283,6 @@ export interface Whoami {
   role: string
   email?: string
   name?: string
-  methods?: string[]
-  mfa?: boolean
 }
 
 export interface Settings {

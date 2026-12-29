@@ -25,7 +25,7 @@ const tsFile = "../../web/src/api/types.gen.ts"
 // tsTypes are the admin API's bodies, in the order they are written.
 var tsTypes = []any{
 	Organization{}, Site{}, Connector{}, Edge{}, WaitingConnector{}, EdgeUpdate{}, EdgesDNS{}, EdgeDNS{}, Resource{}, Domain{}, DomainDNS{}, HostDNS{},
-	Policy{}, PolicyTest{}, PolicyTestResult{}, IdentityProvider{}, RequireMFA{}, User{},
+	Policy{}, PolicyTest{}, PolicyTestResult{}, IdentityProvider{}, User{},
 	EnrollmentToken{}, CreateEnrollmentToken{}, AuditEvent{}, AccessEvent{},
 	Admin{}, APIToken{}, ServiceToken{}, Whoami{}, Settings{}, OrgContents{}, Alert{}, Channel{}, ChannelTest{}, Instance{}, UpdateInstance{}, Checklist{}, ResourceCheck{}, ResetRequest{}, ResetResult{}, SetupState{}, Error{},
 }

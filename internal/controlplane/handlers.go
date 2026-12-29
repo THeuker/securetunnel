@@ -95,7 +95,6 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	route("DELETE /v1/tokens/{id}", scopeProvider, a, s.deleteToken)
 	route("GET /v1/provider/identity-provider", scopeProvider, a, s.getProviderIdP)
 	route("PUT /v1/provider/identity-provider", scopeProvider, a, s.putProviderIdP)
-	route("PUT /v1/provider/identity-provider/mfa", scopeProvider, a, s.requireMFA)
 	route("DELETE /v1/provider/identity-provider", scopeProvider, a, s.deleteProviderIdP)
 
 	// One organization: provider staff, or the organization's own admins.
@@ -120,7 +119,6 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	s.alertRoutes(route)
 	route("GET /v1/orgs/{org}/identity-provider", scopeOrg, v, s.getIdP)
 	route("PUT /v1/orgs/{org}/identity-provider", scopeOrg, a, s.putIdP)
-	route("PUT /v1/orgs/{org}/identity-provider/mfa", scopeOrg, a, s.requireMFA)
 	route("DELETE /v1/orgs/{org}/identity-provider", scopeOrg, a, s.deleteIdP)
 	route("GET /v1/orgs/{org}/users", scopeOrg, v, s.listUsers)
 	route("DELETE /v1/orgs/{org}/users/{id}/sessions", scopeOrg, o, s.revokeUserSessions)
@@ -1205,25 +1203,9 @@ func (s *Server) putIdP(w http.ResponseWriter, r *http.Request, actor string) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	was, err := s.store.IdentityProvider(r.Context(), o.ID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		storeErr(w, err, "identity provider")
-		return
-	}
-	other := otherIdP(was, in)
-	if other && was.RequireMFA {
-		writeErr(w, http.StatusConflict, errMFARequired.Error())
-		return
-	}
 	if err := s.store.PutIdentityProvider(r.Context(), o, in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
-	}
-	if other {
-		if err := s.store.ForgetMFA(r.Context(), &o); err != nil {
-			storeErr(w, err, "sessions")
-			return
-		}
 	}
 	s.audit(r.Context(), actor, o.ID, "idp.put", in.Issuer, "client "+in.ClientID)
 	s.getIdP(w, r, actor)

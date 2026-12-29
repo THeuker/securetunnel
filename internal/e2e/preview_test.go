@@ -122,7 +122,7 @@ func TestConsolePreview(t *testing.T) {
 		user oidctest.User
 		org  string
 	}{
-		{oidctest.User{Subject: "s-1", Email: "sam@msp.test", EmailVerified: true, Name: "Sam", Methods: []string{"pwd", "mfa"}}, ""},
+		{oidctest.User{Subject: "s-1", Email: "sam@msp.test", EmailVerified: true, Name: "Sam"}, ""},
 		{oidctest.User{Subject: "a-1", Email: "ana@acme.test", EmailVerified: true, Name: "Ana"}, "acme"},
 		{oidctest.User{Subject: "l-1", Email: "li@acme.test", EmailVerified: true, Name: "Li"}, "acme"},
 	}

@@ -87,16 +87,9 @@ func RandomString(n int) string {
 	return b64.EncodeToString(b)
 }
 
-const google = "https://accounts.google.com"
-
-// Ask is what a sign-in needs from the provider.
-type Ask struct {
-	Again   bool // not to go by a session it has, but to have the user sign in
-	Methods bool // to say how the user signed in
-}
-
-// AuthCodeURL is where to send the browser to log in.
-func (p *Provider) AuthCodeURL(redirectURI, state, nonce, challenge string, ask Ask) string {
+// AuthCodeURL is where to send the browser to log in. again asks the provider
+// not to go by a session it has, but to have the user sign in.
+func (p *Provider) AuthCodeURL(redirectURI, state, nonce, challenge string, again bool) string {
 	scopes := []string{"openid"}
 	for _, s := range p.cfg.Scopes {
 		if s != "openid" && !slices.Contains(scopes, s) {
@@ -113,14 +106,9 @@ func (p *Provider) AuthCodeURL(redirectURI, state, nonce, challenge string, ask 
 		"code_challenge":        {challenge},
 		"code_challenge_method": {"S256"},
 	}
-	if ask.Methods && p.cfg.Issuer == google {
-		// Others send the amr claim, or not, as set up there. Google wants
-		// to be asked, too.
-		v.Set("claims", `{"id_token":{"amr":{"essential":true}}}`)
-	}
-	if ask.Again {
+	if again {
 		v.Set("prompt", "login")
-		if p.cfg.Issuer == google {
+		if p.cfg.Issuer == "https://accounts.google.com" {
 			// Google has no "login". This at least stops at its page.
 			v.Set("prompt", "select_account")
 		}
@@ -182,16 +170,6 @@ type Claims struct {
 	// AuthTime is when the user signed in at the provider, zero if it does
 	// not say.
 	AuthTime time.Time
-	// Methods are how the user signed in: the amr claim (RFC 8176), empty
-	// if the provider does not say.
-	Methods []string
-}
-
-// MFA is whether the provider says the user signed in with more than one
-// factor. Only its own word for that counts: which methods add up to two
-// factors is not ours to guess.
-func (c *Claims) MFA() bool {
-	return slices.Contains(c.Methods, "mfa") || slices.Contains(c.Methods, "multipleauthn")
 }
 
 const skew = 2 * time.Minute
@@ -243,7 +221,6 @@ func (p *Provider) VerifyIDToken(ctx context.Context, raw, nonce string) (*Claim
 	}
 	out := &Claims{Subject: sub, Expiry: exp}
 	out.AuthTime, _ = numericDate(c["auth_time"])
-	out.Methods = stringList(c["amr"])
 	out.Email, _ = c["email"].(string)
 	if v, ok := c["email_verified"].(bool); ok && !v {
 		out.Email = ""

@@ -337,10 +337,6 @@ type Whoami struct {
 	Role    string `json:"role"`
 	Email   string `json:"email,omitempty"`
 	Name    string `json:"name,omitempty"`
-	// Methods is how the identity provider said this admin signed in to the
-	// console, and MFA whether that was with more than one factor.
-	Methods []string `json:"methods,omitempty"`
-	MFA     bool     `json:"mfa,omitempty"`
 }
 
 // Settings are the server facts an admin needs to set things up: the
@@ -565,18 +561,8 @@ type IdentityProvider struct {
 	SecretExpires string `json:"secret_expires,omitempty"`
 	// Staff says these are the provider's own settings, which the
 	// organization uses because it has none itself.
-	Staff bool `json:"staff,omitempty"`
-	// RequireMFA refuses admins who signed in to the console without
-	// multi-factor authentication. Read-only here: see RequireMFA.
-	RequireMFA bool      `json:"require_mfa,omitempty"`
-	CreatedAt  time.Time `json:"created_at,omitzero"`
-}
-
-// RequireMFA turns the requirement on or off
-// (PUT .../identity-provider/mfa). It is not part of IdentityProvider, so
-// that saving a new client secret cannot turn it off by leaving it out.
-type RequireMFA struct {
-	Required bool `json:"required"`
+	Staff     bool      `json:"staff,omitempty"`
+	CreatedAt time.Time `json:"created_at,omitzero"`
 }
 
 type User struct {

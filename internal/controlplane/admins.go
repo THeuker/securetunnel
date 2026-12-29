@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/THeuker/securetunnel/internal/api"
-	"github.com/THeuker/securetunnel/internal/store"
 	"github.com/THeuker/securetunnel/internal/version"
 )
 
@@ -39,8 +38,7 @@ type actor struct {
 	AdminID string
 	Email   string
 	Name    string
-	Tour    bool         // has not seen the tour
-	how     store.SignIn // with a console session; otherwise empty
+	Tour    bool // has not seen the tour
 }
 
 func (a actor) provider() bool { return a.OrgSlug == "" }
@@ -101,13 +99,11 @@ func (s *Server) authenticate(r *http.Request) (actor, error) {
 	if err != nil {
 		return actor{}, errUnauthenticated
 	}
-	a, how, err := s.store.AdminSession(ctx, c.Value)
+	a, err := s.store.AdminSession(ctx, c.Value)
 	if err != nil {
 		return actor{}, errUnauthenticated
 	}
-	act := adminActor(a)
-	act.how = how
-	return act, nil
+	return adminActor(a), nil
 }
 
 // consoleWriteAllowed blocks cross-site requests that ride on the console
@@ -162,7 +158,7 @@ func (s *Server) adminAuth(sc scope, need string, h func(http.ResponseWriter, *h
 
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request, _ string) {
 	a := actorOf(r)
-	writeJSON(w, http.StatusOK, api.Whoami{Actor: a.Label, Kind: a.Kind, Org: a.OrgSlug, Role: a.Role, Email: a.Email, Name: a.Name, Tour: a.Tour, Address: ownAddress(s.clientIP(r)), Methods: a.how.Methods, MFA: a.how.MFA})
+	writeJSON(w, http.StatusOK, api.Whoami{Actor: a.Label, Kind: a.Kind, Org: a.OrgSlug, Role: a.Role, Email: a.Email, Name: a.Name, Tour: a.Tour, Address: ownAddress(s.clientIP(r))})
 }
 
 // ownAddress is what to allow for someone at ip.
@@ -460,25 +456,9 @@ func (s *Server) putProviderIdP(w http.ResponseWriter, r *http.Request, actor st
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	was, err := s.store.ProviderIdentityProvider(r.Context())
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		storeErr(w, err, "identity provider")
-		return
-	}
-	other := otherIdP(was, in)
-	if other && was.RequireMFA {
-		writeErr(w, http.StatusConflict, errMFARequired.Error())
-		return
-	}
 	if err := s.store.PutProviderIdentityProvider(r.Context(), in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
-	}
-	if other {
-		if err := s.store.ForgetMFA(r.Context(), nil); err != nil {
-			storeErr(w, err, "sessions")
-			return
-		}
 	}
 	s.audit(r.Context(), actor, "", "provider.idp.set", in.Issuer, "")
 	s.getProviderIdP(w, r, actor)

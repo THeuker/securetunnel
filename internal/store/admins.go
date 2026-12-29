@@ -139,86 +139,22 @@ func (s *Store) AdminSignIn(ctx context.Context, orgID, subject, email, name str
 
 // --- admin sessions ---
 
-// SignIn is how an admin signed in, as the identity provider said.
-type SignIn struct {
-	Methods []string
-	MFA     bool
-}
-
-func (s *Store) CreateAdminSession(ctx context.Context, adminID string, how SignIn, ttl time.Duration) (string, time.Time, error) {
+func (s *Store) CreateAdminSession(ctx context.Context, adminID string, ttl time.Duration) (string, time.Time, error) {
 	tok := NewSecret("stc")
 	exp := unix(now()).Add(ttl)
-	_, err := s.db.ExecContext(ctx, "INSERT INTO admin_sessions (id_hash, admin_id, created_at, expires_at, amr, mfa) VALUES (?, ?, ?, ?, ?, ?)",
-		hashSecret(tok), adminID, now(), exp.Unix(), strings.Join(how.Methods, " "), how.MFA)
+	_, err := s.db.ExecContext(ctx, "INSERT INTO admin_sessions (id_hash, admin_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+		hashSecret(tok), adminID, now(), exp.Unix())
 	return tok, exp, err
 }
 
-// AdminSession returns the admin of a live session and how they signed in.
-func (s *Store) AdminSession(ctx context.Context, token string) (api.Admin, SignIn, error) {
-	var id, amr string
-	var how SignIn
-	err := s.db.QueryRowContext(ctx, "SELECT admin_id, amr, mfa FROM admin_sessions WHERE id_hash = ? AND expires_at > ?", hashSecret(token), now()).Scan(&id, &amr, &how.MFA)
+// AdminSession returns the admin of a live session.
+func (s *Store) AdminSession(ctx context.Context, token string) (api.Admin, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, "SELECT admin_id FROM admin_sessions WHERE id_hash = ? AND expires_at > ?", hashSecret(token), now()).Scan(&id)
 	if err != nil {
-		return api.Admin{}, how, mapErr(err)
+		return api.Admin{}, mapErr(err)
 	}
-	how.Methods = strings.Fields(amr)
-	a, err := s.GetAdmin(ctx, id)
-	return a, how, err
-}
-
-// adminsSigningIn selects the admins who sign in with an organization's
-// identity provider, or with org nil the provider's: staff, and the admins
-// of organizations that use staff sign-in.
-func adminsSigningIn(org *api.Organization) (query string, args []any) {
-	if org != nil {
-		return "SELECT id FROM admins WHERE org_id = ?", []any{org.ID}
-	}
-	return `SELECT id FROM admins WHERE org_id IS NULL OR org_id IN (
-		SELECT id FROM organizations WHERE staff_sign_in != 0 AND id NOT IN (SELECT org_id FROM identity_providers))`, nil
-}
-
-// RequireMFA sets whether admins must sign in with MFA at an organization's
-// identity provider, or with org nil the provider's. Turning it on ends what
-// admins signed in to without it: sessions, and all personal tokens, which do
-// not say how their admin signed in.
-func (s *Store) RequireMFA(ctx context.Context, org *api.Organization, on bool) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	set, args := "UPDATE provider_identity_provider SET require_mfa = ? WHERE id = 1", []any{on}
-	if org != nil {
-		set, args = "UPDATE identity_providers SET require_mfa = ? WHERE org_id = ?", []any{on, org.ID}
-	}
-	res, err := tx.ExecContext(ctx, set, args...)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	if on {
-		admins, args := adminsSigningIn(org)
-		for _, q := range []string{
-			"DELETE FROM admin_sessions WHERE mfa = 0 AND admin_id IN (" + admins + ")",
-			"DELETE FROM api_tokens WHERE admin_id IN (" + admins + ")",
-			"DELETE FROM cli_codes WHERE admin_id IN (" + admins + ")",
-		} {
-			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
-				return err
-			}
-		}
-	}
-	return tx.Commit()
-}
-
-// ForgetMFA drops what sessions say about MFA, after another identity
-// provider took over: what the last one said is no sign that this one can.
-func (s *Store) ForgetMFA(ctx context.Context, org *api.Organization) error {
-	admins, args := adminsSigningIn(org)
-	_, err := s.db.ExecContext(ctx, "UPDATE admin_sessions SET amr = '', mfa = 0 WHERE admin_id IN ("+admins+")", args...)
-	return err
+	return s.GetAdmin(ctx, id)
 }
 
 func (s *Store) EndAdminSession(ctx context.Context, token string) error {
@@ -374,8 +310,8 @@ func (s *Store) ProviderIdentityProvider(ctx context.Context) (api.IdentityProvi
 	var p api.IdentityProvider
 	var scopes string
 	var created int64
-	err := s.db.QueryRowContext(ctx, "SELECT issuer, client_id, client_secret, scopes, groups_claim, created_at, secret_expires, require_mfa FROM provider_identity_provider WHERE id = 1").
-		Scan(&p.Issuer, &p.ClientID, &p.ClientSecret, &scopes, &p.GroupsClaim, &created, &p.SecretExpires, &p.RequireMFA)
+	err := s.db.QueryRowContext(ctx, "SELECT issuer, client_id, client_secret, scopes, groups_claim, created_at, secret_expires FROM provider_identity_provider WHERE id = 1").
+		Scan(&p.Issuer, &p.ClientID, &p.ClientSecret, &scopes, &p.GroupsClaim, &created, &p.SecretExpires)
 	p.Scopes, p.CreatedAt, p.SecretSet = strings.Fields(scopes), unix(created), p.ClientSecret != ""
 	return p, mapErr(err)
 }
