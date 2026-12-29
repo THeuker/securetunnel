@@ -52,6 +52,9 @@ type Config struct {
 	Transport string `yaml:"transport"`
 	// QUICTimeout is how long auto waits for QUIC before falling back.
 	QUICTimeout time.Duration `yaml:"quic_timeout"`
+	// QUICRetry is when a connector that fell back to TCP first tries QUIC
+	// again; the pauses then double. Tests shorten it.
+	QUICRetry time.Duration `yaml:"-"`
 	// Connections is the number of parallel tunnels to keep, 1 by default.
 	// For redundancy, run a second connector on another machine.
 	Connections int `yaml:"connections"`
@@ -110,6 +113,9 @@ func (c *Config) setDefaults() error {
 	if c.QUICTimeout <= 0 {
 		c.QUICTimeout = 3 * time.Second
 	}
+	if c.QUICRetry <= 0 {
+		c.QUICRetry = time.Minute
+	}
 	if c.Connections <= 0 {
 		c.Connections = 1
 	}
@@ -135,7 +141,8 @@ type Connector struct {
 	agent   *agent.Agent // nil for static configs
 	allow   atomic.Pointer[allowlist]
 	dialer  net.Dialer
-	tunnels atomic.Int32 // open tunnels, for StatusFile
+	tunnels atomic.Int32   // open tunnels, for StatusFile
+	old     sync.WaitGroup // tunnels that were replaced
 	// allowed is closed once the first allowlist is in.
 	allowed   chan struct{}
 	allowOnce sync.Once
@@ -308,12 +315,15 @@ func (c *Connector) Run(ctx context.Context) error {
 		}()
 	}
 	wg.Wait()
+	c.old.Wait()
 	return ctx.Err()
 }
 
 func (c *Connector) loop(ctx context.Context, slot int) {
 	log := c.log.With("slot", slot)
 	backoff := time.Second
+	quicIn := c.cfg.QUICRetry
+	var lost time.Time // when a tunnel that had worked for a while ended
 	for ctx.Err() == nil {
 		sess, err := c.dial(ctx)
 		if err != nil {
@@ -321,38 +331,118 @@ func (c *Connector) loop(ctx context.Context, slot int) {
 				return
 			}
 			wait := backoff/2 + rand.N(backoff/2+1)
+			if time.Since(lost) < returnsWithin {
+				wait = returnRetry/2 + rand.N(returnRetry/2)
+			} else {
+				backoff = min(backoff*2, time.Minute)
+			}
 			log.Warn("connect to edge failed", "edge", c.cfg.Edge, "err", err, "retry_in", wait.Round(time.Millisecond))
-			select {
-			case <-time.After(wait):
-			case <-ctx.Done():
+			if !sleep(ctx, wait) {
 				return
 			}
-			backoff = min(backoff*2, time.Minute)
 			continue
 		}
 		log.Info("connected to edge", "edge", c.cfg.Edge, "transport", sess.Transport())
 		start := time.Now()
 		c.tunnels.Add(1)
 		c.writeStatus()
-		c.serve(ctx, sess)
+		last := c.hold(ctx, log, newSession(sess), &quicIn)
 		c.tunnels.Add(-1)
 		c.writeStatus()
-		if ctx.Err() == nil {
-			log.Warn("tunnel closed, reconnecting", "transport", sess.Transport(), "uptime", time.Since(start).Round(time.Second))
+		if ctx.Err() != nil {
+			return
 		}
+		log.Warn("tunnel closed, reconnecting", "transport", last.Transport(), "uptime", time.Since(start).Round(time.Second))
 		if time.Since(start) > 30*time.Second {
-			backoff = time.Second
+			backoff, lost = time.Second, time.Now()
 			continue
 		}
 		// A tunnel that drops right away (a revoked certificate, an edge
 		// restarting) backs off like a failed dial instead of spinning.
-		wait := backoff/2 + rand.N(backoff/2+1)
-		select {
-		case <-time.After(wait):
-		case <-ctx.Done():
+		if !sleep(ctx, backoff/2+rand.N(backoff/2+1)) {
 			return
 		}
 		backoff = min(backoff*2, time.Minute)
+	}
+}
+
+const (
+	// An edge that restarts is back within returnsWithin. Until then the
+	// connector tries every returnRetry, so that services return with it.
+	returnsWithin = time.Minute
+	returnRetry   = time.Second
+	// settleFor is how long the edge gets to know a new tunnel before the
+	// old one takes no more streams.
+	settleFor = time.Second
+	// quicRetryMax is the longest pause between tries to get back to QUIC,
+	// and quicSteady how long QUIC must last for them to start short again.
+	quicRetryMax = 30 * time.Minute
+	quicSteady   = 10 * time.Minute
+)
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// hold serves a tunnel until it ends, and returns the last one: a tunnel over
+// TCP is replaced as soon as QUIC works.
+func (c *Connector) hold(ctx context.Context, log *slog.Logger, s *session, quicIn *time.Duration) *session {
+	go c.serve(s)
+	since := time.Now()
+	for {
+		var try <-chan time.Time
+		if s.Transport() == tunnel.TransportTCP && c.cfg.Transport == "auto" {
+			try = time.After(*quicIn)
+		}
+		select {
+		case <-ctx.Done():
+			s.finish()
+			return s
+		case <-s.Done():
+			if s.Transport() == tunnel.TransportQUIC && time.Since(since) > quicSteady {
+				*quicIn = c.cfg.QUICRetry
+			}
+			return s
+		case <-try:
+		}
+		*quicIn = min(*quicIn*2, quicRetryMax)
+		qctx, cancel := context.WithTimeout(ctx, c.cfg.QUICTimeout)
+		q, err := c.dialQUIC(qctx)
+		cancel()
+		if err != nil {
+			log.Debug("QUIC still unavailable", "err", err, "retry_in", *quicIn)
+			continue
+		}
+		next := newSession(q)
+		go c.serve(next)
+		select {
+		case <-next.Done():
+			continue // it did not last
+		case <-ctx.Done():
+			next.Close()
+			continue
+		case <-time.After(settleFor):
+		}
+		log.Info("back to QUIC; the TCP tunnel finishes what is open on it")
+		old := s
+		old.retire()
+		c.old.Go(func() {
+			select {
+			case <-old.empty:
+				old.Close()
+			case <-old.Done():
+			case <-ctx.Done():
+				old.finish()
+			}
+		})
+		s, since = next, time.Now()
 	}
 }
 
@@ -405,27 +495,19 @@ func (c *Connector) dialTLS(ctx context.Context) (tunnel.Session, error) {
 	return sess, nil
 }
 
-// serve accepts streams until the session ends or ctx is cancelled.
-func (c *Connector) serve(ctx context.Context, sess tunnel.Session) {
-	stop := make(chan struct{})
-	defer close(stop)
-	go func() {
-		select {
-		case <-ctx.Done():
-		case <-stop:
-		}
-		sess.Close()
-	}()
+// serve accepts streams until the session ends.
+func (c *Connector) serve(s *session) {
 	for {
-		st, err := sess.AcceptStream()
+		st, err := s.AcceptStream()
 		if err != nil {
+			s.Close()
 			return
 		}
-		go c.handle(ctx, st)
+		go c.handle(s, st)
 	}
 }
 
-func (c *Connector) handle(ctx context.Context, st net.Conn) {
+func (c *Connector) handle(s *session, st net.Conn) {
 	_ = st.SetReadDeadline(time.Now().Add(10 * time.Second))
 	h, err := tunnel.ReadHeader(st)
 	if err != nil {
@@ -451,7 +533,14 @@ func (c *Connector) handle(ctx context.Context, st net.Conn) {
 		st.Close()
 		return
 	}
-	target, err := c.dialer.DialContext(ctx, network, h.Target)
+	flow, ok := s.begin()
+	if !ok {
+		st.Close() // the edge tries another tunnel
+		return
+	}
+	defer s.end(flow)
+	target, err := c.dialer.Dial(network, h.Target)
+	flow.reached()
 	if err != nil {
 		log.Warn("dial target failed", "err", err)
 		_ = tunnel.WriteReply(st, tunnel.StatusDialFailed, err.Error())
@@ -474,7 +563,8 @@ func (c *Connector) handle(ctx context.Context, st net.Conn) {
 		pipePackets(log, packets, target)
 		return
 	}
-	tunnel.Pipe(st, target)
+	flow.Conn = target
+	tunnel.Pipe(st, flow)
 }
 
 // pipePackets carries packets between the tunnel and a target until the edge

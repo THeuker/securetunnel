@@ -140,6 +140,7 @@ func (e *Edge) serveStream(w http.ResponseWriter, req *http.Request, rt *httpRou
 		http.Error(w, "cannot switch protocols", http.StatusInternalServerError)
 		return
 	}
+	neverEnds(req.Context())
 	_ = conn.SetDeadline(time.Time{})
 	if _, err := io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+StreamProtocol+"\r\n\r\n"); err != nil {
 		conn.Close()

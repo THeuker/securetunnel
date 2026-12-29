@@ -304,6 +304,9 @@ func serveOnce(ctx context.Context, stop func(), f serverFile, cfgPath string, l
 	srv.WatchEdgeConfig(ctx, e.Apply, func(ctx context.Context) error {
 		return edge.Probe(ctx, e.Addrs().HTTPS, srv.EdgeHostname())
 	})
+	if !controlplane.ResetRequested(f.DataDir) {
+		e.Drain()
+	}
 	return nil
 }
 
@@ -360,6 +363,7 @@ func runEdge(args []string) error {
 		})
 	}()
 	wg.Wait()
+	e.Drain()
 	return nil
 }
 

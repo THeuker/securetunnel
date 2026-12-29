@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"slices"
 	"sync"
@@ -34,6 +35,7 @@ type ConnectorInfo struct {
 	Transport string
 	Remote    string
 	Since     time.Time
+	Replaced  bool // the connector uses another tunnel now, and this one only for what is still open
 }
 
 type entry struct {
@@ -72,6 +74,7 @@ type registry struct {
 	next  map[string]int
 	lost  map[string]time.Time // when a site's last tunnel closed
 	added chan struct{}        // closed and replaced when a tunnel is added
+	moved func(*entry)         // told when a connector has replaced a tunnel
 }
 
 func newRegistry() *registry {
@@ -87,12 +90,35 @@ func (r *registry) add(e *entry) {
 		if old.info.Name == e.info.Name {
 			old.doubt = true
 			go r.probe(old)
+			if old.info.Transport == tunnel.TransportTCP && e.info.Transport == tunnel.TransportQUIC {
+				r.replaced(old) // it got back to QUIC
+			}
 		}
 	}
 	r.sites[e.key] = append(r.sites[e.key], e)
 	delete(r.lost, e.key)
 	close(r.added)
 	r.added = make(chan struct{})
+}
+
+// replaced notes that a connector has moved to another tunnel, or is
+// stopping. Its streams go on, and new ones only try it when there is no
+// other. r.mu must be held.
+func (r *registry) replaced(e *entry) {
+	if e.info.Replaced {
+		return
+	}
+	e.info.Replaced = true
+	if r.moved != nil {
+		r.moved(e)
+	}
+}
+
+// retire does the same for a connector that says so.
+func (r *registry) retire(e *entry) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.replaced(e)
 }
 
 func (r *registry) remove(e *entry) {
@@ -106,6 +132,16 @@ func (r *registry) remove(e *entry) {
 			delete(r.sites, e.key)
 			delete(r.next, e.key)
 			r.lost[e.key] = time.Now()
+		}
+	}
+	// If its replacement did not last, a connector goes on with the tunnel it
+	// had. If it does not, the next request on that one tells.
+	same := func(o *entry) bool { return o.info.Name == e.info.Name }
+	if !e.info.Replaced && !slices.ContainsFunc(list, func(o *entry) bool { return same(o) && !o.info.Replaced }) {
+		for _, o := range list {
+			if same(o) {
+				o.info.Replaced = false
+			}
 		}
 	}
 	for k, at := range r.lost {
@@ -160,6 +196,9 @@ func (r *registry) candidates(site, target string) []*entry {
 		}
 		if e.doubt {
 			n = 2
+		}
+		if e.info.Replaced {
+			n = 3
 		}
 		return n
 	}
@@ -302,6 +341,10 @@ func (r *registry) open(ctx context.Context, e *entry, proto tunnel.Proto, route
 	var se *StatusError
 	unreachable := errors.As(err, &se) && se.Status == tunnel.StatusDialFailed
 	r.mu.Lock()
+	if errors.Is(err, io.EOF) {
+		// Closed without a reply: the connector takes no more on this one.
+		r.replaced(e)
+	}
 	if unreachable {
 		if e.failed == nil {
 			e.failed = map[string]time.Time{}

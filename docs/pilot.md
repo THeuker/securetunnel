@@ -79,7 +79,7 @@ Open these to the internet, on the VPS and at your provider:
 | Port | For |
 | --- | --- |
 | 443/tcp | Browsers, TLS tunnels from connectors, and `st access` |
-| 443/udp | QUIC tunnels from connectors (they fall back to TCP without it) |
+| 443/udp | QUIC tunnels from connectors (they fall back to TCP without it, and return to QUIC by themselves) |
 | 80/tcp | Redirects to HTTPS, and Let's Encrypt's HTTP-01 challenges |
 | 9443/tcp | The API: connectors and edges reach it all the time for config |
 
@@ -415,6 +415,8 @@ To remove SecureTunnel altogether, run `docker compose down -v` in `/opt/securet
 2. From 0.1.6 on, the control plane refuses an organization's identity provider on a private address, such as a customer's Keycloak on your own network: an organization's admin could otherwise make it connect to machines there. If you use one, set `allow_private_identity_providers: true` in `server.yaml` first. Without it, that organization cannot sign in, and the log names it at start. Your own staff sign-in may always be private.
 3. Set the new version, for example `ST_VERSION=0.2` in a `.env` file next to `docker-compose.yml`, then run `docker compose pull && docker compose up -d`.
 4. Check `docker compose logs` for the new version, `/v1/health`, and the Config column in the console.
+
+Services are away for the few seconds it takes to restart the server. Requests under way get 5 seconds to finish first, but WebSockets, SSH sessions and other long connections break. Connectors come back by themselves within seconds. Updating a connector goes unnoticed if its site has a second one that is online, apart from long connections: update them one at a time.
 
 The database schema only migrates forward. To go back to an older release, restore the backup you took before upgrading. Connectors and remote edges keep working across a control plane upgrade; upgrade them afterwards by replacing the binary and restarting the service, or for a connector in Docker, by changing the image tag and recreating the container. Ones too old to report their config show Not reported.
 

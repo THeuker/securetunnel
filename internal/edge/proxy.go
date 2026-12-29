@@ -26,7 +26,7 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 	}
 	target := &url.URL{Scheme: r.Scheme, Host: r.Target}
 	site := siteKey(r.Org, r.Site)
-	open := e.openTo(site)
+	to := e.toSite(site)
 	// Every upstream connection is a stream through a connector of the
 	// route's site; the address net/http asks for is ignored.
 	d := newUpstreamDialer(r, func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -34,9 +34,16 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 		if err != nil {
 			return nil, &reachError{err}
 		}
-		open.Add(1)
-		return &countedConn{Conn: c, n: open}, nil
+		to.open.Add(1)
+		return &countedConn{Conn: c, n: &to.open}, nil
 	})
+	vt := &visitorTransport{
+		share:     r.ShareConnections,
+		newShared: func() *upstream { return d.upstream(32, 0, 90*time.Second) },
+		fresh:     func(limit int) *upstream { return d.upstream(limit, limit, visitorIdle) },
+		to:        to,
+	}
+	vt.shared.Store(vt.newShared())
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
@@ -55,14 +62,13 @@ func (e *Edge) newHTTPRoute(r Route) *httpRoute {
 				pr.Out.Header.Set(IdentityHeader, tok)
 			}
 		},
-		Transport: &visitorTransport{
-			share:  r.ShareConnections,
-			shared: d.upstream(32, 0, 90*time.Second),
-			fresh:  func(limit int) *upstream { return d.upstream(limit, limit, visitorIdle) },
-			open:   open,
-		},
+		Transport: vt,
 		ModifyResponse: func(resp *http.Response) error {
-			if v := visitOf(resp.Request.Context()); resp.StatusCode == http.StatusSwitchingProtocols && v.upgraded != nil {
+			ctx := resp.Request.Context()
+			if resp.StatusCode == http.StatusSwitchingProtocols || strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+				neverEnds(ctx)
+			}
+			if v := visitOf(ctx); resp.StatusCode == http.StatusSwitchingProtocols && v.upgraded != nil {
 				v.upgraded()
 			}
 			return nil
@@ -158,6 +164,10 @@ const HealthPath = "/.st/health"
 func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if req.URL.Path == HealthPath {
 		w.Header().Set("Cache-Control", "no-store")
+		if e.draining.Load() {
+			http.Error(w, "stopping", http.StatusServiceUnavailable)
+			return
+		}
 		_, _ = io.WriteString(w, "ok\n")
 		return
 	}

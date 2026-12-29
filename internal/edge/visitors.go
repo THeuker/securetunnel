@@ -113,10 +113,15 @@ func (c *countedConn) Close() error {
 	return c.Conn.Close()
 }
 
-// openTo counts the open connections to apps through a site's connectors.
-func (e *Edge) openTo(site string) *atomic.Int64 {
-	n, _ := e.siteConns.LoadOrStore(site, new(atomic.Int64))
-	return n.(*atomic.Int64)
+// siteConns is about the connections to apps through a site's connectors.
+type siteConns struct {
+	open  atomic.Int64 // how many there are
+	moves atomic.Int64 // how often a connector took no more on a tunnel
+}
+
+func (e *Edge) toSite(site string) *siteConns {
+	n, _ := e.siteConns.LoadOrStore(site, new(siteConns))
+	return n.(*siteConns)
 }
 
 // browserConn is a connection from a browser, with the connections to apps
@@ -162,6 +167,23 @@ func (b *browserConn) close() {
 	b.sets = nil
 }
 
+// leaveIdle closes unused connections to a site's apps from before a tunnel
+// was replaced.
+func (b *browserConn) leaveIdle(to *siteConns) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for k, u := range b.sets {
+		if k.route.to != to {
+			continue
+		}
+		u.mu.Lock()
+		if u.set != nil && u.set.moves != to.moves.Load() {
+			u.set.CloseIdleConnections()
+		}
+		u.mu.Unlock()
+	}
+}
+
 // get returns the connections for k, and drops those of visitors that are
 // gone: http.Transport closes what is left by itself.
 func (b *browserConn) get(k visitorKey) *visitorUpstream {
@@ -196,16 +218,17 @@ func (b *browserConn) gone() bool {
 // visitorTransport sends each visitor's requests to an app over connections
 // of their own, or everyone's over shared ones.
 type visitorTransport struct {
-	share  bool
-	shared *upstream
-	fresh  func(limit int) *upstream // with at most limit connections, not counting WebSockets
-	open   *atomic.Int64             // connections through the site's connectors
-	h2     atomic.Bool               // it last answered with HTTP/2: one connection carries many requests
+	share     bool
+	shared    atomic.Pointer[upstream]
+	newShared func() *upstream
+	fresh     func(limit int) *upstream // with at most limit connections, not counting WebSockets
+	to        *siteConns
+	h2        atomic.Bool // it last answered with HTTP/2: one connection carries many requests
 }
 
 func (t *visitorTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if t.share {
-		return t.shared.RoundTrip(req)
+		return t.shared.Load().RoundTrip(req)
 	}
 	b, ok := req.Context().Value(browserConnKey{}).(*browserConn)
 	if !ok { // never through the edge's listener
@@ -233,6 +256,7 @@ type visitorUpstream struct {
 type connSet struct {
 	*upstream
 	limit, active int
+	moves         int64 // siteConns.moves when it was new
 }
 
 func newVisitorUpstream(t *visitorTransport) *visitorUpstream {
@@ -251,8 +275,14 @@ func (u *visitorUpstream) begin(limit int) *connSet {
 	if u.route.h2.Load() {
 		limit, room = min(limit, visitorHTTP2), visitorHTTP2AtOnce
 	}
-	if u.set == nil || u.set.active >= room {
-		u.set = &connSet{upstream: u.route.fresh(limit), limit: limit}
+	// After a move, a set only finishes the requests it has: a connection
+	// that is always in use would keep the old tunnel busy for as long.
+	moves := u.route.to.moves.Load()
+	if u.set == nil || u.set.active >= room || u.set.moves != moves {
+		if u.set != nil {
+			u.set.CloseIdleConnections()
+		}
+		u.set = &connSet{upstream: u.route.fresh(limit), limit: limit, moves: moves}
 	}
 	u.active++
 	u.set.active++
@@ -263,7 +293,7 @@ func (u *visitorUpstream) end(s *connSet, b *browserConn) {
 	u.mu.Lock()
 	u.active--
 	s.active--
-	unused := s != u.set || u.active == 0 && u.route.open.Load() > full
+	unused := s != u.set || u.active == 0 && u.route.to.open.Load() > full
 	u.mu.Unlock()
 	if unused || b.gone() {
 		s.CloseIdleConnections()
@@ -280,7 +310,7 @@ func (u *visitorUpstream) CloseIdleConnections() {
 
 func (u *visitorUpstream) roundTrip(req *http.Request, b *browserConn) (*http.Response, error) {
 	slots, limit := u.slots, visitorAtOnce
-	if u.route.open.Load() > busy {
+	if u.route.to.open.Load() > busy {
 		slots, limit = u.few, visitorAtOnceBusy
 	}
 	if req.Header.Get("Upgrade") != "" {

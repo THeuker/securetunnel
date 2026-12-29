@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/caddyserver/certmagic"
@@ -76,9 +77,13 @@ type Edge struct {
 	limits      limiter
 	streams     map[*stream]struct{} // open TCP streams behind sign-in
 	browsers    sync.Map             // net.Conn to its *browserConn
-	siteConns   sync.Map             // site key to its *atomic.Int64, see openTo
+	siteConns   sync.Map             // site key to its *siteConns
 	addrs       Addrs
 	closers     []func() error
+	stopTaking  []func() error // closes listeners, see Drain
+	httpsSrv    *http.Server
+	running     atomic.Int64 // requests under way
+	draining    atomic.Bool
 	wg          sync.WaitGroup
 	closeOnce   sync.Once
 }
@@ -104,6 +109,10 @@ func New(cfg Config, log *slog.Logger) (*Edge, error) {
 		revoked: map[string]bool{}, managed: map[string]*managedHost{}, version: -1,
 		sessRevoked: map[string]bool{}, idKeys: map[string]identityKey{},
 		streams: map[*stream]struct{}{}, pending: cfg.Routes,
+	}
+	e.reg.moved = func(en *entry) {
+		e.toSite(en.key).moves.Add(1)
+		go e.leaveIdle(en.key, en.sess.Done())
 	}
 	e.trusted, _ = parseTrusted(cfg.TrustedProxies) // checked by Validate
 
@@ -419,6 +428,7 @@ func (e *Edge) Run(ctx context.Context) error {
 	a := e.Addrs()
 	e.log.Info("edge listening", "https", a.HTTPS, "quic", a.QUIC, "http", a.HTTP)
 	<-ctx.Done()
+	e.Drain()
 	e.Close()
 	return nil
 }
@@ -471,7 +481,7 @@ func (e *Edge) startHTTPS() error {
 		},
 	}
 	srv := &http.Server{
-		Handler:           e.realClient(e.accessLog(e)),
+		Handler:           e.realClient(e.accessLog(e.countRunning(e))),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		ConnContext:       e.connContext,
@@ -488,6 +498,7 @@ func (e *Edge) startHTTPS() error {
 
 	e.mu.Lock()
 	e.addrs.HTTPS = ln.Addr().String()
+	e.httpsSrv = srv
 	e.mu.Unlock()
 	e.addCloser(srv.Close)
 	e.wg.Add(1)
@@ -519,6 +530,7 @@ func (e *Edge) startQUIC(ctx context.Context) error {
 	}
 	e.mu.Lock()
 	e.addrs.QUIC = ln.Addr().String()
+	e.stopTaking = append(e.stopTaking, ln.Close) // open tunnels go on
 	e.mu.Unlock()
 	e.addCloser(ln.Close)
 	e.wg.Add(1)
@@ -559,6 +571,7 @@ func (e *Edge) startHTTP() error {
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	e.mu.Lock()
 	e.addrs.HTTP = ln.Addr().String()
+	e.stopTaking = append(e.stopTaking, srv.Close)
 	e.mu.Unlock()
 	e.addCloser(srv.Close)
 	e.wg.Add(1)
@@ -682,6 +695,21 @@ func (e *Edge) serveTunnel(sess tunnel.Session, state tls.ConnectionState) {
 		sess.Close()
 	}
 	e.log.Info("connector online", "connector", id.String(), "transport", sess.Transport(), "remote", en.info.Remote, "tunnels", len(e.reg.list(key)))
+	go func() {
+		// A connector only opens a stream to say that it takes no more on
+		// this tunnel. This is also how a session over TCP tells at once that
+		// the other side hung up: by itself it only ends when it has heard
+		// nothing for 30 seconds.
+		for {
+			st, err := sess.AcceptStream()
+			if err != nil {
+				sess.Close()
+				return
+			}
+			st.Close()
+			e.reg.retire(en)
+		}
+	}()
 	<-sess.Done()
 	e.reg.remove(en)
 	e.log.Info("connector offline", "connector", id.String(), "transport", sess.Transport(), "uptime", time.Since(en.info.Since).Round(time.Second))
