@@ -64,7 +64,7 @@ export function ServiceForm({
     trust: e?.insecure_skip_verify ?? false,
     serverName: e?.server_name ?? '',
     limit: String(e?.rate_limit ?? 0),
-    share: e?.share_connections ?? false,
+    share: e ? !!e.share_connections : true, // the API leaves out false
   })
   const domains = useGet<Domain[]>(`${scope.base}/domains`)
   const resources = useGet<Resource[]>(`${scope.base}/resources`)
@@ -322,8 +322,8 @@ export function ServiceForm({
         <label className="flex cursor-pointer items-start gap-2 text-sm">
           <Checkbox checked={v.share} onCheckedChange={(c) => setV({ ...v, share: c === true })} className="mt-0.5" />
           <span>
-            Share connections between visitors
-            <span className="block text-muted-foreground">Lighter for a very busy service. Leave it off if you are not sure: some services then log people out or into each other’s accounts.</span>
+            Reuse connections
+            <span className="block text-muted-foreground">Share connections between visitors and your app.</span>
           </span>
         </label>
       )}

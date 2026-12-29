@@ -382,13 +382,15 @@ The log holds personal data: email addresses, IP addresses and the paths people 
 
 Each visitor may make 6,000 requests a minute to a service, far above normal use. Signed-in users count per person, others per address. To change it, edit the service and choose another **Limit per visitor**. Signing in is limited too: 600 requests a minute from one address, enough for some 200 people at once. If more people than that start at the same moment behind one address, set `sign_in_limit` under `edge` in `server.yaml`.
 
-### Separate connections
+### Reused connections
 
-Every visitor of a web service gets connections of their own to it, so a service that remembers who signed in on a connection cannot mix people up. This costs a very busy service more. If it gets too many connections, and it is one that checks a cookie with every request, as most do, edit the service and turn on **Share connections between visitors**.
+A new web service that you publish in the console has **Reuse connections** on: the requests of all visitors go to it over the same few connections. That suits a service that checks a cookie with every request, as most do.
 
-This goes by who signed in or used a PIN. For a service that is open to everyone, it goes by the browser's connection and address. So if a proxy or load balancer in front of the edge sends several people's requests over one connection from one address, they count as one visitor there. If the service has its own sign-in that depends on the connection, put it behind sign-in here too.
+Some services remember who signed in on a connection instead, such as FortiPAM. They then log people out, or into each other's accounts. Turn **Reuse connections** off for those: edit the service, or choose Advanced when you publish it. Every visitor then gets connections of their own, which costs a very busy service more. Services from before this was on by default keep the setting they had.
 
-If people still end up in each other's accounts, the service probably tells them apart by IP address: it sees everyone come from the connector. Look for a setting to use the `X-Forwarded-For` header instead, which holds the visitor's own address, and let it trust that header only from the connector.
+With it off, this goes by who signed in or used a PIN. For a service that is open to everyone, it goes by the browser's connection and address. So if a proxy or load balancer in front of the edge sends several people's requests over one connection from one address, they count as one visitor there. If the service has its own sign-in that depends on the connection, put it behind sign-in here too.
+
+If people still end up in each other's accounts with **Reuse connections** off, the service probably tells them apart by IP address: it sees everyone come from the connector. Look for a setting to use the `X-Forwarded-For` header instead, which holds the visitor's own address, and let it trust that header only from the connector.
 
 An HTTP load balancer in front of the edge may send several people's requests over one connection. Signed-in people are still kept apart, but visitors of a service without sign-in only by address.
 

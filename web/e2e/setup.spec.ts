@@ -97,8 +97,8 @@ test('just me: from the link to a console without organizations', async ({ page 
   await expect(page.getByLabel('Limit per visitor')).toContainText('Normal: 6,000 requests a minute')
   await page.getByLabel('Limit per visitor').click()
   await page.getByRole('option', { name: 'No limit' }).click()
-  await expect(page.getByLabel('Share connections between visitors')).not.toBeChecked()
-  await page.getByLabel('Share connections between visitors').click()
+  await expect(page.getByLabel('Reuse connections')).toBeChecked()
+  await page.getByLabel('Reuse connections').click()
   await page.getByRole('button', { name: 'Save changes' }).click()
   await page.getByRole('button', { name: 'Allow older encryption' }).click()
   await expect(page.getByText('Old switch is working')).toBeVisible()
@@ -111,6 +111,13 @@ test('just me: from the link to a console without organizations', async ({ page 
   await expect(page.getByText('Wiki is working')).toBeVisible()
   await page.getByRole('link', { name: 'See all services' }).click()
   await expect(page.getByRole('cell', { name: 'My NAS', exact: true })).toBeVisible()
+
+  // New services reuse connections, and it stays off where it was turned off.
+  for (const [name, on] of [['Wiki', true], ['Old switch', false]] as const) {
+    await page.getByRole('button', { name: `Edit ${name}` }).click()
+    await expect(page.getByLabel('Reuse connections')).toBeChecked({ checked: on })
+    await page.getByRole('button', { name: 'Cancel' }).click()
+  }
 
   const list = page.getByRole('region', { name: 'Getting started' })
   await expect(list.getByText('Publish your first service (done)')).toBeVisible()

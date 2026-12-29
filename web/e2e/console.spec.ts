@@ -577,6 +577,7 @@ test('simple access: sign-in, people and addresses, kept apart from what Advance
   // keeps them.
   await page.goto(`${as.admin}/#/orgs/acme/resources`)
   await page.getByRole('button', { name: 'Edit grafana' }).click()
+  await expect(page.getByLabel('Reuse connections')).not.toBeChecked() // it was made without
   await expect(page.getByLabel('Groups', { exact: true })).toHaveValue('ops')
   await page.getByRole('button', { name: 'Simple', exact: true }).click()
   await expect(page.getByText('Also lets in groups ops and service tokens uptime-monitor.')).toBeVisible()
