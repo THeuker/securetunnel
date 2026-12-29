@@ -2,6 +2,10 @@ module github.com/THeuker/securetunnel
 
 go 1.26.0
 
+// Releases, CI and the Dockerfile build with this version. Raise both when
+// the vulnerability check asks for it.
+toolchain go1.26.12
+
 require (
 	github.com/caddyserver/certmagic v0.25.6
 	github.com/cedar-policy/cedar-go v1.9.4

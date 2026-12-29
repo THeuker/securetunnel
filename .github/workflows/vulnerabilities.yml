@@ -1,0 +1,50 @@
+name: vulnerabilities
+
+# Fails when SecureTunnel uses code with a known vulnerability. CI and the
+# release call it for their own commit. Daily, it checks the latest release:
+# problems also turn up in versions that are already out. The answer is then
+# a new release, usually with a newer Go or dependency.
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - id: ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref=$GITHUB_SHA
+          case "$GITHUB_EVENT_NAME" in
+            schedule|workflow_dispatch) ref=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName) ;;
+          esac
+          echo "Checking $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.ref.outputs.ref }}
+          persist-credentials: false
+      # The Go version counts too: most findings are in its standard library.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Reports only vulnerable functions that SecureTunnel can reach.
+      - name: Go code
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: always()
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Web console
+        if: always()
+        working-directory: web
+        run: npm audit --omit=dev

@@ -2,6 +2,7 @@
 .github
 .hallmark
 data
+dist
 pki
 web
 *.exe

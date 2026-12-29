@@ -100,9 +100,36 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-The push runs `.github/workflows/release.yml`. It runs the tests, then publishes a GitHub release with binaries for Linux, Windows and macOS (amd64 and arm64) and their `SHA256SUMS`, and pushes a multi-platform image to `ghcr.io/<owner>/securetunnel`, tagged `0.1.0` and `0.1`. Tags follow semantic versioning: `v0.1.1` for fixes, `v0.2.0` for new features, and `v0.2.0-rc.1` for a release candidate, which gets no `0.2` image tag. A tag that is already pushed should not be moved; fix forward with a new version.
+The push runs `.github/workflows/release.yml`. It runs the tests and the [vulnerability check](#vulnerability-checks), then publishes a GitHub release with binaries for Linux, Windows and macOS (amd64 and arm64), a list of the components in them (an SBOM, in SPDX format) and their `SHA256SUMS`, and pushes a multi-platform image to `ghcr.io/<owner>/securetunnel`, tagged `0.1.0` and `0.1`. Tags follow semantic versioning: `v0.1.1` for fixes, `v0.2.0` for new features, and `v0.2.0-rc.1` for a release candidate, which gets no `0.2` image tag. A tag that is already pushed should not be moved; fix forward with a new version.
 
 The version comes from the tag: the workflow builds with `-ldflags "-X github.com/THeuker/securetunnel/internal/version.Version=<tag>"`, and the Dockerfile does the same from its `VERSION` build argument. GitHub makes the image private on its first push; make it public under the repository's Packages settings, or log in to ghcr.io where it is pulled.
+
+From v0.1.20 on, the files and the image are signed: GitHub attests that this repository's release workflow built them, without a key of ours that could leak. To verify a download, use the [GitHub CLI](https://cli.github.com), signed in to any GitHub account:
+
+```powershell
+gh attestation verify st-v0.1.20-linux-amd64 --repo THeuker/securetunnel
+```
+
+```powershell
+gh attestation verify oci://ghcr.io/theuker/securetunnel:0.1.20 --repo THeuker/securetunnel
+```
+
+Add `--predicate-type https://spdx.dev/Document/v2.3` to check the signed list of components instead.
+
+### Vulnerability checks
+
+`.github/workflows/vulnerabilities.yml` runs `govulncheck` on the Go code, including Go's standard library, and `npm audit` on the packages in the console. It runs on every push, before every release, and daily on the latest release. GitHub mails a failed daily run to whoever last changed its schedule. The answer is a new release:
+
+- For a finding in the standard library, raise the Go version in `go.mod` (`toolchain`) and in the `Dockerfile`, with the new image digest. `go test ./internal/version` checks that they are the same.
+- For a dependency, update it with `go get` or `npm`, and rebuild the console after the latter.
+
+GitHub stops scheduled runs in a public repository after 60 days without activity, and mails you about that. Dependabot proposes updates of the Go dependencies, the build tools and the base image weekly.
+
+To run the check yourself:
+
+```powershell
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+```
 
 ### The web console
 

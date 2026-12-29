@@ -1,0 +1,21 @@
+# Proposes updates once a week, one pull request per kind. CI runs on each.
+# Go itself is not here: raise it in go.mod and the Dockerfile together, when
+# the vulnerability check asks for it. Nor is the console: its build is
+# committed, so an update also needs "npm run build".
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      go: { patterns: ["*"] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      actions: { patterns: ["*"] }
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: weekly }
+    ignore:
+      - dependency-name: golang
