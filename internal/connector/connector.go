@@ -353,12 +353,12 @@ func (c *Connector) loop(ctx context.Context, slot int) {
 			return
 		}
 		log.Warn("tunnel closed, reconnecting", "transport", last.Transport(), "uptime", time.Since(start).Round(time.Second))
-		if time.Since(start) > 30*time.Second {
+		if time.Since(start) > workedAfter {
 			backoff, lost = time.Second, time.Now()
 			continue
 		}
-		// A tunnel that drops right away (a revoked certificate, an edge
-		// restarting) backs off like a failed dial instead of spinning.
+		// A tunnel that drops right away (a revoked certificate) backs off
+		// like a failed dial instead of spinning.
 		if !sleep(ctx, backoff/2+rand.N(backoff/2+1)) {
 			return
 		}
@@ -367,6 +367,9 @@ func (c *Connector) loop(ctx context.Context, slot int) {
 }
 
 const (
+	// A tunnel that lasted for workedAfter was fine: an edge that turns a
+	// connector away does so at once.
+	workedAfter = 3 * time.Second
 	// An edge that restarts is back within returnsWithin. Until then the
 	// connector tries every returnRetry, so that services return with it.
 	returnsWithin = time.Minute

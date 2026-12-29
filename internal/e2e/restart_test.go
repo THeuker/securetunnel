@@ -375,10 +375,11 @@ func TestConnectorIsBackSoonAfterAnEdgeRestart(t *testing.T) {
 	target := slowApp(t)
 	v := newEnv(t, busyRoute(target), true)
 	v.runConnector("c1", "auto", target, v.edge.Addrs().QUIC, 0)
+	time.Sleep(3500 * time.Millisecond) // a tunnel that worked
 	a := v.edge.Addrs()
 	v.edge.Drain()
 	v.edge.Close()
-	time.Sleep(6 * time.Second)
+	time.Sleep(8 * time.Second)
 	e, err := edge.New(edge.Config{
 		Listen:      edge.Listen{HTTPS: a.HTTPS, QUIC: a.QUIC},
 		TLS:         edge.TLS{Mode: "files", CertFile: filepath.Join(v.dir, "server.crt"), KeyFile: filepath.Join(v.dir, "server.key")},
