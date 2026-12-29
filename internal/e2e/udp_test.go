@@ -36,27 +36,6 @@ func udpEcho(t *testing.T) string {
 	return pc.LocalAddr().String()
 }
 
-// freeUDPPort returns a port that is free for UDP and for TCP.
-func freeUDPPort(t *testing.T) int {
-	t.Helper()
-	for range 50 {
-		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		port := pc.LocalAddr().(*net.UDPAddr).Port
-		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		pc.Close()
-		if err == nil {
-			ln.Close()
-			return port
-		}
-		t.Logf("port %d is free for UDP only: %v", port, err)
-	}
-	t.Fatal("no port is free for both")
-	return 0
-}
-
 func udpDial(t *testing.T, addr string) net.Conn {
 	t.Helper()
 	c, err := net.Dial("udp", addr)
@@ -115,7 +94,7 @@ func TestUDPResources(t *testing.T) {
 	cp.mustCall("POST", "/v1/orgs", api.Organization{Slug: "acme"}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/sites", api.Site{Name: "home"}, nil, 201)
 	const path = "/v1/orgs/acme/resources"
-	echo, port := udpEcho(t), freeUDPPort(t)
+	echo, port := udpEcho(t), edgePort(t)
 	res := api.Resource{Name: "vpn", Type: "udp", Access: "public", ListenPort: port, Site: "home", Target: echo}
 	for name, change := range map[string]func(*api.Resource){
 		"sign-in":            func(r *api.Resource) { r.Access = "sso" },
@@ -166,7 +145,7 @@ func TestUDPResources(t *testing.T) {
 	res.AllowIPs = []string{"192.0.2.1"}
 	cp.mustCall("PUT", path+"/vpn", res, nil, 200)
 	eventually(t, "the address to be refused", func() bool { return !ask(c, []byte("x"), 300*time.Millisecond) })
-	res.AllowIPs, res.ListenPort = []string{"127.0.0.0/8"}, freeUDPPort(t)
+	res.AllowIPs, res.ListenPort = []string{"127.0.0.0/8"}, edgePort(t)
 	cp.mustCall("PUT", path+"/vpn", res, nil, 200)
 	c = udpDial(t, fmt.Sprintf("127.0.0.1:%d", res.ListenPort))
 	eventually(t, "the new port", func() bool { return ask(c, []byte("moved"), time.Second) })

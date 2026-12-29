@@ -234,9 +234,28 @@ func (s *Server) setupIdP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	was, err := s.store.ProviderIdentityProvider(r.Context())
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		storeErr(w, err, "identity provider")
+		return
+	}
 	if err := s.store.PutProviderIdentityProvider(r.Context(), in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if otherIdP(was, in) {
+		err := s.store.ForgetMFA(r.Context(), nil)
+		if err == nil && was.RequireMFA {
+			// The new one may not say who used MFA. Whoever has a setup
+			// link has the server, and can turn this on again.
+			if err = s.store.RequireMFA(r.Context(), nil, false); err == nil {
+				s.audit(r.Context(), "setup", "", "provider.idp.mfa", "", "not required: another identity provider")
+			}
+		}
+		if err != nil {
+			storeErr(w, err, "identity provider")
+			return
+		}
 	}
 	s.audit(r.Context(), "setup", "", "provider.idp.set", in.Issuer, "")
 	w.WriteHeader(http.StatusNoContent)

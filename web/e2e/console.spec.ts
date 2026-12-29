@@ -722,6 +722,31 @@ test('how it works opens from the menu, without what the provider runs', async (
   await expect(page.getByRole('region', { name: 'Getting started' })).toHaveCount(0)
 })
 
+test('multi-factor authentication can be required once you used it', async ({ page }) => {
+  await page.goto(as.staff + '/#/provider/sign-in')
+  const mfa = page.getByRole('region', { name: 'Multi-factor authentication' })
+  await expect(mfa).toContainText('Not required here.')
+  await mfa.getByRole('button', { name: 'Require it' }).click()
+  await expect(page.getByRole('alertdialog')).toContainText('API tokens keep working.')
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Require it' }).click()
+  await expect(mfa).toContainText('Required. Staff can only sign in')
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/mfa-staff.png', fullPage: true })
+  await mfa.getByRole('button', { name: 'Stop requiring it' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Stop requiring it' }).click()
+  await expect(mfa).toContainText('Not required here.')
+
+  // This admin's provider did not say how they signed in.
+  await page.goto(as.admin + '/#/orgs/acme/sign-in')
+  await expect(mfa).toContainText('first sign in with it yourself')
+  await expect(mfa).toContainText('did not say whether you used it')
+  await expect(mfa.getByRole('button')).toHaveCount(0)
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/mfa-admin.png', fullPage: true })
+  // A viewer sees the state and nothing to do.
+  await page.goto(as.viewer + '/#/orgs/acme/sign-in')
+  await expect(mfa).toContainText('Not required here.')
+  await expect(mfa).not.toContainText('sign in with it yourself')
+})
+
 test('staff let an organization use staff sign-in, and take it back', async ({ page }) => {
   await page.goto(as.staff + '/#/orgs/globex/sign-in')
   await page.getByRole('button', { name: 'Use staff sign-in' }).click()

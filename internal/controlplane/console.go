@@ -133,7 +133,7 @@ func (s *Server) startConsoleLogin(w http.ResponseWriter, r *http.Request, prov 
 	}
 	http.SetCookie(w, &http.Cookie{Name: consoleLoginCookie, Value: browser, Path: "/callback", MaxAge: int(stateLifetime / time.Second),
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
-	http.Redirect(w, r, prov.AuthCodeURL(s.consoleCallbackURL(), state, l.Nonce, challenge, !l.Again.IsZero()), http.StatusFound)
+	http.Redirect(w, r, prov.AuthCodeURL(s.consoleCallbackURL(), state, l.Nonce, challenge, oidc.Ask{Again: !l.Again.IsZero(), Methods: true}), http.StatusFound)
 }
 
 // consoleOrgLogin is where the sign-in page's organization form goes. The
@@ -215,7 +215,7 @@ func (s *Server) consoleCallback(w http.ResponseWriter, r *http.Request) {
 		}
 		http.SetCookie(w, &http.Cookie{Name: setupCookie, Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 		s.audit(ctx, adminActor(a).Label, "", "admin.login", a.Email, a.Role)
-		s.startAdminSession(w, r, a)
+		s.startAdminSession(w, r, a, howSignedIn(claims))
 		return
 	}
 	if l.OrgID != "" {
@@ -243,6 +243,9 @@ func (s *Server) consoleCallback(w http.ResponseWriter, r *http.Request) {
 				s.setAgain(w, org, id, l.Again)
 			}
 		}
+	}
+	if s.refuseWithoutMFA(ctx, w, l.OrgID, claims) {
+		return
 	}
 	a, err := s.store.AdminSignIn(ctx, l.OrgID, claims.Subject, claims.Email, claims.Name)
 	if err != nil {
@@ -273,11 +276,11 @@ func (s *Server) consoleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, back.String(), http.StatusFound)
 		return
 	}
-	s.startAdminSession(w, r, a)
+	s.startAdminSession(w, r, a, howSignedIn(claims))
 }
 
-func (s *Server) startAdminSession(w http.ResponseWriter, r *http.Request, a api.Admin) {
-	tok, exp, err := s.store.CreateAdminSession(r.Context(), a.ID, s.cfg.SessionLifetime)
+func (s *Server) startAdminSession(w http.ResponseWriter, r *http.Request, a api.Admin, how store.SignIn) {
+	tok, exp, err := s.store.CreateAdminSession(r.Context(), a.ID, how, s.cfg.SessionLifetime)
 	if err != nil {
 		consolePage(w, http.StatusInternalServerError, "Error", "Could not start a session.")
 		return

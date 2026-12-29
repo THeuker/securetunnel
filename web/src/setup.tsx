@@ -379,7 +379,7 @@ function Instructions({ kind, uris }: { kind: ProviderKind; uris: string[] }) {
             )}
             <li>On the Overview page, copy the Application (client) ID and the Directory (tenant) ID.</li>
             <li>Under Certificates &amp; secrets, create a client secret and copy its Value, not its Secret ID. Entra shows it only once.</li>
-            <li>Under Token configuration, add the optional claim “email” to the ID token.</li>
+            <li>Under Token configuration, add the optional claims “email” and “amr” to the ID token. The second one tells whether you used multi-factor authentication.</li>
             <li>Optional: under Enterprise applications, open the same app, set Assignment required to Yes, and assign who may sign in.</li>
           </>
         )}

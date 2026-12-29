@@ -55,8 +55,8 @@ func (s *Store) IdentityProvider(ctx context.Context, orgID string) (api.Identit
 	var p api.IdentityProvider
 	var scopes string
 	var created int64
-	err := s.db.QueryRowContext(ctx, "SELECT issuer, client_id, client_secret, scopes, groups_claim, created_at, secret_expires FROM identity_providers WHERE org_id = ?", orgID).
-		Scan(&p.Issuer, &p.ClientID, &p.ClientSecret, &scopes, &p.GroupsClaim, &created, &p.SecretExpires)
+	err := s.db.QueryRowContext(ctx, "SELECT issuer, client_id, client_secret, scopes, groups_claim, created_at, secret_expires, require_mfa FROM identity_providers WHERE org_id = ?", orgID).
+		Scan(&p.Issuer, &p.ClientID, &p.ClientSecret, &scopes, &p.GroupsClaim, &created, &p.SecretExpires, &p.RequireMFA)
 	p.Scopes, p.CreatedAt, p.SecretSet = strings.Fields(scopes), unix(created), p.ClientSecret != ""
 	return p, mapErr(err)
 }

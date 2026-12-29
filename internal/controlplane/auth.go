@@ -156,7 +156,7 @@ func (s *Server) startLogin(w http.ResponseWriter, r *http.Request, prov *oidc.P
 	}
 	http.SetCookie(w, &http.Cookie{Name: loginCookie, Value: browser, Path: "/auth/callback", MaxAge: int(stateLifetime / time.Second),
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
-	http.Redirect(w, r, prov.AuthCodeURL(s.callbackURL(), state, nonce, challenge, !ls.Again.IsZero()), http.StatusFound)
+	http.Redirect(w, r, prov.AuthCodeURL(s.callbackURL(), state, nonce, challenge, oidc.Ask{Again: !ls.Again.IsZero()}), http.StatusFound)
 }
 
 func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {

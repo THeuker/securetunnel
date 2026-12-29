@@ -537,7 +537,7 @@ func eventually2(t *testing.T, wait time.Duration, what string, f func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-// edgePort is free for TCP and for UDP: tunnels use both.
+// edgePort is free for TCP and for UDP: tunnels use both, and so do some tests.
 func edgePort(t *testing.T) int {
 	t.Helper()
 	// Windows hands out ports of one kind in a row, and may have set aside a

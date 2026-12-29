@@ -28,6 +28,7 @@ type User struct {
 	EmailVerified bool
 	Name          string
 	Groups        []string
+	Methods       []string // the amr claim; none leaves it out
 }
 
 // IdP is a running fake provider.
@@ -190,6 +191,9 @@ func (p *IdP) token(w http.ResponseWriter, r *http.Request) {
 		"iss": p.Issuer, "aud": p.ClientID, "sub": g.user.Subject, "iat": now, "exp": now + 300,
 		"nonce": g.nonce, "email": g.user.Email, "email_verified": g.user.EmailVerified,
 		"name": g.user.Name, "groups": g.user.Groups,
+	}
+	if len(g.user.Methods) > 0 {
+		claims["amr"] = g.user.Methods
 	}
 	p.mu.Lock()
 	if p.authTime {

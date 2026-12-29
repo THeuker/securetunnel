@@ -173,7 +173,7 @@ In Entra, the OIDC application is an app registration. Registering one also crea
    - Redirect URI: platform Web, `https://console.example.com/callback`. It must match `console_url` in `server.yaml`.
 2. On the Overview page, copy the Application (client) ID and the Directory (tenant) ID. The issuer is `https://login.microsoftonline.com/<tenant-id>/v2.0`.
 3. Under Certificates & secrets, create a client secret and copy its Value, not its Secret ID. Entra shows it only once.
-4. Under Token configuration, add the optional claim `email` to the ID token. Without it, Entra does not always send the address that `/v1/admins` matches on.
+4. Under Token configuration, add the optional claims `email` and `amr` to the ID token. Without `email`, Entra does not always send the address that `/v1/admins` matches on. `amr` says whether someone used multi-factor authentication, for [requiring it](#require-multi-factor-authentication).
 5. Optional: under Enterprise applications, open the same app, set Assignment required to Yes, and assign only your staff.
 
 The default `User.Read` permission is enough. A client secret expires after 24 months at most: note the date, and when it nears, create a new secret and save it with the same `sta PUT` command, or on the console's Staff sign-in page.
@@ -193,6 +193,23 @@ Getting in takes both checks:
 | No | Either | Refused by the identity provider |
 
 To remove someone, delete them under Staff, which ends their sessions, and remove their assignment in the identity provider.
+
+### Require multi-factor authentication
+
+Your identity provider does the multi-factor authentication (MFA). From 0.1.21 on, SecureTunnel can also refuse staff who signed in to the console without it, so that a gap in the settings there does not open the console. It goes by the `amr` claim in the ID token, which must contain `mfa`:
+
+| Identity provider | What to set up |
+|---|---|
+| Microsoft Entra ID | In your app registration, under Token configuration, add the optional claim `amr` to the ID token |
+| Google | Under Google Auth Platform, Settings, Advanced settings, turn on Authentication strength claims. Google does this only for published and verified apps, and may still leave the claim out |
+| Keycloak | Add the mapper Authentication Method Reference (AMR) to the client. In the sign-in flow, set the authenticator reference of the second step, such as OTP, to `mfa` |
+| Others | The claim `amr` in the ID token, with `mfa` in it |
+
+Then sign out of the console, sign in with MFA, and choose **Require it** under Provider, Staff sign-in. That is only possible after a sign-in with MFA, so you cannot lock everyone out. It signs out staff who came in without it, and ends sign-ins with `st admin login` and other personal tokens. API tokens keep working: give them no more than they need, and an end date.
+
+If staff cannot sign in any more, for example because the claim was removed, make a link with `st server setup-link` ([Quick setup](#quick-setup)). It lets you in without MFA; after that, turn the requirement off or fix the claim.
+
+A customer's admins can do the same on their organization's Sign-in page, and you can do it for them: check first that their identity provider sends the claim. It covers the console only. For people who open services, require MFA at the identity provider, in Entra with Conditional Access.
 
 ## 6. A first customer
 
@@ -492,6 +509,7 @@ The database schema only migrates forward. To go back to an older release, resto
 | A notification channel failed | Its last error is under Notifications. Teams: the workflow was deleted or turned off. Organization channels refuse private addresses and redirects |
 | A connector Rejected the latest | The reason is in the console; usually a target outside its allowlist or a bad address |
 | Staff cannot sign in | Make a link with `st server setup-link` ([Quick setup](#quick-setup)) and enter the identity provider's settings again |
+| "Multi-factor authentication needed" | The page says whether the identity provider reported a sign-in without MFA, or nothing at all: then its `amr` claim is missing. See [Require multi-factor authentication](#require-multi-factor-authentication) |
 | Sign-in loops or fails | The redirect URI at the identity provider, and `auth_url` / `console_url` matching DNS |
 
 Run with `-debug` for more detail: add it to `command` in `docker-compose.yml`.
@@ -502,6 +520,7 @@ Run with `-debug` for more detail: add it to `command` in `docker-compose.yml`.
 - [ ] 443/tcp, 443/udp, 80/tcp and 9443/tcp are open
 - [ ] Real Let's Encrypt certificates (staging `ca:` removed)
 - [ ] Staff sign in through your identity provider; `bootstrap-admin` token deleted
+- [ ] Multi-factor authentication required for staff
 - [ ] At least one organization, site, connector and resource working end to end
 - [ ] Every edge and connector shows Up to date
 - [ ] Daily backups, copied off the VPS encrypted; one restore tried

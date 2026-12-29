@@ -248,6 +248,36 @@ func testBrowserSetup(t *testing.T, typ string) {
 				t.Errorf("%s is not in the audit log", a)
 			}
 		}
+
+		// A link also gets in when MFA is required and the provider does
+		// not report it.
+		olga := oidctest.User{Subject: "own-2", Email: "owner@msp.test", EmailVerified: true, Methods: []string{"mfa"}}
+		mc, _, _ := consoleLogin(t, s, s.edgeAddr(), olga, "")
+		mc.want("PUT", staffMFA, api.RequireMFA{Required: true}, 200)
+		olga.Methods = nil
+		if _, code, _ := consoleLogin(t, s, s.edgeAddr(), olga, ""); code != 403 {
+			t.Fatalf("sign-in without MFA: %d", code)
+		}
+		r = newSetupBrowser(t, s)
+		r.open()
+		r.want("PUT", "/setup/api/identity-provider", s.provider(), 204)
+		if out := r.login(olga); !strings.Contains(out, signedInPage) {
+			t.Fatalf("recovery without MFA: %.200s", out)
+		}
+		rc = &consoleClient{t: t, b: r.b, url: s.consoleURL}
+		if got := rc.want("GET", "/v1/provider/identity-provider", nil, 200); !strings.Contains(got, `"require_mfa":true`) {
+			t.Fatalf("the link turned it off: %s", got)
+		}
+		// Another registration there starts without it.
+		other := s.provider()
+		other.ClientID = "another"
+		r = newSetupBrowser(t, s)
+		r.open()
+		r.want("PUT", "/setup/api/identity-provider", other, 204)
+		if got := rc.want("GET", "/v1/provider/identity-provider", nil, 200); strings.Contains(got, "require_mfa") {
+			t.Fatalf("still required with another registration: %s", got)
+		}
+		r.want("PUT", "/setup/api/identity-provider", s.provider(), 204)
 	})
 }
 
@@ -373,6 +403,10 @@ func TestUpgradeFromV015(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
+		"ALTER TABLE identity_providers DROP COLUMN require_mfa",
+		"ALTER TABLE provider_identity_provider DROP COLUMN require_mfa",
+		"ALTER TABLE admin_sessions DROP COLUMN amr",
+		"ALTER TABLE admin_sessions DROP COLUMN mfa",
 		"ALTER TABLE edges DROP COLUMN address",
 		"ALTER TABLE edges DROP COLUMN no_certs",
 		"ALTER TABLE enrollment_tokens DROP COLUMN address",

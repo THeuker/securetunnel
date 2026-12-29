@@ -76,7 +76,7 @@ func TestConsolePreview(t *testing.T) {
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "ssh", Type: "tcp", Hostname: "ssh.acme.test", Site: "office", Target: "10.0.0.22:22", AllowGroups: []string{"ops"}}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "backup", Type: "tcp", Access: "public", ListenPort: freePort(t), Site: "office", Target: "10.0.0.30:873", AllowIPs: []string{"198.51.100.7"}}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/globex/resources", api.Resource{Name: "erp", Hostname: "erp.globex.test", Site: "hq", Target: target}, nil, 201)
-	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "vpn", Type: "udp", Access: "public", ListenPort: freeUDPPort(t), Site: "home", Target: udpEcho(t)}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "vpn", Type: "udp", Access: "public", ListenPort: edgePort(t), Site: "home", Target: udpEcho(t)}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "menu", Hostname: "menu.acme.test", Site: "home", Target: target, PIN: "2468 1357"}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "partners", Hostname: "partners.acme.test", Site: "home", Target: target, AllowGuests: []string{"ada@supplier.test"}}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/domains", api.Domain{Name: "example.com"}, nil, 201)
@@ -122,7 +122,7 @@ func TestConsolePreview(t *testing.T) {
 		user oidctest.User
 		org  string
 	}{
-		{oidctest.User{Subject: "s-1", Email: "sam@msp.test", EmailVerified: true, Name: "Sam"}, ""},
+		{oidctest.User{Subject: "s-1", Email: "sam@msp.test", EmailVerified: true, Name: "Sam", Methods: []string{"pwd", "mfa"}}, ""},
 		{oidctest.User{Subject: "a-1", Email: "ana@acme.test", EmailVerified: true, Name: "Ana"}, "acme"},
 		{oidctest.User{Subject: "l-1", Email: "li@acme.test", EmailVerified: true, Name: "Li"}, "acme"},
 	}

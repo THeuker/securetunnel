@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { IdentityProvider } from '@/api/types.gen'
 import type { Scope } from '@/App'
 import { Confirm, CopyButton, EmptyState, FormPanel, Loadable, Mono, PageHeader, TextField, When } from '@/components/common'
+import { MFASection } from '@/components/mfa'
 import { Button } from '@/components/ui/button'
 import { api, can, isStaff, list, useChange, useGet } from '@/lib/api'
 import { useSession } from '@/lib/session'
@@ -163,6 +164,7 @@ function IdentityProviderPage({ path, title, description, missing, uris }: { pat
                 )}
               </section>
             )}
+            {p && !p.staff && !editing && <MFASection path={path} idp={p} />}
             {register}
           </>
         )}
