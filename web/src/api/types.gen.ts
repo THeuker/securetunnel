@@ -88,6 +88,21 @@ export interface Domain {
   created_at?: string
 }
 
+export interface DomainDNS {
+  proven: boolean
+  edge?: string[]
+  wildcard: HostDNS
+  hosts: HostDNS[]
+}
+
+export interface HostDNS {
+  hostname: string
+  resource?: string
+  state: string
+  found?: string[]
+  certificate: boolean
+}
+
 export interface Policy {
   name: string
   org?: string
@@ -241,6 +256,7 @@ export interface Settings {
   console_redirect_uri?: string
   server?: string
   default_domain?: string
+  edge_host?: string
   any_hostname?: boolean
   version?: string
   email?: boolean

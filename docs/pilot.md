@@ -70,7 +70,7 @@ Point these at the VPS (A records, plus AAAA records if it has IPv6):
 | `console.example.com` | The web console (`console_url`) |
 | `*.tunnel.example.com` | Resource hostnames under `default_domain`, such as `app.acme.tunnel.example.com` |
 
-One wildcard record covers every organization: `*.tunnel.example.com` also matches `app.acme.tunnel.example.com`. Customers who bring their own domain later add a CNAME to `edge.example.com` and a TXT record to verify it. Check each name with `dig +short` before you go on, because Let's Encrypt needs them.
+One wildcard record covers every organization: `*.tunnel.example.com` also matches `app.acme.tunnel.example.com`. Customers can bring [their own domain](#a-customers-own-domain) later. Check each name with `dig +short` before you go on, because Let's Encrypt needs them.
 
 ## 2. Firewall
 
@@ -205,6 +205,22 @@ In the console:
    - or with `st`: on Linux, install the binary from the GitHub release (check it against `SHA256SUMS`), enroll it, and run it as a service with `deploy/systemd/securetunnel-connector.service`. On Windows or a Mac, enroll it the same way and run `st connector -state-dir DIR`.
 4. Say what to publish, where it is in that network, and who can open it; see [Who can open a service](#who-can-open-a-service). The first part of its public address follows the name you give it; choose the domain next to it, either the included one, as in `app.acme.tunnel.example.com`, or one you verified under **Domains**. You can change the name and the address later. The page then checks through the connector whether it answers. If not, it says why, and fixes a wrong protocol or a self-signed certificate with one click.
 5. On the Edges page and under Sites and connectors, the Config column should say Up to date. Behind means an edge or connector has not picked up the latest change; Rejected the latest shows why it refused it.
+
+### A customer's own domain
+
+Without this, services use the included names, such as `app.acme.tunnel.example.com`. For names such as `app.apps.acme.com`, add `apps.acme.com` under **Domains**. The page shows two records to create at the customer's DNS provider:
+
+| Type | Name | Value | For |
+| --- | --- | --- | --- |
+| TXT | `_securetunnel-challenge.apps.acme.com` | As shown on the page | Proves that the domain is theirs. It may go once the domain is verified |
+| CNAME | `*.apps.acme.com` | `edge.example.com` | Leads every name under it to the edge. Keep it; without it, nothing under the domain opens |
+
+The page checks both every few seconds while it is open, verifies the domain as soon as the TXT record is there, and says where a name leads if that is not the edge. Good to know:
+
+- The names must lead straight to the edge. At Cloudflare, set the record to **DNS only** (the gray cloud).
+- `*.apps.acme.com` does not include `apps.acme.com` itself. If a service uses that name, it needs a record of its own. Many providers refuse a CNAME on a domain itself, such as `acme.com`; use an A record to the edge's address there, plus an AAAA record if it has IPv6.
+- A CAA record on the domain must allow `letsencrypt.org`.
+- The edge gets a certificate for each name once it leads there, usually within a minute. If a name was published long before its DNS record existed, open the Domains page: it has the control plane's own edge try again, at once or after a few minutes.
 
 ### Who can open a service
 

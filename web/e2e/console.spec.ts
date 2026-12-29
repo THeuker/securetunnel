@@ -346,6 +346,59 @@ for (const [name, start] of [
   })
 }
 
+test('a domain says which DNS records it needs, and when they work', async ({ page }) => {
+  await page.goto(`${as.admin}/#/orgs/acme/domains`)
+  const fine = page.getByRole('region', { name: 'acme-apps.example' })
+  await expect(fine).toContainText('Ready. Choose it when you publish or edit a service.')
+  await expect(fine).toContainText('Every address under acme-apps.example leads here. Keep this record.')
+  const card = page.getByRole('region', { name: 'example.com', exact: true })
+  await expect(card).toContainText('Not ready yet')
+  await expect(card).toContainText('_securetunnel-challenge.example.com')
+  await expect(card).toContainText('*.example.com')
+  await expect(card).toContainText('Add this record too, and keep it.')
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/domains.png', fullPage: true })
+
+  // What DNS can say, one after the other.
+  let dns: object = {}
+  await page.route('**/domains/acme-apps.example/dns', (r) => r.fulfill({ json: dns }))
+  const wild = { hostname: '*.acme-apps.example', state: 'ok', certificate: false }
+  dns = { proven: true, edge: ['203.0.113.7'], wildcard: { ...wild, state: 'elsewhere', found: ['198.51.100.9'] }, hosts: [{ hostname: 'a.acme-apps.example', state: 'elsewhere', found: ['198.51.100.9'], certificate: false }] }
+  await page.reload()
+  await expect(fine).toContainText('leads to 198.51.100.9 instead of 203.0.113.7')
+  await expect(fine.getByRole('listitem')).toHaveCount(2)
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/domains-elsewhere.png', fullPage: true })
+  dns = { proven: true, edge: ['203.0.113.7'], wildcard: wild, hosts: [{ hostname: 'acme-apps.example', state: 'missing', certificate: false }, { hostname: 'b.acme-apps.example', state: 'ok', certificate: false }] }
+  await fine.getByRole('button', { name: /Check the DNS records/ }).click()
+  await expect(fine).toContainText('use an A record to 203.0.113.7')
+  await expect(fine).toContainText('Its certificate is on its way')
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/domains-host.png', fullPage: true })
+
+  // The record appears: verified without a click.
+  let verified = 0
+  await page.route('**/domains/example.com/verify', (r) => (verified++, r.fulfill({ json: {} })))
+  await page.route('**/domains/example.com/dns', (r) => r.fulfill({ json: { proven: true, edge: ['203.0.113.7'], wildcard: { hostname: '*.example.com', state: 'missing', certificate: false }, hosts: [] } }))
+  await card.getByRole('button', { name: /Check the DNS records/ }).click()
+  await expect.poll(() => verified).toBe(1)
+})
+
+test('publishing under a domain that does not lead here says so', async ({ page }) => {
+  await page.route('**/resources/wiki/check', (r) => r.fulfill({ json: { result: 'ok' } }))
+  await page.route('**/domains/acme-apps.example/dns', (r) =>
+    r.fulfill({ json: { proven: true, edge: ['203.0.113.7'], wildcard: { hostname: '*.acme-apps.example', state: 'missing', certificate: false }, hosts: [{ hostname: 'e2e-lost.acme-apps.example', state: 'missing', certificate: false }] } }),
+  )
+  await page.route('**/resources/e2e-lost/check', (r) => r.fulfill({ json: { result: 'ok' } }))
+  await page.goto(`${as.admin}/#/orgs/acme/publish`)
+  await page.getByLabel('Address inside your network').fill('10.0.0.51')
+  await page.getByLabel('Name', { exact: true }).fill('E2E Lost')
+  await page.getByLabel('Domain').click()
+  await page.getByRole('option', { name: 'acme-apps.example' }).click()
+  await page.getByRole('button', { name: 'Publish', exact: true }).click()
+  const check = page.getByRole('region', { name: 'Is E2E Lost working?' })
+  await expect(check).toContainText('E2E Lost answers, but its public address does not work yet')
+  await expect(check).toContainText('*.acme-apps.example')
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/published-lost.png', fullPage: true })
+})
+
 test('a resource is edited in place, and its label can change', async ({ page }) => {
   await page.goto(`${as.admin}/#/orgs/acme/publish`)
   await page.getByLabel('Address inside your network').fill('10.0.0.50')

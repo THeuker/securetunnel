@@ -264,6 +264,8 @@ type Settings struct {
 	ConsoleRedirectURI string `json:"console_redirect_uri,omitempty"` // admin sign-in
 	Server             string `json:"server,omitempty"`               // for enroll commands
 	DefaultDomain      string `json:"default_domain,omitempty"`
+	// EdgeHost is the name or address that customers' own domains point at.
+	EdgeHost string `json:"edge_host,omitempty"`
 	// AnyHostname says that hostnames need no verified domain.
 	AnyHostname bool `json:"any_hostname,omitempty"`
 	// Version is the control plane's, so the console can name the matching
@@ -379,6 +381,36 @@ type Domain struct {
 	TXTName   string    `json:"txt_name,omitempty"`
 	TXTValue  string    `json:"txt_value,omitempty"`
 	CreatedAt time.Time `json:"created_at,omitzero"`
+}
+
+// What DNS has for a name that should lead to the edge.
+const (
+	DNSOK        = "ok"
+	DNSMissing   = "missing"   // no address
+	DNSElsewhere = "elsewhere" // an address that is not the edge's
+	DNSUnknown   = "unknown"   // it could not be looked up
+)
+
+// DomainDNS is what DNS has for a domain now.
+type DomainDNS struct {
+	// Proven says that the TXT record is there, or was when it was verified.
+	Proven bool `json:"proven"`
+	// Edge is where the edge is: the addresses that names must lead to.
+	Edge []string `json:"edge,omitempty"`
+	// Wildcard is about any name under the domain, Hosts about those that
+	// resources use.
+	Wildcard HostDNS   `json:"wildcard"`
+	Hosts    []HostDNS `json:"hosts"`
+}
+
+// HostDNS is where one hostname leads.
+type HostDNS struct {
+	Hostname string   `json:"hostname"`
+	Resource string   `json:"resource,omitempty"`
+	State    string   `json:"state"`           // one of the DNS constants
+	Found    []string `json:"found,omitempty"` // addresses that are not the edge's
+	// Certificate says that the edge in the control plane has one for it.
+	Certificate bool `json:"certificate"`
 }
 
 // Policy is an organization's Cedar policy document (one or more

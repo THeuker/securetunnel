@@ -52,17 +52,18 @@ type Edge struct {
 	browserTLS   *tls.Config
 	tunnelTLS    *tls.Config
 	magic        *certmagic.Config
+	magicCache   *certmagic.Cache
 
 	mu          sync.RWMutex
 	started     bool
-	ctx         context.Context       // from Start, for TCP routes and ACME
-	routes      map[string]*httpRoute // by hostname
-	tcp         map[string]*portRoute // routes with a TCP or UDP port, by route key
-	pending     []Route               // routes to apply when Start runs
-	revoked     map[string]bool       // hex serials
-	version     int64                 // last applied control plane config
-	managed     map[string]bool       // hostnames handed to ACME
-	authURL     string                // login host base URL, from the control plane
+	ctx         context.Context         // from Start, for TCP routes and ACME
+	routes      map[string]*httpRoute   // by hostname
+	tcp         map[string]*portRoute   // routes with a TCP or UDP port, by route key
+	pending     []Route                 // routes to apply when Start runs
+	revoked     map[string]bool         // hex serials
+	version     int64                   // last applied control plane config
+	managed     map[string]*managedHost // hostnames handed to ACME
+	authURL     string                  // login host base URL, from the control plane
 	authHost    string
 	consoleHost string                    // admin console, also served by the control plane
 	sessRevoked map[string]bool           // revoked session IDs
@@ -100,7 +101,7 @@ func New(cfg Config, log *slog.Logger) (*Edge, error) {
 	e := &Edge{
 		cfg: cfg, log: log, reg: newRegistry(),
 		routes: map[string]*httpRoute{}, tcp: map[string]*portRoute{},
-		revoked: map[string]bool{}, managed: map[string]bool{}, version: -1,
+		revoked: map[string]bool{}, managed: map[string]*managedHost{}, version: -1,
 		sessRevoked: map[string]bool{}, idKeys: map[string]identityKey{},
 		streams: map[*stream]struct{}{}, pending: cfg.Routes,
 	}
@@ -151,7 +152,7 @@ func New(cfg Config, log *slog.Logger) (*Edge, error) {
 		cache := certmagic.NewCache(certmagic.CacheOptions{
 			GetConfigForCert: func(certmagic.Certificate) (*certmagic.Config, error) { return e.magic, nil },
 		})
-		e.magic = certmagic.New(cache, certmagic.Default)
+		e.magic, e.magicCache = certmagic.New(cache, certmagic.Default), cache
 		e.addCloser(func() error { cache.Stop(); return nil })
 		e.browserTLS = e.magic.TLSConfig()
 		e.browserTLS.MinVersion = tls.VersionTLS12
@@ -293,17 +294,14 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 	e.authURL, e.authHost, e.consoleHost = cfg.AuthURL, authHost, consoleHost
 	var manage []string
 	for _, h := range []string{authHost, consoleHost} {
-		if e.magic != nil && h != "" && !e.managed[h] {
-			e.managed[h] = true
+		if e.magic != nil && h != "" && e.managed[h] == nil {
 			manage = append(manage, h)
 		}
 	}
 	ctx := e.ctx
 	e.mu.Unlock()
-	if len(manage) > 0 && ctx != nil {
-		if err := e.magic.ManageAsync(ctx, manage); err != nil {
-			e.log.Error("acme", "hosts", manage, "err", err)
-		}
+	if ctx != nil {
+		e.manage(ctx, manage)
 	}
 	if err := e.setRoutes(routes, false); err != nil {
 		e.log.Error("apply routes", "err", err)
@@ -367,8 +365,7 @@ func (e *Edge) setRoutes(routes []Route, strict bool) error {
 			} else {
 				httpRoutes[r.Hostname] = e.newHTTPRoute(r)
 			}
-			if e.magic != nil && !e.managed[r.Hostname] {
-				e.managed[r.Hostname] = true
+			if e.magic != nil && e.managed[r.Hostname] == nil {
 				newHosts = append(newHosts, r.Hostname)
 			}
 		case r.Type == "tcp", r.Type == "udp":
@@ -407,11 +404,7 @@ func (e *Edge) setRoutes(routes []Route, strict bool) error {
 			errs = append(errs, err)
 		}
 	}
-	if len(newHosts) > 0 {
-		if err := e.magic.ManageAsync(ctx, newHosts); err != nil {
-			e.log.Error("acme", "hosts", newHosts, "err", err)
-		}
-	}
+	e.manage(ctx, newHosts)
 	if strict {
 		return errors.Join(errs...)
 	}

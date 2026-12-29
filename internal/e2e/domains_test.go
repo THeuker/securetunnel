@@ -50,6 +50,54 @@ func TestDomainVerification(t *testing.T) {
 		res("acme", "a6", "evilacme.example.com", 403) // a suffix, not a subdomain
 	})
 
+	t.Run("where it leads", func(t *testing.T) {
+		look := func(name string) (out api.DomainDNS) {
+			t.Helper()
+			cp.mustCall("GET", "/v1/orgs/acme/domains/"+name+"/dns", nil, &out, 200)
+			return out
+		}
+		states := func(d api.DomainDNS) string {
+			s := d.Wildcard.State
+			for _, h := range d.Hosts {
+				s += " " + h.Resource + ":" + h.State
+			}
+			return s
+		}
+		d := look("acme.example.com")
+		if !d.Proven || len(d.Edge) != 1 || d.Edge[0] != "127.0.0.1" || d.Wildcard.Hostname != "*.acme.example.com" || states(d) != "missing a4:missing a5:missing" {
+			t.Errorf("nothing in DNS: %+v", d)
+		}
+		cp.dns.point("portal.acme.example.com", "127.0.0.1")
+		if d = look("acme.example.com"); states(d) != "missing a4:missing a5:ok" || !d.Hosts[1].Certificate {
+			t.Errorf("one name: %+v", d)
+		}
+		cp.dns.point("*.acme.example.com", "203.0.113.9")
+		if d = look("acme.example.com"); states(d) != "elsewhere a4:missing a5:ok" || len(d.Wildcard.Found) != 1 || d.Wildcard.Found[0] != "203.0.113.9" {
+			t.Errorf("elsewhere: %+v", d)
+		}
+		cp.dns.point("*.acme.example.com", "127.0.0.1")
+		if d = look("acme.example.com"); states(d) != "ok a4:missing a5:ok" { // a wildcard leaves out the domain itself
+			t.Errorf("wildcard: %+v", d)
+		}
+		cp.dns.point("localhost", "broken")
+		if d = look("acme.example.com"); states(d) != "unknown a4:unknown a5:unknown" {
+			t.Errorf("edge not found: %+v", d)
+		}
+		cp.dns.point("localhost", "127.0.0.1")
+
+		var fresh api.Domain
+		cp.mustCall("POST", "/v1/orgs/acme/domains", api.Domain{Name: "fresh.example.org"}, &fresh, 201)
+		if look(fresh.Name).Proven {
+			t.Error("proven without a record")
+		}
+		cp.dns.set(fresh.TXTName, fresh.TXTValue)
+		if !look(fresh.Name).Proven {
+			t.Error("the record is not seen")
+		}
+		cp.mustCall("DELETE", "/v1/orgs/acme/domains/"+fresh.Name, nil, nil, 204)
+		cp.mustCall("GET", "/v1/orgs/globex/domains/acme.example.com/dns", nil, nil, 404)
+	})
+
 	t.Run("no overlapping domains across organizations", func(t *testing.T) {
 		for _, name := range []string{"acme.example.com", "app.acme.example.com", "example.com"} {
 			var d api.Domain

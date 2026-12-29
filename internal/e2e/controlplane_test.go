@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,6 +42,31 @@ type cpEnv struct {
 type fakeDNS struct {
 	mu  sync.Mutex
 	txt map[string][]string
+	ips map[string]string // "*.name" is a wildcard record
+}
+
+func (f *fakeDNS) point(name, ip string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ips[name] = ip
+}
+
+func (f *fakeDNS) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	host = strings.TrimSuffix(host, ".")
+	for name := host; ; {
+		if ip := f.ips[name]; ip == "broken" {
+			return nil, &net.DNSError{Err: "server misbehaving", Name: host}
+		} else if ip != "" {
+			return []netip.Addr{netip.MustParseAddr(ip)}, nil
+		}
+		_, parent, ok := strings.Cut(strings.TrimPrefix(name, "*."), ".")
+		if !ok {
+			return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+		}
+		name = "*." + parent
+	}
 }
 
 func (f *fakeDNS) set(name string, values ...string) {
@@ -88,7 +114,7 @@ func newCPFull(t *testing.T, embeddedEdge bool, sso *ssoOpts, configure func(*co
 		EdgeAddress: "localhost:1", // tests point connectors at the real port
 		// Test hostnames are <name>.<org>.test.
 		DefaultDomain: "test",
-		Resolver:      &fakeDNS{txt: map[string][]string{}},
+		Resolver:      &fakeDNS{txt: map[string][]string{}, ips: map[string]string{"localhost": "127.0.0.1"}},
 	}
 	edgeHTTPS := "127.0.0.1:0"
 	var trusted []string

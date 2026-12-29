@@ -4,6 +4,7 @@ import { CircleCheck, ExternalLink, Loader2, TriangleAlert } from 'lucide-react'
 import type { Resource, ResourceCheck } from '@/api/types.gen'
 import type { Scope } from '@/App'
 import { ActionError, CopyButton, Mono } from '@/components/common'
+import { AddressNotice, useAddress } from '@/components/domain-dns'
 import { Button } from '@/components/ui/button'
 import { describeAccess } from '@/lib/access'
 import { labelOf } from '@/lib/services'
@@ -77,19 +78,21 @@ export function ServiceCheck({ scope, resource: r, onEdit, onChanged }: { scope:
   })
   const fix = useChange((change: Partial<Resource>) => api<Resource>('PUT', path, { ...r, ...change }), [`${scope.base}/resources`])
   const c = q.data
+  const address = useAddress(scope, r)
   const waiting = q.isPending || (c?.result === 'pending' && q.dataUpdatedAt - since < 20_000)
   const bad = !waiting && !!c && !SETTLED.includes(c.result)
   const a = bad ? advice(r, c) : null
   const { who, from } = describeAccess(r)
+  const lost = !waiting && !bad && !q.isError && address.problem
   const tcp = r.type === 'tcp'
   const port = r.target.slice(r.target.lastIndexOf(':') + 1)
   const commands = !tcp || !r.hostname ? [] : port === '22' ? [`ssh -o ProxyCommand="st access tcp %h" USER@${r.hostname}`] : [`st access tcp ${r.hostname} -listen 127.0.0.1:1${port.padStart(4, '0').slice(-4)}`]
   return (
     <section aria-label={`Is ${labelOf(r)} working?`} className="rounded-lg border bg-card p-5">
       <div role="status" className="flex items-start gap-3">
-        {waiting ? <Loader2 aria-hidden className="mt-0.5 size-5 shrink-0 animate-spin text-muted-foreground" /> : a || q.isError ? <TriangleAlert aria-hidden className="mt-0.5 size-5 shrink-0 text-warning" /> : <CircleCheck aria-hidden className="mt-0.5 size-5 shrink-0 text-success" />}
+        {waiting ? <Loader2 aria-hidden className="mt-0.5 size-5 shrink-0 animate-spin text-muted-foreground" /> : a || q.isError || lost ? <TriangleAlert aria-hidden className="mt-0.5 size-5 shrink-0 text-warning" /> : <CircleCheck aria-hidden className="mt-0.5 size-5 shrink-0 text-success" />}
         <div className="min-w-0">
-          <p className="font-semibold">{waiting ? `Checking whether ${labelOf(r)} answers` : a ? a.title : q.isError ? 'The check did not work' : c?.result !== 'ok' ? `${labelOf(r)} is published` : `${labelOf(r)} is working`}</p>
+          <p className="font-semibold">{waiting ? `Checking whether ${labelOf(r)} answers` : a ? a.title : q.isError ? 'The check did not work' : lost ? `${labelOf(r)} answers, but its public address does not work yet` : c?.result !== 'ok' ? `${labelOf(r)} is published` : `${labelOf(r)} is working`}</p>
           <p className="mt-1 text-sm text-muted-foreground">
             {waiting ? 'We reach for it through your connector.' : a ? a.text : q.isError ? q.error.message : c?.result === 'unavailable' ? 'Open it to see whether it answers.' : c?.result === 'udp' ? 'Your connector is ready to send to it. UDP does not tell whether anything answers, so try it with your program.' : 'We reached it through your connector.'}
           </p>
@@ -97,6 +100,7 @@ export function ServiceCheck({ scope, resource: r, onEdit, onChanged }: { scope:
         </div>
       </div>
       <ActionError error={fix.error} />
+      <AddressNotice scope={scope} address={address} />
       {bad && (
         <div className="mt-4 flex flex-wrap gap-2 pl-8">
           {a?.fix && (

@@ -84,6 +84,7 @@ func TestConsolePreview(t *testing.T) {
 	cp.mustCall("POST", "/v1/orgs/acme/domains", api.Domain{Name: "acme-apps.example"}, &verified, 201)
 	cp.dns.set(verified.TXTName, verified.TXTValue)
 	cp.mustCall("POST", "/v1/orgs/acme/domains/acme-apps.example/verify", nil, nil, 200)
+	cp.dns.point("*.acme-apps.example", "127.0.0.1")
 	cp.mustCall("PUT", "/v1/orgs/acme/policies/contractors-read-only", api.Policy{Description: "Contractors may read, not write",
 		Text: "forbid (principal in Group::\"contractors\", action, resource)\nwhen { context.method != \"GET\" && context.method != \"HEAD\" };"}, nil, 201)
 	cp.mustCall("PUT", "/v1/orgs/acme/policies/admin-panel", api.Policy{Description: "Staff only, under /admin/",

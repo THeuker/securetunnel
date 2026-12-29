@@ -291,7 +291,7 @@ The bootstrap token in `data\admin-token` is a provider-wide admin token. Once s
 A resource's hostname must be under a domain its organization controls. Two kinds count:
 
 - **The organization's default names,** anything under `<org>.<default_domain>` when `default_domain` is set in `server.yaml`. Point a wildcard DNS record, such as `*.acme.tunnel.example.com`, at your edges.
-- **Verified domains.** Add one with `POST /v1/orgs/acme/domains` and `{"name":"acme.com"}`. The answer has the TXT record to create, `_securetunnel-challenge.acme.com` with a `securetunnel-domain-verification=...` value. Once it is in DNS, `POST /v1/orgs/acme/domains/acme.com/verify`. A verified domain covers itself and every name under it.
+- **Verified domains.** Add one with `POST /v1/orgs/acme/domains` and `{"name":"acme.com"}`. The answer has the TXT record to create, `_securetunnel-challenge.acme.com` with a `securetunnel-domain-verification=...` value. Once it is in DNS, `POST /v1/orgs/acme/domains/acme.com/verify`. A verified domain covers itself and every name under it. Its names must also lead to your edges: create a wildcard record, `*.acme.com`, as a CNAME to the edge hostname. `GET /v1/orgs/acme/domains/acme.com/dns` says whether they do, and what is in DNS instead.
 
 Another organization cannot verify the same domain, a parent of it or a name under it, so one customer cannot take over another's hostnames or get certificates for them. A domain cannot be deleted while a resource still needs it. Verification is checked once; removing the TXT record afterwards does not revoke it.
 

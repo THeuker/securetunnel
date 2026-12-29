@@ -99,13 +99,8 @@ type Config struct {
 	MaxPollWait time.Duration `yaml:"-"`
 	// HTTPClient talks to identity providers. Tests swap it.
 	HTTPClient *http.Client `yaml:"-"`
-	// Resolver looks up domain verification records. Tests swap it.
-	Resolver TXTResolver `yaml:"-"`
-}
-
-// TXTResolver looks up DNS TXT records; *net.Resolver is one.
-type TXTResolver interface {
-	LookupTXT(ctx context.Context, name string) ([]string, error)
+	// Resolver looks up the DNS records of domains. Tests swap it.
+	Resolver DNSResolver `yaml:"-"`
 }
 
 // FillFromDomain sets the addresses that are empty from Domain.
@@ -155,7 +150,7 @@ func (c *Config) setDefaults() error {
 		c.HTTPClient = &http.Client{Timeout: 15 * time.Second}
 	}
 	if c.Resolver == nil {
-		c.Resolver = net.DefaultResolver
+		c.Resolver = freshResolver{net.DefaultResolver}
 	}
 	c.Alerts.setDefaults()
 	if c.SMTP != nil {
@@ -537,6 +532,9 @@ type LocalEdge interface {
 	Check(context.Context, api.Resource) api.ResourceCheck
 	// Tunnels counts a site's open tunnels to this edge by connector.
 	Tunnels(org, site string) map[string]int
+	// EnsureCertificate says whether the edge has a certificate for host,
+	// which now leads to it. If not, it asks for one soon.
+	EnsureCertificate(host string) bool
 }
 
 // SetLocalEdge tells the server about the edge in its own process.

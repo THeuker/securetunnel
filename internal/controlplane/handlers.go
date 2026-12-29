@@ -120,6 +120,7 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	route("DELETE /v1/orgs/{org}/users/{id}/sessions", scopeOrg, o, s.revokeUserSessions)
 	route("GET /v1/orgs/{org}/domains", scopeOrg, v, s.listDomains)
 	route("POST /v1/orgs/{org}/domains", scopeOrg, o, s.addDomain)
+	route("GET /v1/orgs/{org}/domains/{name}/dns", scopeOrg, v, s.domainDNS)
 	route("POST /v1/orgs/{org}/domains/{name}/verify", scopeOrg, o, s.verifyDomain)
 	route("DELETE /v1/orgs/{org}/domains/{name}", scopeOrg, o, s.deleteDomain)
 	route("GET /v1/orgs/{org}/policies", scopeOrg, v, s.listPolicies)
