@@ -6,6 +6,7 @@ import type { Scope } from '@/App'
 import { ActionError, CopyButton, Mono } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { describeAccess } from '@/lib/access'
+import { labelOf } from '@/lib/services'
 import { api, enc, useChange } from '@/lib/api'
 import { isLoopback } from '@/lib/target'
 
@@ -84,11 +85,11 @@ export function ServiceCheck({ scope, resource: r, onEdit, onChanged }: { scope:
   const port = r.target.slice(r.target.lastIndexOf(':') + 1)
   const commands = !tcp || !r.hostname ? [] : port === '22' ? [`ssh -o ProxyCommand="st access tcp %h" USER@${r.hostname}`] : [`st access tcp ${r.hostname} -listen 127.0.0.1:1${port.padStart(4, '0').slice(-4)}`]
   return (
-    <section aria-label={`Is ${r.name} working?`} className="rounded-lg border bg-card p-5">
+    <section aria-label={`Is ${labelOf(r)} working?`} className="rounded-lg border bg-card p-5">
       <div role="status" className="flex items-start gap-3">
         {waiting ? <Loader2 aria-hidden className="mt-0.5 size-5 shrink-0 animate-spin text-muted-foreground" /> : a || q.isError ? <TriangleAlert aria-hidden className="mt-0.5 size-5 shrink-0 text-warning" /> : <CircleCheck aria-hidden className="mt-0.5 size-5 shrink-0 text-success" />}
         <div className="min-w-0">
-          <p className="font-semibold">{waiting ? `Checking whether ${r.name} answers` : a ? a.title : q.isError ? 'The check did not work' : c?.result !== 'ok' ? `${r.name} is published` : `${r.name} is working`}</p>
+          <p className="font-semibold">{waiting ? `Checking whether ${labelOf(r)} answers` : a ? a.title : q.isError ? 'The check did not work' : c?.result !== 'ok' ? `${labelOf(r)} is published` : `${labelOf(r)} is working`}</p>
           <p className="mt-1 text-sm text-muted-foreground">
             {waiting ? 'We reach for it through your connector.' : a ? a.text : q.isError ? q.error.message : c?.result === 'unavailable' ? 'Open it to see whether it answers.' : c?.result === 'udp' ? 'Your connector is ready to send to it. UDP does not tell whether anything answers, so try it with your program.' : 'We reached it through your connector.'}
           </p>

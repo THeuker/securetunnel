@@ -74,13 +74,13 @@ test('just me: from the link to a console without organizations', async ({ page 
   await page.getByLabel('Address inside your network').fill(l.secure)
   await expect(page.getByText('this means the container itself')).toBeVisible()
   await page.getByLabel('Name', { exact: true }).fill('My NAS')
-  await expect(page.getByText('my-nas.home-lab.test')).toBeVisible()
+  await expect(page.getByText('Opens at my-nas.home-lab.test')).toBeVisible()
   await page.getByRole('button', { name: 'Publish', exact: true }).click()
   await expect(page.getByText('It wants HTTPS')).toBeVisible()
   await page.getByRole('button', { name: 'Use HTTPS' }).click()
   await expect(page.getByText('its certificate is not trusted')).toBeVisible()
   await page.getByRole('button', { name: 'Accept its certificate' }).click()
-  await expect(page.getByText('my-nas is working')).toBeVisible()
+  await expect(page.getByText('My NAS is working')).toBeVisible()
   await expect(page.getByRole('link', { name: /my-nas\.home-lab\.test/ })).toHaveAttribute('href', 'https://my-nas.home-lab.test')
 
   // An old device: the connection to it fails, not the way to it.
@@ -99,16 +99,16 @@ test('just me: from the link to a console without organizations', async ({ page 
   await page.getByRole('option', { name: 'No limit' }).click()
   await page.getByRole('button', { name: 'Save changes' }).click()
   await page.getByRole('button', { name: 'Allow older encryption' }).click()
-  await expect(page.getByText('old-switch is working')).toBeVisible()
+  await expect(page.getByText('Old switch is working')).toBeVisible()
 
   // The next one starts at the service itself.
   await page.getByRole('button', { name: 'Publish another' }).click()
   await page.getByLabel('Address inside your network').fill(l.target)
   await page.getByLabel('Name', { exact: true }).fill('Wiki')
   await page.getByRole('button', { name: 'Publish', exact: true }).click()
-  await expect(page.getByText('wiki is working')).toBeVisible()
+  await expect(page.getByText('Wiki is working')).toBeVisible()
   await page.getByRole('link', { name: 'See all services' }).click()
-  await expect(page.getByRole('cell', { name: 'my-nas', exact: true })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'My NAS', exact: true })).toBeVisible()
 
   const list = page.getByRole('region', { name: 'Getting started' })
   await expect(list.getByText('Publish your first service (done)')).toBeVisible()

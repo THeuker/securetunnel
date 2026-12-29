@@ -203,7 +203,7 @@ In the console:
 3. Under Resources, choose **Publish a service**. For a network without a connector it starts with that: name the place, such as `office`, and run the command it shows on a machine there, either:
    - with Docker, as `docker run` or with Compose; see [Connector in Docker](#connector-in-docker);
    - or with `st`: on Linux, install the binary from the GitHub release (check it against `SHA256SUMS`), enroll it, and run it as a service with `deploy/systemd/securetunnel-connector.service`. On Windows or a Mac, enroll it the same way and run `st connector -state-dir DIR`.
-4. Say what to publish, where it is in that network, and who can open it; see [Who can open a service](#who-can-open-a-service). It gets an address such as `app.acme.tunnel.example.com`. The page then checks through the connector whether it answers. If not, it says why, and fixes a wrong protocol or a self-signed certificate with one click.
+4. Say what to publish, where it is in that network, and who can open it; see [Who can open a service](#who-can-open-a-service). The first part of its public address follows the name you give it; choose the domain next to it, either the included one, as in `app.acme.tunnel.example.com`, or one you verified under **Domains**. You can change the name and the address later. The page then checks through the connector whether it answers. If not, it says why, and fixes a wrong protocol or a self-signed certificate with one click.
 5. On the Edges page and under Sites and connectors, the Config column should say Up to date. Behind means an edge or connector has not picked up the latest change; Rejected the latest shows why it refused it.
 
 ### Who can open a service
@@ -222,7 +222,7 @@ With both off, anyone on the internet can open it, and the console says so.
 For a service that many people without an account may open, such as a menu or a notice board, set a **PIN** where you choose who can open it. The sign-in page then asks for it, next to signing in with an account.
 
 - Everyone with the PIN gets in, and you cannot see who they are: the Users page and the access log show "PIN visitor", with their address in the log. For a few people you know, use guests instead.
-- It opens only that service. Let **Make one up** choose it, and note it down, because it is not shown again.
+- It opens only that service. Let **Generate PIN** choose it, and note it down, because it is not shown again.
 - After 20 wrong PINs an hour from one address, or 100 for the service, nobody there can enter the PIN until an hour has passed. The organization's Audit log shows them as `user.login.failed`.
 - Change the PIN when someone should no longer have it. Everyone who used the old one is signed out within seconds.
 - To keep PINs and guests out of a whole organization, add this policy under Advanced: `forbid (principal is User, action, resource) when { principal.guest };`

@@ -11,6 +11,7 @@ import { ServiceForm } from '@/components/service-form'
 import { Button } from '@/components/ui/button'
 import { api, can, enc, useChange, useGet } from '@/lib/api'
 import { shortName } from '@/lib/names'
+import { labelOf } from '@/lib/services'
 import { useSession } from '@/lib/session'
 import { freeName } from '@/lib/target'
 
@@ -42,7 +43,7 @@ export function PublishPage({ scope }: { scope: Scope }) {
 
   if (done && !editing)
     return (
-      <Column title={done.name} lead="This is your service. Change it any time under Resources.">
+      <Column title={labelOf(done)} lead="This is your service. Change it any time under Resources.">
         <ServiceCheck key={JSON.stringify(done)} scope={scope} resource={done} onEdit={() => setEditing(true)} onChanged={setDone} />
         <div className="mt-6 flex flex-wrap gap-2">
           <Button
@@ -111,7 +112,7 @@ export function PublishPage({ scope }: { scope: Scope }) {
   return (
     <Column
       step={first ? 2 : undefined}
-      title={editing ? `Change ${done!.name}` : 'What do you want to publish?'}
+      title={editing ? `Change ${labelOf(done!)}` : 'What do you want to publish?'}
       lead={site && !editing ? `${site} is connected. Now choose what people can reach there.` : 'It gets its own address with HTTPS, and only the people you choose can open it.'}
     >
       <ServiceForm

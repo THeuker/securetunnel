@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { AlertCircle, Loader2 } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { api, can, enc, list, useChange, useGet } from '@/lib/api'
+import { labelOf } from '@/lib/services'
 import { useSession } from '@/lib/session'
 import { cn } from '@/lib/utils'
 
@@ -63,6 +64,7 @@ export function Policies({ scope }: { scope: Scope }) {
                   <EmptyState title={all.length ? 'Pick a policy to read or change it' : 'Write your first policy'}>Or try a request against the policies in force below.</EmptyState>
                 )}
                 <DryRun scope={scope} resources={(resources.data ?? []).filter((r) => r.type === 'http' && r.access !== 'public')} draft={isNew || current ? draft : null} />
+                <Names resources={(resources.data ?? []).filter((r) => r.access !== 'public')} />
                 <Schema />
               </div>
             </div>
@@ -188,7 +190,7 @@ function DryRun({ scope, resources, draft }: { scope: Scope; resources: Resource
           }}
         >
           <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,12rem),1fr))] gap-4">
-            <SelectField id="try-resource" label="Resource" value={resource} onChange={(r) => setV({ ...v, resource: r })} options={resources.map((r) => [r.name, `${r.name} (${r.hostname})`])} />
+            <SelectField id="try-resource" label="Resource" value={resource} onChange={(r) => setV({ ...v, resource: r })} options={resources.map((r) => [r.name, `${labelOf(r)} (${r.hostname})`])} />
             {tokenNames.length > 0 && (
               <SelectField id="try-who" label="As" value={v.who} onChange={(who) => setV({ ...v, who })} options={[['user', 'A user'], ['token', 'A service token']]} />
             )}
@@ -246,6 +248,27 @@ function DryRun({ scope, resources, draft }: { scope: Scope; resources: Resource
         </form>
       )}
     </section>
+  )
+}
+
+// Names is the one place that shows the fixed names of services: a policy
+// needs them.
+function Names({ resources }: { resources: Resource[] }) {
+  if (!resources.length) return null
+  return (
+    <details>
+      <summary className="cursor-pointer text-sm font-medium underline-offset-4 hover:underline">Show how policies name your services</summary>
+      <dl className="mt-3 grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm">
+        {resources.map((r) => (
+          <Fragment key={r.name}>
+            <dt className="break-words">{labelOf(r)}</dt>
+            <dd>
+              <Mono className="break-all">{`Resource::"${r.name}"`}</Mono>
+            </dd>
+          </Fragment>
+        ))}
+      </dl>
+    </details>
   )
 }
 

@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { describeAccess } from '@/lib/access'
 import { api, can, enc, useChange, useGet } from '@/lib/api'
+import { labelOf } from '@/lib/services'
 import { useSession } from '@/lib/session'
 
 export function ResourcesPage({ scope }: { scope: Scope }) {
@@ -48,7 +49,7 @@ export function ResourcesPage({ scope }: { scope: Scope }) {
       {form && (
         <section aria-labelledby="edit-service" className="mb-8 max-w-2xl rounded-lg bg-muted p-5">
           <h3 id="edit-service" className="mb-5 font-semibold">
-            Edit {form.name}
+            Edit {labelOf(form)}
           </h3>
           <ServiceForm
             key={form.name}
@@ -109,7 +110,7 @@ export function ResourcesPage({ scope }: { scope: Scope }) {
                     const { who, from } = describeAccess(r)
                     return (
                       <TableRow key={r.name} className={r.name === saved?.name ? 'bg-accent/60' : undefined}>
-                        <TableCell className="font-medium">{r.name}</TableCell>
+                        <TableCell className="font-medium">{labelOf(r)}</TableCell>
                         <TableCell>
                           {r.hostname ? <Mono>{r.hostname}</Mono> : <Mono>:{r.listen_port}</Mono>}
                           <Sub>{r.type === 'udp' ? 'UDP port on every edge' : r.type !== 'tcp' ? (r.scheme === 'https' ? 'HTTPS to the target' : 'HTTP to the target') : r.hostname ? 'TCP, with st access tcp' : 'TCP port on every edge'}</Sub>
@@ -141,7 +142,7 @@ export function ResourcesPage({ scope }: { scope: Scope }) {
                             <Button
                               variant="ghost"
                               size="sm"
-                              aria-label={`Edit ${r.name}`}
+                              aria-label={`Edit ${labelOf(r)}`}
                               onClick={() => {
                                 setSaved(null)
                                 setForm(r)
@@ -152,12 +153,12 @@ export function ResourcesPage({ scope }: { scope: Scope }) {
                               Edit
                             </Button>
                             <Confirm
-                              title={`Delete ${r.name}?`}
+                              title={`Delete ${labelOf(r)}?`}
                               description="The edges stop serving it within a second. You can add it again later."
                               confirm="Delete resource"
                               onConfirm={() => del.mutateAsync(r.name)}
                             >
-                              <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" aria-label={`Delete ${r.name}`}>
+                              <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" aria-label={`Delete ${labelOf(r)}`}>
                                 <Trash2 />
                                 Delete
                               </Button>

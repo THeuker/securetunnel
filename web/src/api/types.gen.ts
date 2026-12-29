@@ -54,6 +54,7 @@ export interface Resource {
   id?: string
   org?: string
   name: string
+  label?: string
   type: string
   hostname?: string
   listen_port?: number
@@ -239,6 +240,7 @@ export interface Settings {
   console_redirect_uri?: string
   server?: string
   default_domain?: string
+  any_hostname?: boolean
   version?: string
   email?: boolean
   instance: Instance

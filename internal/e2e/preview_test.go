@@ -80,6 +80,10 @@ func TestConsolePreview(t *testing.T) {
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "menu", Hostname: "menu.acme.test", Site: "home", Target: target, PIN: "2468 1357"}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "partners", Hostname: "partners.acme.test", Site: "home", Target: target, AllowGuests: []string{"ada@supplier.test"}}, nil, 201)
 	cp.mustCall("POST", "/v1/orgs/acme/domains", api.Domain{Name: "example.com"}, nil, 201)
+	var verified api.Domain
+	cp.mustCall("POST", "/v1/orgs/acme/domains", api.Domain{Name: "acme-apps.example"}, &verified, 201)
+	cp.dns.set(verified.TXTName, verified.TXTValue)
+	cp.mustCall("POST", "/v1/orgs/acme/domains/acme-apps.example/verify", nil, nil, 200)
 	cp.mustCall("PUT", "/v1/orgs/acme/policies/contractors-read-only", api.Policy{Description: "Contractors may read, not write",
 		Text: "forbid (principal in Group::\"contractors\", action, resource)\nwhen { context.method != \"GET\" && context.method != \"HEAD\" };"}, nil, 201)
 	cp.mustCall("PUT", "/v1/orgs/acme/policies/admin-panel", api.Policy{Description: "Staff only, under /admin/",

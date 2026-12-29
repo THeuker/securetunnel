@@ -8,6 +8,7 @@ import { ActionError, EmptyState, Loadable, Mono, PageHeader, Sub } from '@/comp
 import { Button } from '@/components/ui/button'
 import { accessFields, accessOf, accessProblem, describeAccess, needsAdvanced } from '@/lib/access'
 import { api, can, enc, useChange, useGet } from '@/lib/api'
+import { labelOf } from '@/lib/services'
 import { useSession } from '@/lib/session'
 import { Policies } from '@/pages/policies'
 
@@ -97,7 +98,7 @@ function Services({ scope, toAdvanced }: { scope: Scope; toAdvanced: () => void 
                   <li key={r.name} className="p-4">
                     <div className="flex flex-wrap items-start gap-x-6 gap-y-2">
                       <div className="min-w-0 flex-1 basis-52">
-                        <p className="font-medium">{r.name}</p>
+                        <p className="font-medium">{labelOf(r)}</p>
                         <Mono className="text-muted-foreground">{r.hostname || `${r.type === 'udp' ? 'udp ' : ''}:${r.listen_port}`}</Mono>
                       </div>
                       <div className="min-w-0 flex-1 basis-52 text-sm">
@@ -105,7 +106,7 @@ function Services({ scope, toAdvanced }: { scope: Scope; toAdvanced: () => void 
                         <Sub>{from}</Sub>
                       </div>
                       {edit && (
-                        <Button variant="outline" size="sm" className={open === r.name ? 'invisible' : undefined} aria-label={`Change who can open ${r.name}`} onClick={() => setOpen(r.name)}>
+                        <Button variant="outline" size="sm" className={open === r.name ? 'invisible' : undefined} aria-label={`Change who can open ${labelOf(r)}`} onClick={() => setOpen(r.name)}>
                           Change
                         </Button>
                       )}
@@ -129,7 +130,7 @@ function Change({ scope, resource: r, onClose }: { scope: Scope; resource: Resou
   const save = useChange((b: Resource) => api('PUT', `${scope.base}/resources/${enc(r.name)}`, b), [`${scope.base}/resources`])
   return (
     <form
-      aria-label={`Who can open ${r.name}`}
+      aria-label={`Who can open ${labelOf(r)}`}
       className="mt-4 max-w-2xl rounded-lg bg-muted p-5"
       onSubmit={(e) => {
         e.preventDefault()

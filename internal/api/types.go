@@ -82,8 +82,9 @@ type AgentStatus struct {
 type Resource struct {
 	ID                 string `json:"id,omitempty"`
 	Org                string `json:"org,omitempty"`
-	Name               string `json:"name"`
-	Type               string `json:"type"` // http, tcp, udp
+	Name               string `json:"name"`            // fixed: policies refer to it
+	Label              string `json:"label,omitempty"` // what people call it, instead of the name
+	Type               string `json:"type"`            // http, tcp, udp
 	Hostname           string `json:"hostname,omitempty"`
 	ListenPort         int    `json:"listen_port,omitempty"`
 	Site               string `json:"site"`
@@ -259,6 +260,8 @@ type Settings struct {
 	ConsoleRedirectURI string `json:"console_redirect_uri,omitempty"` // admin sign-in
 	Server             string `json:"server,omitempty"`               // for enroll commands
 	DefaultDomain      string `json:"default_domain,omitempty"`
+	// AnyHostname says that hostnames need no verified domain.
+	AnyHostname bool `json:"any_hostname,omitempty"`
 	// Version is the control plane's, so the console can name the matching
 	// image in a connector's docker command.
 	Version string `json:"version,omitempty"`

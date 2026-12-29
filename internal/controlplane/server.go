@@ -585,6 +585,7 @@ func (s *Server) EdgeConfig(ctx context.Context) (api.EdgeConfig, error) {
 	// v0.1.6 refuse a config with them on such a route.
 	policies = append(policies, policy.AddressRules(routes)...)
 	for i := range routes {
+		routes[i].Label = "" // only the console shows it
 		if routes[i].Access == "sso" {
 			routes[i].AllowIPs = nil
 		}

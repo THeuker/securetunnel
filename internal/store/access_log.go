@@ -66,7 +66,7 @@ func (s *Store) AddAccess(ctx context.Context, events []api.AccessEvent) error {
 // AccessFilter narrows ListAccess; empty fields match everything.
 type AccessFilter struct {
 	Resource, Outcome string
-	Text              string // in who, client, resource, path or reason
+	Text              string // in who, client, resource or its label, path or reason
 	Limit             int
 }
 
@@ -83,8 +83,10 @@ func (s *Store) ListAccess(ctx context.Context, org api.Organization, f AccessFi
 		args = append(args, f.Outcome)
 	}
 	if f.Text != "" {
-		q += ` AND (who || ' ' || client || ' ' || resource || ' ' || path || ' ' || reason) LIKE ? ESCAPE '\'`
-		args = append(args, "%"+strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(f.Text)+"%")
+		q += ` AND ((who || ' ' || client || ' ' || resource || ' ' || path || ' ' || reason) LIKE ? ESCAPE '\'
+			OR resource IN (SELECT name FROM resources WHERE org_id = ? AND label LIKE ? ESCAPE '\'))`
+		like := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(f.Text) + "%"
+		args = append(args, like, org.ID, like)
 	}
 	q += " ORDER BY id DESC LIMIT ?"
 	args = append(args, f.Limit)

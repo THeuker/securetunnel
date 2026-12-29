@@ -1,16 +1,20 @@
 import { useState } from 'react'
 import { Loader2 } from 'lucide-react'
-import type { Resource, Site } from '@/api/types.gen'
+import { Link } from 'react-router'
+import type { Domain, Resource, Site } from '@/api/types.gen'
 import type { Scope } from '@/App'
 import { AccessFields, ModeToggle, useAccessMode } from '@/components/access-fields'
-import { ActionError, Mono, SelectField, TextField } from '@/components/common'
+import { ActionError, Field, Mono, SelectField, TextField } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { accessFields, accessOf, accessProblem, DEFAULT_ACCESS, needsAdvanced } from '@/lib/access'
-import { api, enc, useChange } from '@/lib/api'
+import { api, enc, useChange, useGet } from '@/lib/api'
 import { shortName } from '@/lib/names'
+import { ANY, joinHost, labelOf, splitHost, type Address } from '@/lib/services'
 import { useSession } from '@/lib/session'
-import { isLoopback, parseTarget, SERVICE_KINDS, showTarget, type ServiceKind } from '@/lib/target'
+import { freeName, isLoopback, parseTarget, SERVICE_KINDS, showTarget, type ServiceKind } from '@/lib/target'
 import { cn } from '@/lib/utils'
 
 // limitOptions keeps a limit that was set with the API.
@@ -26,8 +30,9 @@ function limitOptions(current: number, unit: string): [string, string][] {
   return out
 }
 
-// ServiceForm publishes a service or, given one, edits it. A service keeps
-// its name and type: policies refer to it by name, and the type decides
+// ServiceForm publishes a service or, given one, edits it. What people type
+// as its name is its label, which can change. The name that policies refer to
+// is made from the first label and stays, as does the type, which decides
 // whether it opens in a browser.
 export function ServiceForm({
   scope,
@@ -53,21 +58,23 @@ export function ServiceForm({
   const [v, setV] = useState({
     kind: (e?.type === 'tcp' || e?.type === 'udp' ? e.type : 'web') as ServiceKind,
     where: e ? showTarget(e) : '',
-    name: e?.name ?? '',
-    hostname: e?.hostname ?? '',
+    label: e ? labelOf(e) : '',
     port: e?.listen_port ? String(e.listen_port) : '',
     site: e?.site ?? site ?? sites[0]?.name ?? '',
     trust: e?.insecure_skip_verify ?? false,
     serverName: e?.server_name ?? '',
     limit: String(e?.rate_limit ?? 0),
   })
-  const [ownHost, setOwnHost] = useState(!!e || !domain)
+  const domains = useGet<Domain[]>(`${scope.base}/domains`)
+  const resources = useGet<Resource[]>(`${scope.base}/resources`)
+  // What someone chose of the address; the rest follows from the service.
+  const [chosen, setChosen] = useState<Partial<Address>>({})
   const [problem, setProblem] = useState('')
   const save = useChange(
     (r: Resource) => (e ? api<Resource>('PUT', `${scope.base}/resources/${enc(e.name)}`, r) : api<Resource>('POST', `${scope.base}/resources`, r)),
     [`${scope.base}/resources`, '/checklist'],
   )
-  const set = (k: 'where' | 'name' | 'hostname' | 'port' | 'serverName') => (ev: React.ChangeEvent<HTMLInputElement>) => {
+  const set = (k: 'where' | 'label' | 'port' | 'serverName') => (ev: React.ChangeEvent<HTMLInputElement>) => {
     setProblem('')
     setV({ ...v, [k]: ev.target.value })
   }
@@ -77,15 +84,38 @@ export function ServiceForm({
   const udp = v.kind === 'udp'
   const who = udp ? { ...access, signIn: false } : access
   const named = web || who.signIn // has a hostname; UDP and open TCP have a port
-  const name = e ? e.name : shortName(v.name)
-  const hostname = ownHost ? v.hostname.trim().toLowerCase() : `${name || 'name'}.${domain}`
+  const others = (resources.data ?? []).filter((r) => r.name !== e?.name)
+  const short = shortName(v.label).slice(0, 59) // leaves room for a number
+  const name = e ? e.name : freeName(short || 'service', others.map((r) => r.name))
+
+  // The included domain comes first, then the verified ones. An address that
+  // a service already has stays possible, also when its domain is gone.
+  const options = [...(domain ? [domain] : []), ...(domains.data ?? []).filter((d) => d.verified).map((d) => d.name)]
+  let now = e?.hostname ? splitHost(e.hostname, options) : undefined
+  if (e?.hostname && !now) {
+    const rest = e.hostname.slice(e.hostname.indexOf('.') + 1)
+    options.push(rest)
+    now = splitHost(e.hostname, [rest])
+  }
+  if (settings.any_hostname) options.push(ANY)
+  const picked = chosen.domain ?? now?.domain ?? options[0] ?? ''
+  const taken = others.flatMap((r) => splitHost(r.hostname ?? '', [picked])?.sub ?? [])
+  const auto = picked === ANY || !short ? '' : freeName(short, taken)
+  const address: Address = { sub: chosen.sub ?? now?.sub ?? auto, domain: picked }
+  const hostname = joinHost({ ...address, sub: address.sub.trim().toLowerCase() })
+  // Whoever pastes a whole address gets it taken apart.
+  const typeSub = (text: string) => {
+    setProblem('')
+    const whole = picked === ANY ? undefined : splitHost(text.trim().toLowerCase(), options)
+    setChosen(whole ?? { sub: text, domain: picked })
+  }
   const target = parseTarget(v.where, v.kind)
   const read = typeof target === 'string' ? null : target
   const siteOptions: [string, string][] = sites.map((s) => [s.name, s.name])
   if (v.site && !sites.some((s) => s.name === v.site)) siteOptions.unshift([v.site, v.site])
 
   const submit = () => {
-    const wrong = typeof target === 'string' ? target : !name ? 'Give it a name with letters or digits.' : accessProblem(who)
+    const wrong = typeof target === 'string' ? target : !v.label.trim() ? 'Give it a name.' : named && !picked ? 'Add a domain first, for its public address.' : named && !address.sub.trim() && chosen.sub === undefined && !now ? 'Fill in the first part of the public address.' : accessProblem(who)
     setProblem(wrong)
     if (wrong || !read) return
     // Start from the service as it is, so settings this form does not show
@@ -94,6 +124,7 @@ export function ServiceForm({
       {
         ...(e ?? {}),
         name,
+        label: v.label.trim(),
         type: web ? 'http' : udp ? 'udp' : 'tcp',
         site: v.site,
         target: read.target,
@@ -178,47 +209,62 @@ export function ServiceForm({
           onChange={set('serverName')}
         />
       )}
-      <div className="grid gap-2">
-        <TextField
-          id="service-name"
-          label="Name"
-          required
-          readOnly={!!e}
-          disabled={!!e}
-          maxLength={63}
-          placeholder={kind.name}
-          help={e ? 'Fixed, because policies refer to it by name.' : undefined}
-          value={v.name}
-          onChange={set('name')}
-        />
-        {named && !ownHost && (
-          <p className="text-sm text-muted-foreground" aria-live="polite">
-            {web ? 'Opens at ' : 'Reached at '}
-            <Mono className="text-foreground">{hostname}</Mono>{' '}
-            <Button
-              type="button"
-              variant="link"
-              className="h-auto p-0"
-              onClick={() => {
-                setV({ ...v, hostname: name ? hostname : '' })
-                setOwnHost(true)
-              }}
-            >
-              Use another address
-            </Button>
-          </p>
-        )}
-      </div>
-      {named && ownHost && (
-        <TextField
-          id="service-hostname"
-          label="Public address"
-          required
-          placeholder={`wiki.${domain || 'example.com'}`}
-          help={domain ? `Under ${domain}, or a domain you verified under Domains.` : 'Under a domain you verified under Domains.'}
-          value={v.hostname}
-          onChange={set('hostname')}
-        />
+      <TextField id="service-name" label="Name" required maxLength={100} placeholder={kind.name} value={v.label} onChange={set('label')} />
+      {named && (
+        <Field id="service-address" label="Public address">
+          {picked ? (
+            <>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="service-address"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  aria-describedby="service-address-help"
+                  className="min-w-0 flex-1 basis-0"
+                  placeholder={picked === ANY ? 'wiki.example.com' : 'wiki'}
+                  value={address.sub}
+                  onChange={(ev) => typeSub(ev.target.value)}
+                />
+                {picked !== ANY && <span aria-hidden>.</span>}
+                <Select value={picked} onValueChange={(d) => setChosen({ ...chosen, domain: d })}>
+                  <SelectTrigger aria-label="Domain" className="min-w-0 flex-1 basis-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {options.map((d) => (
+                      <SelectItem key={d} value={d}>
+                        {d === ANY ? 'Another domain' : d}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <p id="service-address-help" aria-live="polite" className="min-h-5 text-sm text-muted-foreground">
+                {(address.sub.trim() || chosen.sub !== undefined || now) && hostname && (
+                  <>
+                    {web ? 'Opens at ' : 'Reached at '}
+                    <Mono className="break-all text-foreground">{hostname}</Mono>
+                  </>
+                )}
+              </p>
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {domains.isPending ? (
+                'Loading your domains…'
+              ) : (
+                <>
+                  It needs a domain of yours. Add and verify one under{' '}
+                  <Link to={`${scope.base}/domains`} className="text-primary underline-offset-4 hover:underline">
+                    Domains
+                  </Link>
+                  .
+                </>
+              )}
+            </p>
+          )}
+        </Field>
       )}
       {!named && (
         <TextField
@@ -274,7 +320,7 @@ export function ServiceForm({
       <div>
         <ActionError error={problem ? new Error(problem) : save.error} />
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" disabled={save.isPending}>
+          <Button type="submit" disabled={save.isPending || resources.isPending}>
             {save.isPending && <Loader2 className="animate-spin" />}
             {e ? 'Save changes' : 'Publish'}
           </Button>

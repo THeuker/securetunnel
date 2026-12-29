@@ -8,11 +8,12 @@ import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api, can, enc, useChange, useGet } from '@/lib/api'
 import { never } from '@/lib/format'
+import { labelOf } from '@/lib/services'
 import { useSession } from '@/lib/session'
 
 // tokenResources lists the resources whose own rule lets a token in.
 function tokenResources(resources: Resource[] | undefined, name: string) {
-  return (resources ?? []).filter((r) => r.allow_service_tokens?.includes(name)).map((r) => r.name)
+  return (resources ?? []).filter((r) => r.allow_service_tokens?.includes(name)).map(labelOf)
 }
 
 export function ServiceTokensPage({ scope }: { scope: Scope }) {

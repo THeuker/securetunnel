@@ -1,11 +1,12 @@
 import { useSearchParams } from 'react-router'
-import type { AuditEvent } from '@/api/types.gen'
+import type { AuditEvent, Resource } from '@/api/types.gen'
 import type { Scope } from '@/App'
 import { Ago, EmptyState, Field, Loadable, Mono, PageHeader } from '@/components/common'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useGet } from '@/lib/api'
+import { labels } from '@/lib/services'
 
 const LIMITS = ['100', '500', '2000']
 
@@ -18,6 +19,10 @@ export function AuditPage({ scope }: { scope: Scope }) {
   const path = (scope.kind === 'org' ? `${scope.base}/audit` : '/audit') + `?limit=${limit}`
   const events = useGet<AuditEvent[]>(path)
   const provider = scope.kind === 'provider'
+  const resources = useGet<Resource[]>(provider ? null : `${scope.base}/resources`)
+  const label = labels(resources.data)
+  // Only these events have a service as their target.
+  const target = (e: AuditEvent) => (/^(resource|user\.login)\b/.test(e.action) && label[e.target ?? '']) || e.target
   const update = (k: string, v: string, def: string) => {
     const next = new URLSearchParams(params)
     if (v && v !== def) next.set(k, v)
@@ -50,7 +55,7 @@ export function AuditPage({ scope }: { scope: Scope }) {
         {(all) => {
           const list = all ?? []
           const f = filter.trim().toLowerCase()
-          const shown = f ? list.filter((e) => [e.actor, e.action, e.target, e.detail, e.org].join(' ').toLowerCase().includes(f)) : list
+          const shown = f ? list.filter((e) => [e.actor, e.action, e.target, target(e), e.detail, e.org].join(' ').toLowerCase().includes(f)) : list
           if (!shown.length)
             return list.length ? (
               <EmptyState title="Nothing matches the filter">Clear the filter to see every event.</EmptyState>
@@ -80,7 +85,7 @@ export function AuditPage({ scope }: { scope: Scope }) {
                     <TableCell>
                       <Mono>{e.action}</Mono>
                     </TableCell>
-                    <TableCell>{e.target && <Mono>{e.target}</Mono>}</TableCell>
+                    <TableCell>{e.target && <Mono>{target(e)}</Mono>}</TableCell>
                     <TableCell className="whitespace-normal text-muted-foreground">{e.detail}</TableCell>
                   </TableRow>
                 ))}

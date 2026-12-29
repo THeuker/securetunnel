@@ -98,7 +98,7 @@ function PinField({ value: v, set }: { value: Access; set: (part: Partial<Access
       />
       <div className="flex flex-wrap items-center gap-3">
         <Button type="button" variant="outline" size="sm" onClick={() => set({ pin: newPin() })}>
-          Make one up
+          Generate PIN
         </Button>
         {had && (
           <Button

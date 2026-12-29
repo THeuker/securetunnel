@@ -1,14 +1,16 @@
-import type { User } from '@/api/types.gen'
+import type { Resource, User } from '@/api/types.gen'
 import type { Scope } from '@/App'
 import { Ago, Confirm, EmptyState, Loadable, PageHeader, Sub } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api, can, enc, useChange, useGet } from '@/lib/api'
+import { labels } from '@/lib/services'
 import { useSession } from '@/lib/session'
 
 export function UsersPage({ scope }: { scope: Scope }) {
   const { me } = useSession()
   const users = useGet<User[]>(`${scope.base}/users`)
+  const label = labels(useGet<Resource[]>(`${scope.base}/resources`).data)
   const signOut = useChange((id: string) => api('DELETE', `${scope.base}/users/${enc(id)}/sessions`), [`${scope.base}/users`])
   const edit = can(me, 'operator')
   return (
@@ -40,7 +42,7 @@ export function UsersPage({ scope }: { scope: Scope }) {
                     <TableRow key={u.id}>
                       <TableCell>
                         <span className="font-medium">{who}</span>
-                        {u.pin_for ? <Sub>Everyone who used the PIN of {u.pin_for}</Sub> : u.guest ? <Sub>Guest, with a code by email</Sub> : u.name && <Sub>{u.name}</Sub>}
+                        {u.pin_for ? <Sub>Everyone who used the PIN of {label[u.pin_for] ?? u.pin_for}</Sub> : u.guest ? <Sub>Guest, with a code by email</Sub> : u.name && <Sub>{u.name}</Sub>}
                       </TableCell>
                       <TableCell className="whitespace-normal">{u.groups?.length ? u.groups.join(', ') : <span className="text-muted-foreground">None</span>}</TableCell>
                       <TableCell>

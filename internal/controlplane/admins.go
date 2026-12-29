@@ -474,7 +474,7 @@ func (s *Server) deleteProviderIdP(w http.ResponseWriter, r *http.Request, actor
 }
 
 func (s *Server) settings(w http.ResponseWriter, r *http.Request, _ string) {
-	out := api.Settings{AuthURL: s.cfg.AuthURL, ConsoleURL: s.cfg.ConsoleURL, Server: s.apiURL(), DefaultDomain: s.cfg.DefaultDomain, Version: version.Get(), Email: s.cfg.SMTP != nil}
+	out := api.Settings{AuthURL: s.cfg.AuthURL, ConsoleURL: s.cfg.ConsoleURL, Server: s.apiURL(), DefaultDomain: s.cfg.DefaultDomain, AnyHostname: s.cfg.AllowUnverifiedHostnames, Version: version.Get(), Email: s.cfg.SMTP != nil}
 	in, _, err := s.instance(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not read the settings")

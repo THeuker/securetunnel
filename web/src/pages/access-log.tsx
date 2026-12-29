@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useGet } from '@/lib/api'
+import { labels } from '@/lib/services'
 
 const SHOW: [string, string][] = [
   ['all', 'Everything'],
@@ -59,7 +60,10 @@ export function AccessLogPage({ scope }: { scope: Scope }) {
   if (service) ask.set('resource', service)
   const events = useGet<AccessEvent[]>(`${scope.base}/access-log?${ask}`, { refetchInterval: 10_000 })
   const resources = useGet<Resource[]>(`${scope.base}/resources`)
-  const names = [...new Set([...(resources.data ?? []).map((r) => r.name), ...(service ? [service] : [])])].sort()
+  const label = labels(resources.data)
+  const names = [...new Set([...Object.keys(label), ...(service ? [service] : [])])]
+    .map((n): [string, string] => [n, label[n] ?? n])
+    .sort((a, b) => a[1].localeCompare(b[1]))
   const filtered = !!q || show !== 'all' || !!service
   return (
     <>
@@ -69,7 +73,7 @@ export function AccessLogPage({ scope }: { scope: Scope }) {
           <Input id="access-q" type="search" placeholder="alice@example.com, 203.0.113.7" autoComplete="off" spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} />
         </Field>
         <SelectField id="access-show" label="Show" value={show} onChange={(v) => update('show', v)} options={SHOW} />
-        <SelectField id="access-service" label="Service" value={service || 'all'} onChange={(v) => update('service', v)} options={[['all', 'All services'], ...names.map((n): [string, string] => [n, n])]} />
+        <SelectField id="access-service" label="Service" value={service || 'all'} onChange={(v) => update('service', v)} options={[['all', 'All services'], ...names]} />
       </form>
       <Loadable query={events} cols={6}>
         {(all) => {
@@ -103,7 +107,7 @@ export function AccessLogPage({ scope }: { scope: Scope }) {
                       <TableCell>
                         <Outcome e={e} />
                       </TableCell>
-                      <TableCell className="font-medium">{e.resource}</TableCell>
+                      <TableCell className="font-medium">{label[e.resource] ?? e.resource}</TableCell>
                       <TableCell>{e.who || <span className="text-muted-foreground">Not signed in</span>}</TableCell>
                       <TableCell>{e.client ? <Mono>{e.client}</Mono> : <span className="text-muted-foreground">Many addresses</span>}</TableCell>
                       <TableCell className="min-w-56 break-words whitespace-normal text-muted-foreground">

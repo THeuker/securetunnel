@@ -1,11 +1,8 @@
 import type { Page } from '@playwright/test'
 import { as, expect, test } from './fixture'
 
-// A service gets an address by itself where there is a default domain; this
-// types one either way.
+// A whole address in the first part is taken apart.
 async function setAddress(page: Page, address: string) {
-  const own = page.getByRole('button', { name: 'Use another address' })
-  if (await own.count()) await own.click()
   await page.getByLabel('Public address').fill(address)
 }
 
@@ -119,13 +116,13 @@ test('a UDP service gets a port and no sign-in', async ({ page }) => {
   await page.getByLabel('Only allow certain addresses').check()
   await page.getByLabel('IP addresses').fill('198.51.100.7')
   await page.getByRole('button', { name: 'Publish' }).click()
-  await expect(page.getByText('e2e-udp is published')).toBeVisible()
+  await expect(page.getByText('E2E UDP is published')).toBeVisible()
   await expect(page.getByText(/^UDP port \d+ on every edge$/)).toBeVisible()
   if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/udp.png', fullPage: true })
   await page.goto(`${as.admin}/#/orgs/acme/resources`)
-  const row = page.getByRole('row').filter({ hasText: 'e2e-udp' })
+  const row = page.getByRole('row').filter({ hasText: 'E2E UDP' })
   await expect(row).toContainText('UDP port on every edge')
-  await row.getByRole('button', { name: 'Edit e2e-udp' }).click()
+  await row.getByRole('button', { name: 'Edit E2E UDP' }).click()
   await expect(page.getByLabel('Address inside your network')).toHaveValue('127.0.0.1:9')
   await expect(page.getByLabel('IP addresses')).toHaveValue('198.51.100.7')
 })
@@ -142,7 +139,7 @@ test('a PIN is set, kept, changed and removed', async ({ page }) => {
   await item.getByLabel('PIN (optional)').fill('1234')
   await item.getByRole('button', { name: 'Save' }).click()
   await expect(item.getByText('The PIN needs at least 8 digits or letters.')).toBeVisible()
-  await item.getByRole('button', { name: 'Make one up' }).click()
+  await item.getByRole('button', { name: 'Generate PIN' }).click()
   await expect(item.getByLabel('PIN (optional)')).toHaveValue(/^\d{4} \d{4}$/)
   if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/pin-field.png' })
   await save()
@@ -245,12 +242,12 @@ test('TCP resources sit behind sign-in unless made public', async ({ page }) => 
   await page.getByRole('button', { name: 'Publish', exact: true }).click()
   await expect(page.getByText('st access tcp db.acme.test -listen 127.0.0.1:15432')).toBeVisible()
   await page.getByRole('link', { name: 'See all services' }).click()
-  const row = page.getByRole('row').filter({ hasText: 'e2e-db' })
+  const row = page.getByRole('row').filter({ hasText: 'E2E DB' })
   await expect(row).toContainText('db.acme.test')
   await expect(row).toContainText('Group dba')
-  await row.getByRole('button', { name: 'Delete e2e-db' }).click()
+  await row.getByRole('button', { name: 'Delete E2E DB' }).click()
   await page.getByRole('button', { name: 'Delete resource' }).click()
-  await expect(page.getByRole('row').filter({ hasText: 'e2e-db' })).toHaveCount(0)
+  await expect(page.getByRole('row').filter({ hasText: 'E2E DB' })).toHaveCount(0)
 })
 
 test('connectors show the config they applied', async ({ page }) => {
@@ -349,32 +346,61 @@ for (const [name, start] of [
   })
 }
 
-test('a resource is edited in place, keeping its name and type', async ({ page }) => {
+test('a resource is edited in place, and its label can change', async ({ page }) => {
   await page.goto(`${as.admin}/#/orgs/acme/publish`)
   await page.getByLabel('Address inside your network').fill('10.0.0.50')
-  await page.getByLabel('Name', { exact: true }).fill('e2e-edit')
+  await page.getByLabel('Name', { exact: true }).fill('E2E Edit')
+  // The address follows the name, until someone changes it.
+  await expect(page.getByLabel('Public address')).toHaveValue('e2e-edit')
+  await expect(page.getByLabel('Domain')).toHaveText('acme.test')
+  await expect(page.getByText('Opens at e2e-edit.acme.test')).toBeVisible()
+  await page.getByLabel('Domain').click()
+  // Verified domains, and not example.com, which waits for its DNS record.
+  await expect(page.getByRole('option')).toHaveText(['acme.test', 'acme-apps.example'])
+  await page.getByRole('option', { name: 'acme-apps.example' }).click()
+  await expect(page.getByText('Opens at e2e-edit.acme-apps.example')).toBeVisible()
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/address.png', fullPage: true })
   await setAddress(page, 'edit.acme.test')
+  await expect(page.getByLabel('Public address')).toHaveValue('edit')
+  await expect(page.getByLabel('Domain')).toHaveText('acme.test')
   await page.getByRole('button', { name: 'Publish', exact: true }).click()
   await page.getByRole('link', { name: 'See all services' }).click()
-  const row = page.getByRole('row').filter({ hasText: 'e2e-edit' })
+  const row = page.getByRole('row').filter({ hasText: 'E2E Edit' })
   await expect(row).toContainText('10.0.0.50:80')
 
-  await row.getByRole('button', { name: 'Edit e2e-edit' }).click()
-  await expect(page.getByRole('heading', { name: 'Edit e2e-edit' })).toBeVisible()
-  await expect(page.getByLabel('Name', { exact: true })).toBeDisabled()
-  await expect(page.getByLabel('Name', { exact: true })).toHaveValue('e2e-edit')
+  await row.getByRole('button', { name: 'Edit E2E Edit' }).click()
+  await expect(page.getByRole('heading', { name: 'Edit E2E Edit' })).toBeVisible()
+  await expect(page.getByLabel('Name', { exact: true })).toHaveValue('E2E Edit')
   await expect(page.getByLabel('Address inside your network')).toBeFocused()
   await page.getByLabel('Address inside your network').fill('https://10.0.0.51:8080/login')
   await page.getByLabel('Accept a self-signed certificate').check()
-  await page.getByLabel('Public address').fill('edited.acme.test')
+  await page.getByLabel('Public address').fill('edited')
+  await page.getByLabel('Name', { exact: true }).fill('E2E Edited, twice')
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/edit.png', fullPage: true })
   await expect(page.getByText('Signed-in users sign in again on the new address.')).toBeVisible()
   await page.getByRole('button', { name: 'Save changes' }).click()
-  await expect(page.getByRole('heading', { name: 'Edit e2e-edit' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Edit E2E Edit' })).toHaveCount(0)
   await expect(row).toContainText('10.0.0.51:8080')
   await expect(row).toContainText('HTTPS to the target')
   await expect(row).toContainText('edited.acme.test')
+  await expect(row).toContainText('E2E Edited, twice')
+  // The name that policies use stayed, and only Advanced shows it.
+  await expect(page.getByText('e2e-edit', { exact: true })).toHaveCount(0)
+  await page.goto(`${as.admin}/#/orgs/acme/policies/admin-panel`)
+  await page.getByText('Show how policies name your services').click()
+  await expect(page.getByText('Resource::"e2e-edit"')).toBeVisible()
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/names.png', fullPage: true })
+  await page.goto(`${as.admin}/#/orgs/acme/audit`)
+  await expect(page.getByRole('row').filter({ hasText: 'resource.update' }).first()).toContainText('E2E Edited, twice')
+  await page.goto(`${as.admin}/#/orgs/acme/resources`)
 
-  await row.getByRole('button', { name: 'Delete e2e-edit' }).click()
+  // A second service with the same name gets its own address by itself.
+  await page.getByRole('link', { name: 'Publish a service' }).click()
+  await page.getByLabel('Name', { exact: true }).fill('Edited')
+  await expect(page.getByLabel('Public address')).toHaveValue('edited-2')
+  await page.goto(`${as.admin}/#/orgs/acme/resources`)
+
+  await row.getByRole('button', { name: 'Delete E2E Edited, twice' }).click()
   await page.getByRole('button', { name: 'Delete resource' }).click()
   await expect(row).toHaveCount(0)
 })

@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/notify"
@@ -529,6 +531,12 @@ func validateResource(in *api.Resource) error {
 	if !pki.ValidName(in.Name) {
 		return errors.New("name must be lowercase letters, digits and dashes")
 	}
+	if in.Label = strings.TrimSpace(in.Label); in.Label == in.Name {
+		in.Label = ""
+	}
+	if utf8.RuneCountInString(in.Label) > 100 || strings.ContainsFunc(in.Label, func(c rune) bool { return !unicode.IsPrint(c) }) {
+		return errors.New("label must be at most 100 characters, on one line")
+	}
 	if !pki.ValidName(in.Site) {
 		return errors.New("site is required")
 	}
@@ -710,7 +718,7 @@ func (s *Server) createResource(w http.ResponseWriter, r *http.Request, actor st
 		storeErr(w, err, "resource (name, hostname or listen port)")
 		return
 	}
-	s.audit(r.Context(), actor, o.ID, "resource.create", res.Name, res.Type+" "+res.Hostname+" -> "+st.Name+" "+res.Target)
+	s.audit(r.Context(), actor, o.ID, "resource.create", res.Name, labelled(res)+res.Type+" "+res.Hostname+" -> "+st.Name+" "+res.Target)
 	s.changed(r.Context())
 	writeJSON(w, http.StatusCreated, res)
 }
@@ -794,7 +802,7 @@ func (s *Server) updateResource(w http.ResponseWriter, r *http.Request, actor st
 		return
 	}
 	if in.Name != "" && in.Name != old.Name {
-		writeErr(w, http.StatusBadRequest, "a resource cannot be renamed: policies refer to it by name; add a new one instead")
+		writeErr(w, http.StatusBadRequest, "a resource cannot be renamed: policies refer to it by name; change its label instead")
 		return
 	}
 	if in.Type != "" && in.Type != old.Type {
@@ -828,6 +836,15 @@ func (s *Server) updateResource(w http.ResponseWriter, r *http.Request, actor st
 	writeJSON(w, http.StatusOK, res)
 }
 
+// labelled is what people call a resource, for the audit log, which
+// otherwise has only its name.
+func labelled(r api.Resource) string {
+	if r.Label == "" {
+		return ""
+	}
+	return strconv.Quote(r.Label) + " "
+}
+
 // resourceChanges says what an update changed, for the audit log.
 func resourceChanges(a, b api.Resource) string {
 	var out []string
@@ -837,6 +854,7 @@ func resourceChanges(a, b api.Resource) string {
 		}
 	}
 	list := func(v []string) string { return strings.Join(v, ",") }
+	add("label", a.Label, b.Label)
 	add("site", a.Site, b.Site)
 	add("hostname", a.Hostname, b.Hostname)
 	add("port", portString(a.ListenPort), portString(b.ListenPort))
@@ -894,7 +912,7 @@ func (s *Server) deleteResource(w http.ResponseWriter, r *http.Request, actor st
 		return
 	}
 	s.retirePIN(r.Context(), o, old)
-	s.audit(r.Context(), actor, o.ID, "resource.delete", name, "")
+	s.audit(r.Context(), actor, o.ID, "resource.delete", name, strings.TrimSpace(labelled(old)))
 	s.changed(r.Context())
 	w.WriteHeader(http.StatusNoContent)
 }
