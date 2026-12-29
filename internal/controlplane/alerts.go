@@ -3,6 +3,8 @@ package controlplane
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -105,6 +107,15 @@ func (s *Server) firing(ctx context.Context) (map[[2]string]store.Firing, error)
 	out := map[[2]string]store.Firing{}
 	add := func(f store.Firing) { out[[2]string{f.Kind, f.Subject}] = f }
 
+	edges, err := s.store.EdgeHealth(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// An edge that is down has an alert of its own.
+	edgeUp := map[string]bool{BuiltinEdgeName: true}
+	for _, e := range edges {
+		edgeUp[e.Name] = !e.LastSeen.Before(cutoff)
+	}
 	conns, err := s.store.ConnectorHealth(ctx)
 	if err != nil {
 		return nil, err
@@ -121,6 +132,10 @@ func (s *Server) firing(ctx context.Context) (map[[2]string]store.Firing, error)
 			f := base
 			f.Kind, f.Detail = api.AlertConnectorNoTunnel, "It reaches the control plane but has had no tunnel to an edge since "+when(c.TunnelSeen)+"."
 			add(f)
+		} else if missing := missingEdges(c, edgeUp, cutoff); len(missing) > 0 {
+			f := base
+			f.Kind, f.Detail = api.AlertConnectorNoTunnel, "It has no tunnel to "+strings.Join(missing, " or ")+", so visitors there cannot use it. Its network must let it reach every edge on port 443, TCP and UDP."
+			add(f)
 		}
 		if c.ConfigError != "" {
 			f := base
@@ -134,10 +149,6 @@ func (s *Server) firing(ctx context.Context) (map[[2]string]store.Firing, error)
 		}
 	}
 
-	edges, err := s.store.EdgeHealth(ctx)
-	if err != nil {
-		return nil, err
-	}
 	for _, e := range edges {
 		base := store.Firing{Subject: "edge:" + e.ID, Label: "Edge " + e.Name, Link: "/provider/edges"}
 		if e.LastSeen.Before(cutoff) {
@@ -215,6 +226,18 @@ func (s *Server) firing(ctx context.Context) (map[[2]string]store.Firing, error)
 			Detail: "Its TXT record " + withTXT(d).TXTName + " is gone, so services under it are off. Add the record again, and they come back within a few minutes."})
 	}
 	return out, nil
+}
+
+// missingEdges are the edges a connector has not reached for a while.
+func missingEdges(c store.ConnectorHealth, up map[string]bool, cutoff time.Time) []string {
+	var out []string
+	for name, t := range c.Edges {
+		if t.N == 0 && up[name] && t.SeenAt().Before(cutoff) {
+			out = append(out, "the edge "+name)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // checkAlerts opens alerts whose rule holds and resolves those whose rule

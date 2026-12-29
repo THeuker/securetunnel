@@ -47,6 +47,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/enroll", s.enroll)
 	mux.HandleFunc("POST /v1/renew", s.machineAuth(s.renew))
 	mux.HandleFunc("GET /v1/edge/config", s.machineAuth(s.edgeConfig))
+	mux.HandleFunc("GET /v1/edge/settings", s.machineAuth(s.edgeSettings))
+	mux.HandleFunc("POST /v1/edge/storage", s.machineAuth(s.edgeStorage))
 	mux.HandleFunc("GET /v1/connector/allowlist", s.machineAuth(s.connectorAllowlist))
 	mux.HandleFunc("POST /v1/edge/sessions/redeem", s.machineAuth(s.redeemHandler))
 	mux.HandleFunc("POST /v1/edge/sessions/signout", s.machineAuth(s.signOutHandler))
@@ -81,6 +83,8 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	route("GET /v1/audit", scopeProvider, v, s.listAudit)
 	route("GET /v1/edges", scopeProvider, v, s.listEdges)
 	route("POST /v1/edges/enrollment-tokens", scopeProvider, a, s.createEdgeToken)
+	route("GET /v1/edges/dns", scopeProvider, v, s.edgesDNS)
+	route("PATCH /v1/edges/{name}", scopeProvider, a, s.updateEdge)
 	route("DELETE /v1/edges/{name}", scopeProvider, a, s.revokeEdge)
 	route("GET /v1/admins", scopeProvider, a, s.listAdmins)
 	route("POST /v1/admins", scopeProvider, a, s.addAdmin)
@@ -335,7 +339,7 @@ func (s *Server) createConnectorToken(w http.ResponseWriter, r *http.Request, ac
 		writeErr(w, http.StatusBadRequest, "connector name must be lowercase letters, digits and dashes")
 		return
 	}
-	tok, err := s.store.CreateEnrollmentToken(r.Context(), pki.KindConnector, &o, &st, in.Name, s.cfg.TokenLifetime)
+	tok, err := s.store.CreateEnrollmentToken(r.Context(), pki.KindConnector, &o, &st, in.Name, "", s.cfg.TokenLifetime)
 	if err != nil {
 		storeErr(w, err, "token")
 		return
@@ -479,47 +483,6 @@ func (s *Server) deleteSite(w http.ResponseWriter, r *http.Request, actor string
 	s.audit(r.Context(), actor, o.ID, "site.delete", name, "")
 	s.changed(r.Context())
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) listEdges(w http.ResponseWriter, r *http.Request, _ string) {
-	list, err := s.store.ListEdges(r.Context())
-	if err != nil {
-		storeErr(w, err, "edge")
-		return
-	}
-	cur := s.notify.current()
-	for i := range list {
-		markCurrent(&list[i].AgentStatus, cur)
-	}
-	if b, ok := s.builtin.status(r.Context(), cur); ok {
-		list = append([]api.Edge{b}, list...)
-	}
-	writeJSON(w, http.StatusOK, list)
-}
-
-func (s *Server) createEdgeToken(w http.ResponseWriter, r *http.Request, actor string) {
-	var in api.CreateEnrollmentToken
-	if err := readJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if !pki.ValidName(in.Name) {
-		writeErr(w, http.StatusBadRequest, "edge name must be lowercase letters, digits and dashes")
-		return
-	}
-	if in.Name == BuiltinEdgeName {
-		writeErr(w, http.StatusBadRequest, "edge name "+BuiltinEdgeName+" is the control plane's own edge; pick another")
-		return
-	}
-	tok, err := s.store.CreateEnrollmentToken(r.Context(), pki.KindEdge, nil, nil, in.Name, s.cfg.TokenLifetime)
-	if err != nil {
-		storeErr(w, err, "token")
-		return
-	}
-	tok.CAPin = s.CAPin()
-	tok.Server = s.apiURL()
-	s.audit(r.Context(), actor, "", "edge.token.create", in.Name, "expires "+tok.ExpiresAt.Format(time.RFC3339))
-	writeJSON(w, http.StatusCreated, tok)
 }
 
 func (s *Server) revokeEdge(w http.ResponseWriter, r *http.Request, actor string) {
@@ -1012,7 +975,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		resp.Org, resp.Site, resp.EdgeAddress = g.OrgSlug, g.Site, s.cfg.EdgeAddress
 	case pki.KindEdge:
 		id = pki.Identity{Kind: pki.KindEdge, Name: g.Name}
-		subjectID, err = s.store.UpsertEdge(ctx, g.Name)
+		subjectID, err = s.store.UpsertEdge(ctx, g.Name, g.Address)
 	}
 	if err != nil {
 		storeErr(w, err, g.Kind)
@@ -1078,6 +1041,24 @@ func agentReport(r *http.Request) *store.AgentReport {
 	rep := &store.AgentReport{ConfigVersion: v, ConfigError: clip(q.Get("error"), 500), Version: clip(q.Get("version"), 64)}
 	if n, err := strconv.Atoi(q.Get("tunnels")); err == nil && n >= 0 && n < 1000 {
 		rep.Tunnels = &n
+	}
+	if q.Has("edges") {
+		rep.EdgeTunnels = map[string]int{}
+		for _, part := range strings.Split(q.Get("edges"), ",") {
+			name, count, _ := strings.Cut(part, ":")
+			if n, err := strconv.Atoi(count); err == nil && n >= 0 && n < 1000 && pki.ValidName(name) && len(rep.EdgeTunnels) < 100 {
+				rep.EdgeTunnels[name] = n
+			}
+		}
+	}
+	if q.Has("no_certs") {
+		hosts := []string{}
+		for _, h := range strings.Split(q.Get("no_certs"), ",") {
+			if hostnamePattern.MatchString(h) && len(hosts) < 50 {
+				hosts = append(hosts, h)
+			}
+		}
+		rep.NoCerts = &hosts
 	}
 	return rep
 }
@@ -1147,8 +1128,13 @@ func (s *Server) connectorAllowlist(w http.ResponseWriter, r *http.Request, m ma
 		writeErr(w, http.StatusInternalServerError, "allowlist")
 		return
 	}
+	edges, err := s.connectorEdges(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "edges")
+		return
+	}
 	signed, err := api.SignAllowlist(s.signKey, api.Allowlist{
-		Version: v, Org: m.id.Org, Site: m.id.Site, Targets: targets, IssuedAt: time.Now().UTC(),
+		Version: v, Org: m.id.Org, Site: m.id.Site, Targets: targets, Edges: edges, IssuedAt: time.Now().UTC(),
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "sign allowlist")

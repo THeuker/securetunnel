@@ -59,7 +59,11 @@ func (f *fakeDNS) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, 
 		if ip := f.ips[name]; ip == "broken" {
 			return nil, &net.DNSError{Err: "server misbehaving", Name: host}
 		} else if ip != "" {
-			return []netip.Addr{netip.MustParseAddr(ip)}, nil
+			var out []netip.Addr // several with commas
+			for _, a := range strings.Split(ip, ",") {
+				out = append(out, netip.MustParseAddr(a))
+			}
+			return out, nil
 		}
 		_, parent, ok := strings.Cut(strings.TrimPrefix(name, "*."), ".")
 		if !ok {

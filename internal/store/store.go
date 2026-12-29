@@ -86,8 +86,11 @@ var schemaV19 string
 //go:embed schema_v20.sql
 var schemaV20 string
 
+//go:embed schema_v21.sql
+var schemaV21 string
+
 // migrations[i] takes the schema from version i to i+1.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14, schemaV15, schemaV16, schemaV17, schemaV18, schemaV19, schemaV20}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14, schemaV15, schemaV16, schemaV17, schemaV18, schemaV19, schemaV20, schemaV21}
 
 var (
 	ErrNotFound = errors.New("not found")
@@ -431,11 +434,12 @@ type TokenGrant struct {
 	SiteID  string
 	Site    string
 	Name    string
+	Address string // of an edge
 }
 
 // CreateEnrollmentToken stores a one-time token and returns it in clear.
 // org and site are empty for edge tokens.
-func (s *Store) CreateEnrollmentToken(ctx context.Context, kind string, org *api.Organization, site *api.Site, name string, ttl time.Duration) (api.EnrollmentToken, error) {
+func (s *Store) CreateEnrollmentToken(ctx context.Context, kind string, org *api.Organization, site *api.Site, name, address string, ttl time.Duration) (api.EnrollmentToken, error) {
 	prefix := "ste"
 	if kind == "connector" {
 		prefix = "stc"
@@ -451,8 +455,8 @@ func (s *Store) CreateEnrollmentToken(ctx context.Context, kind string, org *api
 		tok.Site = site.Name
 	}
 	_, err := s.db.ExecContext(ctx,
-		"INSERT INTO enrollment_tokens (id, token_hash, kind, org_id, site_id, name, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-		newID("tok"), hashSecret(tok.Token), kind, orgID, siteID, name, tok.ExpiresAt.Unix(), now())
+		"INSERT INTO enrollment_tokens (id, token_hash, kind, org_id, site_id, name, address, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		newID("tok"), hashSecret(tok.Token), kind, orgID, siteID, name, address, tok.ExpiresAt.Unix(), now())
 	return tok, mapErr(err)
 }
 
@@ -464,8 +468,8 @@ func (s *Store) ConsumeEnrollmentToken(ctx context.Context, token string) (Token
 	err := s.db.QueryRowContext(ctx, `
 		UPDATE enrollment_tokens SET used_at = ?
 		WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
-		RETURNING kind, org_id, site_id, name`, now(), hashSecret(token), now()).
-		Scan(&g.Kind, &orgID, &siteID, &g.Name)
+		RETURNING kind, org_id, site_id, name, address`, now(), hashSecret(token), now()).
+		Scan(&g.Kind, &orgID, &siteID, &g.Name, &g.Address)
 	if err != nil {
 		return g, mapErr(err)
 	}
@@ -506,7 +510,7 @@ func (s *Store) GetConnector(ctx context.Context, orgSlug, site, name string) (C
 
 func (s *Store) ListConnectors(ctx context.Context, org api.Organization, site api.Site) ([]api.Connector, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, status, cert_not_after, last_seen, created_at, config_version, config_error, software_version, tunnels FROM connectors
+		SELECT id, name, status, cert_not_after, last_seen, created_at, config_version, config_error, software_version, tunnels, edge_tunnels FROM connectors
 		WHERE org_id = ? AND site_id = ? ORDER BY name`, org.ID, site.ID)
 	if err != nil {
 		return nil, err
@@ -517,9 +521,11 @@ func (s *Store) ListConnectors(ctx context.Context, org api.Organization, site a
 		c := api.Connector{Org: org.Slug, Site: site.Name}
 		var notAfter, seen, cv, tunnels sql.NullInt64
 		var created int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.Status, &notAfter, &seen, &created, &cv, &c.ConfigError, &c.Version, &tunnels); err != nil {
+		var edges string
+		if err := rows.Scan(&c.ID, &c.Name, &c.Status, &notAfter, &seen, &created, &cv, &c.ConfigError, &c.Version, &tunnels, &edges); err != nil {
 			return nil, err
 		}
+		c.Edges = tunnelCounts(parseEdgeTunnels(edges))
 		if tunnels.Valid {
 			n := int(tunnels.Int64)
 			c.Tunnels = &n
@@ -566,10 +572,12 @@ func (s *Store) revoke(ctx context.Context, statusSQL, kind, id string) error {
 // AgentReport is what an edge or connector says about itself when it polls
 // for config. Agents older than the report send none.
 type AgentReport struct {
-	ConfigVersion int64  // applied; -1 for none yet
-	ConfigError   string // why the newest config was rejected, if it was
-	Version       string // software version
-	Tunnels       *int   // open tunnels to edges; connectors that report them
+	ConfigVersion int64          // applied; -1 for none yet
+	ConfigError   string         // why the newest config was rejected, if it was
+	Version       string         // software version
+	Tunnels       *int           // open tunnels to edges; connectors that report them
+	EdgeTunnels   map[string]int // the same by edge
+	NoCerts       *[]string      // hostnames an edge has no certificate for
 }
 
 func (s *Store) TouchConnector(ctx context.Context, id string, rep *AgentReport) error {
@@ -587,6 +595,12 @@ func (s *Store) touch(ctx context.Context, table, id string, rep *AgentReport) e
 	}
 	_, err := s.db.ExecContext(ctx, "UPDATE "+table+" SET last_seen = ?, config_version = ?, config_error = ?, software_version = ? WHERE id = ?",
 		now(), v, rep.ConfigError, rep.Version, id)
+	if err == nil && rep.NoCerts != nil && table == "edges" {
+		_, err = s.db.ExecContext(ctx, "UPDATE edges SET no_certs = ? WHERE id = ?", strings.Join(*rep.NoCerts, ","), id)
+	}
+	if err == nil && rep.EdgeTunnels != nil && table == "connectors" {
+		err = s.touchEdgeTunnels(ctx, id, rep.EdgeTunnels)
+	}
 	if err != nil || rep.Tunnels == nil || table != "connectors" {
 		return err
 	}
@@ -595,12 +609,12 @@ func (s *Store) touch(ctx context.Context, table, id string, rep *AgentReport) e
 	return err
 }
 
-func (s *Store) UpsertEdge(ctx context.Context, name string) (string, error) {
+func (s *Store) UpsertEdge(ctx context.Context, name, address string) (string, error) {
 	var id string
 	err := s.db.QueryRowContext(ctx, `
-		INSERT INTO edges (id, name, status, created_at) VALUES (?, ?, 'active', ?)
-		ON CONFLICT (name) DO UPDATE SET status = 'active'
-		RETURNING id`, newID("edge"), name, now()).Scan(&id)
+		INSERT INTO edges (id, name, address, status, created_at) VALUES (?, ?, ?, 'active', ?)
+		ON CONFLICT (name) DO UPDATE SET status = 'active', no_certs = NULL, address = CASE excluded.address WHEN '' THEN address ELSE excluded.address END
+		RETURNING id`, newID("edge"), name, address, now()).Scan(&id)
 	return id, err
 }
 
@@ -610,7 +624,7 @@ func (s *Store) GetEdge(ctx context.Context, name string) (id, status string, er
 }
 
 func (s *Store) ListEdges(ctx context.Context) ([]api.Edge, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, name, status, last_seen, created_at, config_version, config_error, software_version FROM edges ORDER BY name")
+	rows, err := s.db.QueryContext(ctx, "SELECT id, name, status, last_seen, created_at, config_version, config_error, software_version, address, no_certs FROM edges ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -620,12 +634,14 @@ func (s *Store) ListEdges(ctx context.Context) ([]api.Edge, error) {
 		var e api.Edge
 		var seen, cv sql.NullInt64
 		var created int64
-		if err := rows.Scan(&e.ID, &e.Name, &e.Status, &seen, &created, &cv, &e.ConfigError, &e.Version); err != nil {
+		var noCerts sql.NullString
+		if err := rows.Scan(&e.ID, &e.Name, &e.Status, &seen, &created, &cv, &e.ConfigError, &e.Version, &e.Address, &noCerts); err != nil {
 			return nil, err
 		}
 		if cv.Valid {
 			e.ConfigVersion = &cv.Int64
 		}
+		e.NoCertificates = splitHosts(noCerts)
 		e.LastSeen, e.CreatedAt = nullTime(seen), unix(created)
 		out = append(out, e)
 	}

@@ -18,7 +18,7 @@ export function enrollCommands(kind: 'connector' | 'edge', tok: EnrollmentToken,
   const dir = tok.name + '-state'
   return [
     `st ${kind} enroll -server ${server(tok, fallback)} -token ${tok.token} -ca-sha256 ${tok.ca_sha256} -dir ${dir}`,
-    kind === 'connector' ? `st connector -state-dir ${dir}` : 'st edge -config edge.yaml',
+    `st ${kind} -state-dir ${dir}`,
   ]
 }
 
@@ -58,6 +58,36 @@ export function composeFile(site: string, tok: EnrollmentToken, fallback?: strin
     logging:
       driver: json-file
       options: { max-size: 10m, max-file: "3" }
+volumes:
+  state:`
+}
+
+// edgeComposeFile is an edge on a server of its own. Like the connector it
+// enrolls on its first start; its config and certificates come from the
+// control plane. It opens the ports of public TCP and UDP services too.
+export function edgeComposeFile(tok: EnrollmentToken, fallback?: string, version?: string): string {
+  const https = /:(\d+)$/.exec(tok.address ?? '')?.[1] ?? '443'
+  const ports = [`${https}:443/tcp`, `${https}:443/udp`, '80:80/tcp', ...(tok.ports ?? []).map((p) => `${p.split('/')[0]}:${p}`)]
+  return `services:
+  edge:
+    image: ${IMAGE}:${imageTag(version)}
+    command: ["edge", "-state-dir", "/data"]
+    environment:
+      ST_SERVER: ${server(tok, fallback)}
+      ST_CA_SHA256: ${tok.ca_sha256}
+      ST_ENROLL_TOKEN: ${tok.token}
+    ports:
+${ports.map((p) => `      - "${p}"`).join('\n')}
+    volumes:
+      - state:/data
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: 20m, max-file: "5" }
 volumes:
   state:`
 }

@@ -1,4 +1,6 @@
 # An edge enrolled with the control plane: routes and revocations are pushed.
+# Most need no file: "st edge -state-dir DIR" uses the ports and certificates
+# of the control plane's own edge. Use one for other settings.
 #   st edge enroll -server https://cp.example.com:9443 -token ste_... -ca-sha256 ... -dir /var/lib/securetunnel/edge
 #   st edge -config edge.yaml
 hostname: edge2.example.com

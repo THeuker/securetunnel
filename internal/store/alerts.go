@@ -15,9 +15,10 @@ import (
 // ConnectorHealth is an active connector as the alert rules see it.
 type ConnectorHealth struct {
 	ID, OrgID, Org, Site, Name string
-	LastSeen                   time.Time // or when it was enrolled, if never
-	Tunnels                    *int      // nil until it reports them
-	TunnelSeen                 time.Time // last report with a tunnel, or when it was enrolled
+	LastSeen                   time.Time              // or when it was enrolled, if never
+	Tunnels                    *int                   // nil until it reports them
+	TunnelSeen                 time.Time              // last report with a tunnel, or when it was enrolled
+	Edges                      map[string]EdgeTunnels // nil until it reports them
 	CertNotAfter               time.Time
 	ConfigError                string
 }
@@ -25,7 +26,7 @@ type ConnectorHealth struct {
 func (s *Store) ConnectorHealth(ctx context.Context) ([]ConnectorHealth, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT c.id, c.org_id, o.slug, st.name, c.name, COALESCE(c.last_seen, c.created_at), c.tunnels,
-			COALESCE(c.tunnel_seen, c.created_at), COALESCE(c.cert_not_after, 0), c.config_error
+			COALESCE(c.tunnel_seen, c.created_at), COALESCE(c.cert_not_after, 0), c.config_error, c.edge_tunnels
 		FROM connectors c JOIN organizations o ON o.id = c.org_id JOIN sites st ON st.id = c.site_id
 		WHERE c.status = 'active' ORDER BY o.slug, st.name, c.name`)
 	if err != nil {
@@ -37,9 +38,11 @@ func (s *Store) ConnectorHealth(ctx context.Context) ([]ConnectorHealth, error) 
 		var c ConnectorHealth
 		var seen, tseen, notAfter int64
 		var tunnels sql.NullInt64
-		if err := rows.Scan(&c.ID, &c.OrgID, &c.Org, &c.Site, &c.Name, &seen, &tunnels, &tseen, &notAfter, &c.ConfigError); err != nil {
+		var edges string
+		if err := rows.Scan(&c.ID, &c.OrgID, &c.Org, &c.Site, &c.Name, &seen, &tunnels, &tseen, &notAfter, &c.ConfigError, &edges); err != nil {
 			return nil, err
 		}
+		c.Edges = parseEdgeTunnels(edges)
 		c.LastSeen, c.TunnelSeen, c.CertNotAfter = unix(seen), unix(tseen), unix(notAfter)
 		if tunnels.Valid {
 			n := int(tunnels.Int64)

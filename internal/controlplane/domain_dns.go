@@ -39,7 +39,7 @@ func (s *Server) domainDNS(w http.ResponseWriter, r *http.Request, _ string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	out := api.DomainDNS{Proven: d.Verified, Hosts: []api.HostDNS{}}
-	edge, edgeErr := s.lookup(ctx, s.EdgeHostname())
+	edge, edgeErr := s.edgeAddresses(ctx)
 	for _, a := range edge {
 		out.Edge = append(out.Edge, a.String())
 	}
@@ -110,6 +110,24 @@ func (s *Server) domainDNS(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	slices.SortFunc(out.Hosts, func(a, b api.HostDNS) int { return cmp.Compare(a.Hostname, b.Hostname) })
 	writeJSON(w, http.StatusOK, out)
+}
+
+// edgeAddresses are the addresses of all edges.
+func (s *Server) edgeAddresses(ctx context.Context) ([]netip.Addr, error) {
+	out, err := s.lookup(ctx, s.EdgeHostname())
+	if err != nil {
+		return nil, err
+	}
+	edges, err := s.connectorEdges(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range edges {
+		more, _ := s.lookup(ctx, addressHost(e.Address))
+		out = append(out, more...)
+	}
+	slices.SortFunc(out, netip.Addr.Compare)
+	return slices.Compact(out), nil
 }
 
 // lookup returns a host's addresses, none if it has none.

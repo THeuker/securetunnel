@@ -1,0 +1,36 @@
+# A second edge on a public server of its own, without Docker. The Edges page
+# gives the command to enroll it, with everything filled in.
+#   sudo useradd --system --home-dir /var/lib/securetunnel-edge --shell /usr/sbin/nologin securetunnel
+#   sudo install -m 755 st /usr/local/bin/st
+#   sudo install -d -m 700 -o securetunnel -g securetunnel /var/lib/securetunnel-edge
+#   sudo -u securetunnel st edge enroll -server https://cp.example.com:9443 \
+#     -token ste_... -ca-sha256 ... -dir /var/lib/securetunnel-edge
+#   sudo cp securetunnel-edge.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now securetunnel-edge
+[Unit]
+Description=SecureTunnel edge
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/st edge -state-dir /var/lib/securetunnel-edge
+StateDirectory=securetunnel-edge
+StateDirectoryMode=0700
+User=securetunnel
+Group=securetunnel
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

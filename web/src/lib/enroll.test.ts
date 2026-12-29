@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { EnrollmentToken } from '@/api/types.gen'
-import { composeFile, dockerRun, imageTag } from '@/lib/enroll'
+import { composeFile, dockerRun, edgeComposeFile, enrollCommands, imageTag } from '@/lib/enroll'
 
 const pin = 'a'.repeat(64)
 const tok: EnrollmentToken = { token: 'ste_secret', kind: 'connector', site: 'office', name: 'nuc-1', expires_at: '', ca_sha256: pin, server: 'https://cp.example.com:9443' }
@@ -44,5 +44,20 @@ describe('composeFile', () => {
     ]) {
       expect(y).toContain(want)
     }
+  })
+})
+
+describe('edgeComposeFile', () => {
+  const edge: EnrollmentToken = { ...tok, kind: 'edge', site: undefined, name: 'ams-2', address: '203.0.113.7:443', ports: ['2222/tcp', '51820/udp'] }
+  it('opens the ports for visitors, tunnels and public services', () => {
+    const y = edgeComposeFile(edge, undefined, 'v0.1.19')
+    for (const want of ['command: ["edge", "-state-dir", "/data"]\n', '"443:443/tcp"', '"443:443/udp"', '"80:80/tcp"', '"2222:2222/tcp"', '"51820:51820/udp"', 'ST_ENROLL_TOKEN: ste_secret\n', 'cap_add: [NET_BIND_SERVICE]\n'])
+      expect(y).toContain(want)
+  })
+  it('uses the port connectors dial', () => {
+    expect(edgeComposeFile({ ...edge, address: '[2001:db8::1]:8443' })).toContain('"8443:443/udp"')
+  })
+  it('needs no config file without Docker either', () => {
+    expect(enrollCommands('edge', edge)[1]).toBe('st edge -state-dir ams-2-state')
   })
 })

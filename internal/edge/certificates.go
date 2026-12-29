@@ -2,7 +2,10 @@ package edge
 
 import (
 	"context"
+	"slices"
 	"time"
+
+	"github.com/caddyserver/certmagic"
 )
 
 // managedHost is a hostname that ACME gets certificates for.
@@ -33,8 +36,28 @@ func (e *Edge) manage(ctx context.Context, hosts []string) {
 			old.stop()
 		}
 		if err := e.magic.ManageAsync(hctx, []string{h}); err != nil {
-			e.log.Error("acme", "host", h, "err", err)
+			// The storage did not answer. What comes after that, certmagic
+			// tries again by itself.
+			e.log.Error("acme", "host", h, "err", err, "retry_in", storageRetry)
+			go e.manageLater(hctx, h)
 		}
+	}
+}
+
+const storageRetry = 30 * time.Second
+
+func (e *Edge) manageLater(ctx context.Context, host string) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(storageRetry):
+		}
+		err := e.magic.ManageAsync(ctx, []string{host})
+		if err == nil {
+			return
+		}
+		e.log.Error("acme", "host", host, "err", err, "retry_in", storageRetry)
 	}
 }
 
@@ -44,10 +67,8 @@ func (e *Edge) EnsureCertificate(host string) bool {
 	if e.magic == nil {
 		return true // from files, or made on the spot
 	}
-	for _, c := range e.magicCache.AllMatchingCertificates(host) {
-		if !c.Expired() {
-			return true
-		}
+	if e.HasCertificate(host) {
+		return true
 	}
 	e.mu.Lock()
 	m, ctx := e.managed[host], e.ctx
@@ -61,6 +82,27 @@ func (e *Edge) EnsureCertificate(host string) bool {
 		e.manage(ctx, []string{host})
 	}
 	return false
+}
+
+// HasCertificate reports whether the edge has a certificate for host.
+func (e *Edge) HasCertificate(host string) bool {
+	if e.magic == nil {
+		return true
+	}
+	return slices.ContainsFunc(e.magicCache.AllMatchingCertificates(host), func(c certmagic.Certificate) bool { return !c.Expired() })
+}
+
+// NoCertificates lists the hostnames it serves without a certificate.
+func (e *Edge) NoCertificates() []string {
+	e.mu.RLock()
+	hosts := []string{e.cfg.Hostname, e.cfg.SharedHostname, e.authHost, e.consoleHost}
+	for h := range e.routes {
+		hosts = append(hosts, h)
+	}
+	e.mu.RUnlock()
+	hosts = slices.DeleteFunc(hosts, func(h string) bool { return h == "" || e.HasCertificate(h) })
+	slices.Sort(hosts)
+	return slices.Compact(hosts)
 }
 
 func (m *managedHost) mayHurry(now time.Time) bool {

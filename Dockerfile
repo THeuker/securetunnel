@@ -27,7 +27,7 @@ USER nonroot
 # and the control plane's API.
 EXPOSE 443/tcp 443/udp 80/tcp 9443/tcp
 # One check for every role: "st health" looks in /data (the working
-# directory) for a connector's status, and otherwise asks the control plane
+# directory) for a connector's status or an edge's address, and otherwise asks the control plane
 # on its local port.
 HEALTHCHECK --interval=30s --timeout=6s --start-period=20s CMD ["st", "health"]
 ENTRYPOINT ["st"]

@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -33,6 +32,7 @@ import (
 	"github.com/THeuker/securetunnel/internal/controlplane"
 	"github.com/THeuker/securetunnel/internal/edge"
 	"github.com/THeuker/securetunnel/internal/pki"
+	"github.com/THeuker/securetunnel/internal/remoteedge"
 	"github.com/THeuker/securetunnel/internal/version"
 )
 
@@ -41,7 +41,8 @@ const usage = `SecureTunnel
 Usage:
   st server    -config server.yaml        run the control plane (optionally with an embedded edge);
                                           ST_DOMAIN=st.example.com can replace the file
-  st edge      -config edge.yaml          run a public edge
+  st edge      -config edge.yaml          run a public edge; -state-dir DIR for an enrolled one,
+                                          which enrolls first if ST_ENROLL_TOKEN is set
   st connector -config connector.yaml     run a connector inside a private network
   st connector -state-dir DIR             run an enrolled connector without a config file
   st connector -state-dir DIR -server URL -ca-sha256 PIN  (token in ST_ENROLL_TOKEN)
@@ -59,7 +60,7 @@ Usage:
       keeps a copy of the database to undo it with, unless -no-copy
 
   st health URL                   check a /v1/health or /.st/health URL; for container health checks
-  st health [-dir DIR]            check what runs from DIR (default .): a connector's tunnels, or the local control plane
+  st health [-dir DIR]            check what runs from DIR (default .): a connector's tunnels, an edge, or the local control plane
 
   st edge enroll      -server URL -token TOKEN -ca-sha256 PIN -dir DIR
   st connector enroll -server URL -token TOKEN -ca-sha256 PIN -dir DIR
@@ -255,6 +256,11 @@ func watchReset(ctx context.Context, stop func(), srv *controlplane.Server, data
 }
 
 func serveOnce(ctx context.Context, stop func(), f serverFile, cfgPath string, log *slog.Logger) error {
+	if f.Edge != nil {
+		f.EmbeddedEdge = true
+		f.EdgeSettings = api.EdgeSettings{TLSMode: f.Edge.TLS.Mode, ACMECA: f.Edge.TLS.ACME.CA, ACMEEmail: f.Edge.TLS.ACME.Email}
+		f.CertStorage, _ = certStorage(f)
+	}
 	srv, err := controlplane.Open(f.Config, log.With("component", "controlplane"))
 	if err != nil {
 		return err
@@ -312,12 +318,31 @@ func serveOnce(ctx context.Context, stop func(), f serverFile, cfgPath string, l
 
 func runEdge(args []string) error {
 	fs := flag.NewFlagSet("edge", flag.ExitOnError)
-	cfgPath := fs.String("config", "edge.yaml", "config file")
+	cfgPath := fs.String("config", "", "config file (default edge.yaml unless -state-dir is given)")
+	stateDir := fs.String("state-dir", "", "enrolled state directory; enough on its own")
+	server := fs.String("server", os.Getenv("ST_SERVER"), "with a token: control plane URL to enroll with if -state-dir is empty (or ST_SERVER)")
+	token := fs.String("token", "", "one-time enrollment token, used only if -state-dir is empty (or ST_ENROLL_TOKEN)")
+	pin := fs.String("ca-sha256", os.Getenv("ST_CA_SHA256"), "with a token: control plane CA pin (or ST_CA_SHA256)")
 	debug := fs.Bool("debug", false, "verbose logs")
 	_ = fs.Parse(args)
-	cfg, err := edge.LoadConfig(*cfgPath)
-	if err != nil {
-		return err
+	if *token == "" {
+		*token = os.Getenv("ST_ENROLL_TOKEN")
+	}
+	if *stateDir == "" && *token != "" {
+		return errors.New("an enrollment token needs -state-dir, where the edge keeps what enrolling gives it")
+	}
+	if *cfgPath == "" && *stateDir == "" {
+		*cfgPath = "edge.yaml"
+	}
+	cfg := remoteedge.Defaults(*stateDir)
+	if *cfgPath != "" {
+		var err error
+		if cfg, err = edge.LoadConfig(*cfgPath); err != nil {
+			return err
+		}
+		if *stateDir != "" {
+			cfg.StateDir = *stateDir
+		}
 	}
 	log := logger(*debug)
 	ctx, cancel := signalContext()
@@ -329,40 +354,17 @@ func runEdge(args []string) error {
 		}
 		return e.Run(ctx)
 	}
-
-	ag, err := agent.Load(cfg.StateDir, log.With("component", "agent"))
+	if *stateDir != "" {
+		if err := enrollIfNeeded(*stateDir, pki.KindEdge, *server, *token, *pin, log); err != nil {
+			return err
+		}
+	}
+	e, err := remoteedge.Start(ctx, cfg, log)
 	if err != nil {
-		return err
-	}
-	if ag.State().Kind != pki.KindEdge {
-		return fmt.Errorf("%s holds a %s identity, not an edge", cfg.StateDir, ag.State().Kind)
-	}
-	cfg.ConnectorCAPool = ag.CAPool()
-	cfg.Auth, cfg.SessionKey = ag.AuthBackend(), ag.SigningKey()
-	e, err := edge.New(cfg, log)
-	if err != nil {
-		return err
-	}
-	if err := e.Start(ctx); err != nil {
 		return err
 	}
 	defer e.Close()
-	a := e.Addrs()
-	log.Info("edge listening", "name", ag.State().Name, "https", a.HTTPS, "quic", a.QUIC, "http", a.HTTP, "control_plane", ag.State().Server)
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); ag.RunRenewal(ctx) }()
-	go func() {
-		defer wg.Done()
-		ag.Watch(ctx, "/v1/edge/config", agent.EdgeCache, func(b []byte) (int64, error) {
-			var c api.EdgeConfig
-			if err := json.Unmarshal(b, &c); err != nil {
-				return 0, err
-			}
-			return c.Version, e.Apply(c)
-		})
-	}()
-	wg.Wait()
+	e.Wait()
 	e.Drain()
 	return nil
 }
@@ -381,7 +383,7 @@ func runConnector(args []string) error {
 	}
 	log := logger(*debug)
 	if *stateDir != "" {
-		if err := enrollIfNeeded(*stateDir, *server, *token, *pin, log); err != nil {
+		if err := enrollIfNeeded(*stateDir, pki.KindConnector, *server, *token, *pin, log); err != nil {
 			return err
 		}
 	} else if *token != "" {
@@ -415,12 +417,12 @@ func runConnector(args []string) error {
 	return nil
 }
 
-// enrollIfNeeded enrolls the connector on its first start; see
+// enrollIfNeeded enrolls the connector or edge on its first start; see
 // agent.EnsureEnrolled.
-func enrollIfNeeded(dir, server, token, pin string, log *slog.Logger) error {
+func enrollIfNeeded(dir, kind, server, token, pin string, log *slog.Logger) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	enrolled, err := agent.EnsureEnrolled(ctx, dir, pki.KindConnector, server, token, pin)
+	enrolled, err := agent.EnsureEnrolled(ctx, dir, kind, server, token, pin)
 	switch {
 	case err != nil:
 		return err
@@ -428,7 +430,7 @@ func enrollIfNeeded(dir, server, token, pin string, log *slog.Logger) error {
 		st, _ := agent.Load(dir, log)
 		if st != nil {
 			s := st.State()
-			log.Info("enrolled", "org", s.Org, "site", s.Site, "name", s.Name, "state_dir", dir)
+			log.Info("enrolled", "identity", pki.Identity{Kind: s.Kind, Org: s.Org, Site: s.Site, Name: s.Name}.String(), "state_dir", dir)
 		}
 	case token != "":
 		log.Info("already enrolled; the enrollment token is not needed", "state_dir", dir)
@@ -463,7 +465,7 @@ func runEnroll(kind string, args []string) error {
 	if kind == "connector" {
 		fmt.Printf("run it with: st connector -state-dir %s\n", *dir)
 	} else {
-		fmt.Printf("set state_dir: %s in edge.yaml and run: st edge -config edge.yaml\n", *dir)
+		fmt.Printf("run it with: st edge -state-dir %s\n", *dir)
 	}
 	return nil
 }

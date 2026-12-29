@@ -303,13 +303,64 @@ test('a new organization takes its short name from the display name until one is
 
 test('the built-in edge is listed as healthy and cannot be revoked', async ({ page }) => {
   await page.goto(`${as.staff}/#/provider/edges`)
-  await expect(page.getByText('Enroll more edges to add regions or capacity.')).toBeVisible()
+  await expect(page.getByText('With a second edge on another server')).toBeVisible()
   const row = page.getByRole('row', { name: /built-in/ })
   await expect(row).toContainText('In the control plane')
   await expect(row).toContainText('Healthy')
   await expect(row).toContainText('Up to date')
   await expect(row).toContainText('Built in')
   await expect(row.getByRole('button', { name: /Revoke/ })).toHaveCount(0)
+})
+
+test('adding an edge gives a Compose file with its address and ports', async ({ page }) => {
+  await page.goto(`${as.staff}/#/provider/edges`)
+  await page.getByRole('button', { name: 'New edge' }).click()
+  await page.getByLabel('Edge name').fill('ams-2')
+  await page.getByLabel('Public IP address of its server').fill('203.0.113.7')
+  await page.getByRole('button', { name: 'Add edge' }).click()
+  const panel = page.getByRole('region', { name: 'Run ams-2 on its own server' })
+  await expect(panel).toContainText('command: ["edge", "-state-dir", "/data"]')
+  await expect(panel).toContainText('443/udp')
+  await expect(panel.getByRole('status')).toContainText('The edge is running and up to date')
+  await expect(panel.getByLabel('Waiting')).toHaveCount(3)
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/edge-new.png', fullPage: true })
+  await panel.getByRole('button', { name: 'Without Docker' }).click()
+  await expect(panel).toContainText('st edge -state-dir ams-2-state')
+})
+
+// The preview has no second server, so the answers are made up here.
+test('DNS records for a second edge show once it is ready', async ({ page }) => {
+  const base = { status: 'active', created_at: '2026-01-01T00:00:00Z', last_seen: new Date().toISOString(), config_version: 3, config_current: true, version: 'v0.1.19' }
+  let ready = false
+  await page.route('**/api/v1/edges', (r) =>
+    r.fulfill({
+      json: [
+        { ...base, id: 'b', name: 'built-in', builtin: true, health: 'healthy', address: '203.0.113.1:443', connectors: 3, ready: true },
+        ready
+          ? { ...base, id: 'e', name: 'ams-2', address: '203.0.113.7:443', connectors: 3, no_certificates: [], ready: true }
+          : { ...base, id: 'e', name: 'ams-2', address: '203.0.113.7:443', connectors: 1, waiting_count: 2, waiting: [{ org: 'acme', site: 'hq', name: 'nas' }, { org: 'globex', site: 'hq', name: 'nuc', old: true }], no_certificates: [], ready: false },
+      ],
+    }),
+  )
+  await page.route('**/api/v1/edges/dns', (r) =>
+    r.fulfill({ json: { names: ['*.st.example.com'], api: 'api.st.example.com', api_address: '203.0.113.1', edges: [{ name: 'built-in', addresses: ['203.0.113.1'], state: 'in' }, { name: 'ams-2', addresses: ['203.0.113.7'], state: 'out' }] } }),
+  )
+  await page.goto(`${as.staff}/#/provider/edges`)
+  const row = page.getByRole('row', { name: /ams-2/ })
+  await expect(row).toContainText('Getting ready')
+  await expect(row).toContainText('1 of 3')
+  await expect(row).toContainText('Update first: nuc (globex). No tunnel yet: nas (acme).')
+  const dns = page.getByRole('region', { name: 'DNS' })
+  await expect(dns).toContainText('Wait until it is ready before you add it.')
+  await expect(dns.getByText('Then send visitors to ams-2 too.')).toHaveCount(0)
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/edges-waiting.png', fullPage: true })
+  ready = true
+  await expect(dns.getByText('Then send visitors to ams-2 too.')).toBeVisible({ timeout: 15_000 })
+  await expect(dns).toContainText('First keep the API on the first server.')
+  await expect(dns).toContainText('203.0.113.7')
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/edges-ready.png', fullPage: true })
+  await page.getByRole('button', { name: 'Change the address of ams-2' }).click()
+  await expect(page.getByLabel('Public IP address')).toHaveValue('203.0.113.7')
 })
 
 // The identity provider is on another host. The browser must be allowed to

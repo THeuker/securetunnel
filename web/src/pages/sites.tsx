@@ -11,6 +11,7 @@ import { api, can, enc, useChange, useGet } from '@/lib/api'
 import { absolute } from '@/lib/format'
 import { freeName } from '@/lib/target'
 import { useSession } from '@/lib/session'
+import { tunnelText } from '@/lib/edges'
 
 export function SitesPage({ scope }: { scope: Scope }) {
   const { me } = useSession()
@@ -173,7 +174,7 @@ function SiteBlock({ scope, site }: { scope: Scope; site: Site }) {
                     <TableCell className={c.status === 'active' ? '' : 'text-destructive'}>
                       {c.status === 'active' ? 'Active' : 'Revoked'}
                       {c.status === 'active' && c.tunnels !== undefined && (
-                        <Sub className={c.tunnels ? undefined : 'text-destructive'}>{c.tunnels ? `${c.tunnels} tunnel${c.tunnels === 1 ? '' : 's'} to the edge` : 'No tunnel to the edge'}</Sub>
+                        <Sub className={c.tunnels ? undefined : 'text-destructive'}>{tunnelText(c)}</Sub>
                       )}
                     </TableCell>
                     <TableCell>

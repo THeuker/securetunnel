@@ -46,6 +46,9 @@ type Connector struct {
 	// Tunnels is how many tunnels to edges it had at its last report;
 	// connectors from before v0.1.5 do not report it.
 	Tunnels *int `json:"tunnels,omitempty"`
+	// Edges is the same for each edge by name; connectors from before
+	// v0.1.19 do not report it, and know only the control plane's edge.
+	Edges map[string]int `json:"edges,omitempty"`
 	AgentStatus
 }
 
@@ -63,8 +66,90 @@ type Edge struct {
 	// "unhealthy" with the reason in HealthError.
 	Health      string `json:"health,omitempty"`
 	HealthError string `json:"health_error,omitempty"`
+	// Address is the public host:port where connectors reach this edge
+	// itself, whatever DNS says. Connectors keep a tunnel to every edge
+	// that has one.
+	Address string `json:"address,omitempty"`
+	// NoCertificates are hostnames it has no certificate for; nil from
+	// edges that do not say. In lists, only those that another edge has.
+	NoCertificates *[]string `json:"no_certificates,omitempty"`
+	// Connectors counts the connectors with a tunnel to it. Waiting names
+	// those in contact without one, at most 20 of WaitingCount.
+	Connectors   int                `json:"connectors"`
+	Waiting      []WaitingConnector `json:"waiting,omitempty"`
+	WaitingCount int                `json:"waiting_count,omitempty"`
+	// Ready says that visitors may be sent to it: it is in contact and up to
+	// date, has the certificates, and every connector in contact is there.
+	Ready bool `json:"ready"`
 	AgentStatus
 }
+
+// WaitingConnector is a connector without a tunnel to an edge.
+type WaitingConnector struct {
+	Org  string `json:"org"`
+	Site string `json:"site"`
+	Name string `json:"name"`
+	// Old says that it runs a version that knows only one edge.
+	Old bool `json:"old,omitempty"`
+}
+
+// EdgeUpdate changes an edge's address.
+type EdgeUpdate struct {
+	Address string `json:"address"`
+}
+
+// EdgesDNS says which edges visitors reach. A name with the addresses of
+// several edges leads to all of them.
+type EdgesDNS struct {
+	// Names are the records that must hold the address of every edge.
+	Names []string `json:"names"`
+	// API is the control plane's own name, if a record for all names covers
+	// it: it needs a record of its own first, with only APIAddress, because
+	// other edges do not run the API.
+	API        string `json:"api,omitempty"`
+	APIAddress string `json:"api_address,omitempty"`
+	// APIExposed says that it leads to another edge now.
+	APIExposed bool      `json:"api_exposed,omitempty"`
+	Edges      []EdgeDNS `json:"edges"`
+}
+
+type EdgeDNS struct {
+	Name      string   `json:"name"`
+	Addresses []string `json:"addresses"`
+	// State is "in" when every name leads to it, "partly" or "out".
+	State string `json:"state"`
+}
+
+// EdgeSettings are for an edge that shares the certificates of the control
+// plane's own.
+type EdgeSettings struct {
+	Hostname  string `json:"hostname"`
+	TLSMode   string `json:"tls_mode"` // of the control plane's edge
+	ACMECA    string `json:"acme_ca,omitempty"`
+	ACMEEmail string `json:"acme_email,omitempty"`
+}
+
+// StorageRequest is an edge using the shared certificate storage. Op is
+// load, store, delete, exists, list, stat, lock or unlock. A lock lasts
+// StorageLease, and asking for it again keeps it.
+type StorageRequest struct {
+	Op        string `json:"op"`
+	Key       string `json:"key"`
+	Value     []byte `json:"value,omitempty"`
+	Recursive bool   `json:"recursive,omitempty"`
+}
+
+type StorageResponse struct {
+	Found    bool      `json:"found"` // for lock: got it
+	Value    []byte    `json:"value,omitempty"`
+	Keys     []string  `json:"keys,omitempty"`
+	Modified time.Time `json:"modified,omitzero"`
+	Size     int64     `json:"size,omitempty"`
+	Terminal bool      `json:"terminal,omitempty"`
+}
+
+// StorageLease is how long a lock outlives the edge that holds it.
+const StorageLease = 90 * time.Second
 
 // AgentStatus is what an edge or connector last reported about its config.
 // ConfigVersion is the version it applied; ConfigCurrent says whether that
@@ -506,10 +591,17 @@ type EnrollmentToken struct {
 	CAPin string `json:"ca_sha256"`
 	// Server is the control plane's API address, for the enroll command.
 	Server string `json:"server,omitempty"`
+	// Address is where connectors will reach a new edge.
+	Address string `json:"address,omitempty"`
+	// Ports are what an edge's server must let through for public TCP and UDP
+	// services, such as 2222/tcp, besides 80 and 443.
+	Ports []string `json:"ports,omitempty"`
 }
 
 type CreateEnrollmentToken struct {
 	Name string `json:"name"`
+	// Address is the public address of a new edge's server.
+	Address string `json:"address,omitempty"`
 }
 
 type AuditEvent struct {
@@ -735,12 +827,26 @@ func VerifySession(pub ed25519.PublicKey, token string) (SessionClaims, error) {
 // Allowlist is what a connector may dial. It is signed by the control plane
 // so neither an edge nor the network can widen it.
 type Allowlist struct {
-	Version  int64     `json:"version"`
-	Org      string    `json:"org"`
-	Site     string    `json:"site"`
-	Targets  []string  `json:"targets"`
-	IssuedAt time.Time `json:"issued_at"`
+	Version int64    `json:"version"`
+	Org     string   `json:"org"`
+	Site    string   `json:"site"`
+	Targets []string `json:"targets"`
+	// Edges are the edges to keep a tunnel to. Empty means the one that the
+	// connector learned when it enrolled. Connectors before v0.1.19 ignore it.
+	Edges    []ConnectorEdge `json:"edges,omitempty"`
+	IssuedAt time.Time       `json:"issued_at"`
 }
+
+// ConnectorEdge is an edge as connectors see it.
+type ConnectorEdge struct {
+	Name       string `json:"name"`
+	Address    string `json:"address"`     // host:port
+	ServerName string `json:"server_name"` // on its certificate
+}
+
+// BuiltinEdge is the name of the edge in the control plane process. No
+// enrolled edge may take it.
+const BuiltinEdge = "built-in"
 
 // SignedAllowlist carries the exact signed bytes and the signature.
 type SignedAllowlist struct {

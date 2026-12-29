@@ -35,7 +35,7 @@ func TestHealthPicksTheRole(t *testing.T) {
 		t.Fatalf("connected connector: %v", err)
 	}
 
-	if err := runHealth([]string{"-dir", state("edge")}); err == nil || !strings.Contains(err.Error(), "health URL") {
+	if err := runHealth([]string{"-dir", state("edge")}); err == nil || !strings.Contains(err.Error(), "not started") {
 		t.Fatalf("edge: %v", err)
 	}
 

@@ -19,6 +19,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -85,6 +86,7 @@ type Edge struct {
 	httpsSrv    *http.Server
 	running     atomic.Int64 // requests under way
 	draining    atomic.Bool
+	configured  atomic.Bool // it has had a config from the control plane
 	wg          sync.WaitGroup
 	closeOnce   sync.Once
 }
@@ -151,18 +153,23 @@ func New(cfg Config, log *slog.Logger) (*Edge, error) {
 			NextProtos:     []string{"h2", "http/1.1"},
 		}
 	case "acme":
-		certmagic.DefaultACME.Email = cfg.TLS.ACME.Email
-		certmagic.DefaultACME.Agreed = true
-		if cfg.TLS.ACME.CA != "" {
-			certmagic.DefaultACME.CA = cfg.TLS.ACME.CA
+		storage := cfg.CertStorage
+		if storage == nil {
+			storage = &certmagic.FileStorage{Path: cfg.TLS.ACME.Storage}
 		}
-		certmagic.Default.Storage = &certmagic.FileStorage{Path: cfg.TLS.ACME.Storage}
 		// Its own cache, not the package's: a server that resets starts
 		// a new edge in the same process, without the old certificates.
 		cache := certmagic.NewCache(certmagic.CacheOptions{
 			GetConfigForCert: func(certmagic.Certificate) (*certmagic.Config, error) { return e.magic, nil },
 		})
-		e.magic, e.magicCache = certmagic.New(cache, certmagic.Default), cache
+		e.magic, e.magicCache = certmagic.New(cache, certmagic.Config{Storage: storage}), cache
+		e.magic.Issuers = []certmagic.Issuer{certmagic.NewACMEIssuer(e.magic, certmagic.ACMEIssuer{
+			CA: cfg.TLS.ACME.CA, Email: cfg.TLS.ACME.Email, Agreed: true,
+			// The authority asks on 80 and 443; what arrives there gets to
+			// these ports, where this edge answers itself.
+			AltHTTPPort: portOf(cfg.Listen.HTTP), AltTLSALPNPort: portOf(cfg.Listen.HTTPS),
+			TrustedRoots: cfg.TLS.ACME.Roots,
+		})}
 		e.addCloser(func() error { cache.Stop(); return nil })
 		e.browserTLS = e.magic.TLSConfig()
 		e.browserTLS.MinVersion = tls.VersionTLS12
@@ -184,11 +191,6 @@ func (e *Edge) Start(ctx context.Context) error {
 	e.mu.Lock()
 	e.ctx = ctx
 	e.mu.Unlock()
-	if e.magic != nil && e.cfg.Hostname != "" {
-		if err := e.magic.ManageAsync(ctx, []string{e.cfg.Hostname}); err != nil {
-			return fmt.Errorf("acme: %w", err)
-		}
-	}
 	if err := e.startHTTPS(); err != nil {
 		e.Close()
 		return err
@@ -200,6 +202,12 @@ func (e *Edge) Start(ctx context.Context) error {
 	if err := e.startHTTP(); err != nil {
 		e.Close()
 		return err
+	}
+	if e.magic != nil && e.cfg.Hostname != "" {
+		e.manage(ctx, []string{e.cfg.Hostname})
+	}
+	if e.magic != nil && e.cfg.SharedHostname != "" && e.cfg.SharedHostname != e.cfg.Hostname {
+		e.manage(ctx, []string{e.cfg.SharedHostname})
 	}
 	if e.cfg.Auth != nil {
 		stop := make(chan struct{})
@@ -316,6 +324,7 @@ func (e *Edge) Apply(cfg api.EdgeConfig) error {
 	if err := e.setRoutes(routes, false); err != nil {
 		e.log.Error("apply routes", "err", err)
 	}
+	e.configured.Store(true)
 	e.recheckStreams()
 	e.endSessionUses()
 	if n := e.reg.closeWhere(func(en *entry) bool { return revoked[en.serial] }); n > 0 {
@@ -527,6 +536,11 @@ func (e *Edge) startQUIC(ctx context.Context) error {
 		addr = net.JoinHostPort(host, port)
 	}
 	ln, err := quic.ListenAddr(addr, e.tunnelTLS, tunnel.QUICConfig())
+	// After a reset, the edge before this one lets go of the port once its
+	// tunnels have said goodbye.
+	for i := 0; err != nil && i < 20 && sleep(ctx, 150*time.Millisecond); i++ {
+		ln, err = quic.ListenAddr(addr, e.tunnelTLS, tunnel.QUICConfig())
+	}
 	if err != nil {
 		return fmt.Errorf("listen quic: %w", err)
 	}
@@ -547,6 +561,15 @@ func (e *Edge) startQUIC(ctx context.Context) error {
 		}
 	}()
 	return nil
+}
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
 }
 
 func (e *Edge) startHTTP() error {
@@ -715,6 +738,16 @@ func (e *Edge) serveTunnel(sess tunnel.Session, state tls.ConnectionState) {
 	<-sess.Done()
 	e.reg.remove(en)
 	e.log.Info("connector offline", "connector", id.String(), "transport", sess.Transport(), "uptime", time.Since(en.info.Since).Round(time.Second))
+}
+
+// portOf is the port of a listen address, or 0.
+func portOf(listen string) int {
+	_, p, err := net.SplitHostPort(listen)
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(p)
+	return n
 }
 
 func siteKey(org, site string) string { return org + "/" + site }

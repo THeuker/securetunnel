@@ -29,6 +29,7 @@ export interface Connector {
   last_seen?: string
   created_at: string
   tunnels?: number
+  edges?: Record<string, number>
   version?: string
   config_version?: number
   config_current: boolean
@@ -44,10 +45,41 @@ export interface Edge {
   builtin?: boolean
   health?: string
   health_error?: string
+  address?: string
+  no_certificates?: string[]
+  connectors: number
+  waiting?: WaitingConnector[]
+  waiting_count?: number
+  ready: boolean
   version?: string
   config_version?: number
   config_current: boolean
   config_error?: string
+}
+
+export interface WaitingConnector {
+  org: string
+  site: string
+  name: string
+  old?: boolean
+}
+
+export interface EdgeUpdate {
+  address: string
+}
+
+export interface EdgesDNS {
+  names: string[]
+  api?: string
+  api_address?: string
+  api_exposed?: boolean
+  edges: EdgeDNS[]
+}
+
+export interface EdgeDNS {
+  name: string
+  addresses: string[]
+  state: string
 }
 
 export interface Resource {
@@ -171,10 +203,13 @@ export interface EnrollmentToken {
   expires_at: string
   ca_sha256: string
   server?: string
+  address?: string
+  ports?: string[]
 }
 
 export interface CreateEnrollmentToken {
   name: string
+  address?: string
 }
 
 export interface AuditEvent {

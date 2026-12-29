@@ -1,0 +1,38 @@
+# A second edge in Docker, on a public server of its own. The console's Edges
+# page gives this file with everything filled in; by hand:
+#
+#   1. Add the edge on the Edges page, with this server's public IP address.
+#   2. Fill in the three values below and save this as compose.yaml.
+#   3. docker compose up -d
+#   4. Wait until the Edges page says that it is ready, then change DNS as
+#      it shows. See "A second edge" in docs/pilot.md.
+#
+# On the first start the edge enrolls and keeps its identity, a copy of its
+# config and the certificates in the volume; later starts only run it.
+services:
+  edge:
+    image: ghcr.io/theuker/securetunnel:${ST_VERSION:-0.1}
+    command: ["edge", "-state-dir", "/data"]
+    environment:
+      ST_SERVER: https://cp.example.com:9443
+      ST_CA_SHA256: <the CA pin shown with the token>
+      ST_ENROLL_TOKEN: <the enrollment token>
+    ports:
+      - "443:443/tcp"
+      - "443:443/udp"          # QUIC from connectors
+      - "80:80/tcp"
+      # The port of each public TCP or UDP service, as on the first server,
+      # e.g. "2222:2222/tcp" or "51820:51820/udp".
+    volumes:
+      - state:/data
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+volumes:
+  state:

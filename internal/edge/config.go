@@ -17,6 +17,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/caddyserver/certmagic"
+
 	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/pki"
 )
@@ -65,6 +67,13 @@ type Config struct {
 	// shorten it.
 	AccessLogInterval time.Duration `yaml:"-"`
 
+	// CertStorage replaces the directory in TLS.ACME.Storage: it is shared
+	// with the other edges.
+	CertStorage certmagic.Storage `yaml:"-"`
+	// SharedHostname is the name connectors expect of every edge, if it is
+	// not Hostname.
+	SharedHostname string `yaml:"-"`
+
 	// StateDir, if set, is an enrolled edge's state directory: routes and
 	// revocations come from the control plane, and connector_ca is not
 	// needed. Written by "st edge enroll".
@@ -103,6 +112,8 @@ type ACME struct {
 	CA string `yaml:"ca"`
 	// Storage is the directory for certificates and account keys.
 	Storage string `yaml:"storage"`
+	// Roots verify the CA's own server. Tests set it.
+	Roots *x509.CertPool `yaml:"-"`
 }
 
 // Route publishes one target behind one site.

@@ -55,6 +55,13 @@ type Config struct {
 	CertLifetime time.Duration `yaml:"cert_lifetime"`
 	// TokenLifetime is how long an enrollment token stays valid.
 	TokenLifetime time.Duration `yaml:"token_lifetime"`
+	// EmbeddedEdge says that an edge runs in this process, at EdgeAddress.
+	EmbeddedEdge bool `yaml:"-"`
+	// EdgeSettings are how that edge gets its certificates, for the others.
+	EdgeSettings api.EdgeSettings `yaml:"-"`
+	// CertStorage is where it keeps them. Other edges share it. By default
+	// it is in the data directory.
+	CertStorage string `yaml:"-"`
 	// AuthURL is the public base URL of the login host, e.g.
 	// https://auth.example.com. Edges serve it; it must resolve to them.
 	// Needed for resources with access "sso".
@@ -140,6 +147,9 @@ func (c *Config) setDefaults() error {
 	if c.EdgeAddress == "" {
 		return errors.New("edge_address is required: the host:port connectors dial")
 	}
+	if c.CertStorage == "" {
+		c.CertStorage = filepath.Join(c.DataDir, "certs")
+	}
 	if c.CertLifetime <= 0 {
 		c.CertLifetime = 24 * time.Hour
 	}
@@ -215,6 +225,7 @@ type Server struct {
 	stop        chan struct{}
 	alerts      alerter
 	sender      *notify.Sender
+	certs       certStorage
 	metrics     *http.Server
 
 	httpSrv      *http.Server
@@ -241,6 +252,7 @@ func Open(cfg Config, log *slog.Logger) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, log: log, store: st, authMux: http.NewServeMux(), consoleMux: http.NewServeMux(), stop: make(chan struct{}),
 		providers: providerCache{m: map[string]cachedProvider{}}, guarded: notify.GuardedClient(15 * time.Second)}
+	s.certs.files.Path = cfg.CertStorage
 	s.authRoutes(s.authMux)
 	s.consoleRoutes(s.consoleMux)
 	if cfg.ConsoleURL != "" {
@@ -520,6 +532,7 @@ func (s *Server) Close() error {
 	if s.metrics != nil {
 		s.metrics.Close()
 	}
+	s.certs.close()
 	s.alerts.wg.Wait()
 	s.domainChecks.Wait()
 	return s.store.Close()
@@ -544,6 +557,8 @@ type LocalEdge interface {
 	// EnsureCertificate says whether the edge has a certificate for host,
 	// which now leads to it. If not, it asks for one soon.
 	EnsureCertificate(host string) bool
+	// HasCertificate only says whether it has one.
+	HasCertificate(host string) bool
 }
 
 // SetLocalEdge tells the server about the edge in its own process.
@@ -683,10 +698,6 @@ func (s *Server) WatchEdgeConfig(ctx context.Context, apply func(api.EdgeConfig)
 		s.notify.wait(ctx, last, time.Hour)
 	}
 }
-
-// BuiltinEdgeName is how the edge in the control plane process is listed.
-// No enrolled edge may take it.
-const BuiltinEdgeName = "built-in"
 
 // builtinEdge is what the control plane knows about its own edge.
 type builtinEdge struct {

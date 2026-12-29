@@ -22,7 +22,7 @@ export const test = base.extend<{ page: Page }>({
       if (m.text().includes('status of 404') && m.location().url.endsWith('/identity-provider')) return
       // Setup tests make the server refuse things, and go away for a
       // moment to reset, on purpose.
-      if (Object.values(fresh).some((u) => page.url().startsWith(u)) && /status of (40[013]|502)/.test(m.text())) return
+      if (Object.values(fresh).some((u) => page.url().startsWith(u)) && /status of (40[013]|50[23])/.test(m.text())) return
       problems.push('console: ' + m.text())
     })
     await page.addInitScript(() => {

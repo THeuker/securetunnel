@@ -184,6 +184,12 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		e.serveSignIn(w, req, host != authHost)
 		return
 	}
+	if rt == nil && e.cfg.Auth != nil && !e.configured.Load() {
+		// It has just started and does not know its services yet.
+		w.Header().Set("Retry-After", "2")
+		page.Error(w, req, http.StatusServiceUnavailable, "Starting - 503 service unavailable", "This server has just started. Try again in a few seconds.", "starting")
+		return
+	}
 	if rt == nil {
 		page.Error(w, req, http.StatusNotFound, "Unknown address - 404 not found", "There is no service at "+host+".", "unknown host")
 		return

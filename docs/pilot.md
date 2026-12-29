@@ -299,6 +299,7 @@ A connector only makes outgoing connections: no inbound rules, no port forwardin
 | --- | --- | --- |
 | The edge (`edge.example.com`) | 443/udp | The tunnels, over QUIC |
 | The edge | 443/tcp | The tunnels, when UDP does not get through |
+| Every other edge, by the address on the Edges page | 443/udp and 443/tcp | The same, if you run [a second edge](#a-second-edge) |
 | The API (`cp.example.com`, or `api.` under your domain after the quick setup) | 9443/tcp | Enrolling, configuration and certificate renewal, all the time |
 | `ghcr.io` and `pkg-containers.githubusercontent.com` | 443/tcp | Downloading the Docker image |
 
@@ -306,7 +307,7 @@ It also needs DNS, the right time (usually NTP, 123/udp), and access to the serv
 
 Turn off TLS inspection for the edge and the API. The connector trusts only your own server's CA, so it refuses a connection that a firewall decrypts and signs again.
 
-Each connector keeps one tunnel to the edge. When it drops, the connector sets it up again by itself, and requests wait up to 5 seconds for it. For redundancy, add a second connector on another machine in the same site: the edge then uses both, and passes over one that cannot reach a service.
+Each connector keeps one tunnel to each edge, so one tunnel with a single edge. When it drops, the connector sets it up again by itself, and requests wait up to 5 seconds for it. For redundancy, add a second connector on another machine in the same site: the edge then uses both, and passes over one that cannot reach a service.
 
 ### Larger UDP buffers
 
@@ -322,6 +323,45 @@ sysctl net.core.rmem_max net.core.wmem_max   # shows the new values
 ```
 
 Then restart what runs there, because the buffers are set when it starts: `docker restart st-office-connector` for a connector, and `docker compose restart securetunnel` in `/opt/securetunnel` on the server, which interrupts your services for a moment. Only QUIC (443/udp) uses these buffers.
+
+### A second edge
+
+With one server, everything is away when that server is. A second edge on a server of its own, preferably at another provider or location, keeps published services reachable. Each connector then keeps a tunnel to both edges, and both have all certificates and settings.
+
+What it covers, and what not:
+
+| The server that is down | What goes on | What does not |
+| --- | --- | --- |
+| The second edge | Everything, through the first | Open WebSockets, SSH sessions and downloads that went through it break and have to start again |
+| The first server | Services without sign-in, and people who are already signed in to a service, through the second | Signing in, PINs, guest codes, the console, changes, and new certificates. They run on the first server only |
+
+Both edges are in DNS at the same time and share the work. When one is down, browsers go on to the other address by themselves, mostly within seconds. Some other programs try only one address, and fail until they look the name up again.
+
+You need:
+
+- A public Linux server with a fixed IP address and Docker. It holds the private keys of all your certificates, so protect it like the first.
+- Its firewall lets in 443/tcp, 443/udp and 80/tcp, and the port of each public TCP and UDP service. The first server lets it in on 9443/tcp.
+- Customers' networks that limit outgoing traffic allow the new address too: see [Firewall rules for a connector](#firewall-rules-for-a-connector).
+- The control plane, and then all connectors, on version 0.1.19 or later. Older connectors know only the first edge, so half of the visitors would find their services unavailable.
+
+Then:
+
+1. On the **Edges** page choose **New edge** and give a name and the public IP address of the new server.
+2. Save the Compose file it shows as `compose.yaml` on the new server and run `docker compose up -d`. The file is also in `deploy/edge-compose.yml`. Without Docker, use the commands on the second tab and `deploy/systemd/securetunnel-edge.service`.
+3. Wait until the edge says **Ready**: it runs, it has the certificates, and every connector that is online has a tunnel to it. The page names the connectors that do not. **Do not change DNS before that.**
+4. Under **DNS**, the page then shows the records to add. First, if `*.st.example.com` covers the API, give `api.st.example.com` a record of its own with only the first server's address: connectors and edges get their settings there, and the second edge cannot answer. Then add the new address next to the existing one, so `*.st.example.com` has two A records. The same goes for the edge, sign-in and console names if they have records of their own.
+5. Customers' own domains need nothing if they have the CNAME to `edge.st.example.com`. Where a customer used an A record, add the second address there.
+
+A record with a TTL of 5 minutes or less lets you take a server out quickly.
+
+Good to know:
+
+- Try it: stop the second edge and open a service, then start it, wait for Ready, and stop the first server for a moment.
+- Limits per visitor count at each edge separately.
+- When you publish a TCP or UDP service on a port of its own, open that port in both Compose files and firewalls.
+- When the second edge or a connector's tunnel to it is away for 5 minutes, you get an [alert](#7-alerts).
+- To remove an edge, take its address out of DNS, wait for the TTL, and choose **Revoke** on the Edges page. When a server gets another address, change it there with **Address**.
+- If your first server uses its own certificate files instead of Let's Encrypt, they are not shared. Give the second edge an `edge.yaml` with `tls.mode: files` and the same certificates; `examples/edge-enrolled.yaml` is a start.
 
 ### Changing and removing
 
@@ -352,7 +392,7 @@ An HTTP load balancer in front of the edge may send several people's requests ov
 
 The control plane checks every minute for:
 
-- a connector without contact for 5 minutes, or one that keeps in touch but has no tunnel to the edge (outbound 443 blocked);
+- a connector without contact for 5 minutes, or one that keeps in touch but has no tunnel to the edge, or to one of the edges (outbound 443 blocked);
 - an edge without contact, or the built-in edge failing 3 health checks in a row;
 - a connector that rejected its config;
 - a certificate within 6 hours of expiry that has not renewed;
@@ -417,7 +457,7 @@ The copy holds every secret. When you hand the server to someone else, clear **K
 Afterwards:
 
 - **Connectors** have to be enrolled again. On each machine, remove the old container first, for example `docker rm -f st-office-connector`, and run the new command from the console. The old volume may stay.
-- **Remote edges** stop serving your services at once. Enroll them again too.
+- **Other edges** stop serving your services at once. Enroll them again too.
 - **Microsoft Entra or another identity provider** keeps the app registration. Use the same one again; you only need a client secret whose Value you still know, or a new one.
 
 To remove SecureTunnel altogether, run `docker compose down -v` in `/opt/securetunnel`, which deletes the data and certificates for good, and then delete the folder.
@@ -429,7 +469,7 @@ To remove SecureTunnel altogether, run `docker compose down -v` in `/opt/securet
 3. Set the new version, for example `ST_VERSION=0.2` in a `.env` file next to `docker-compose.yml`, then run `docker compose pull && docker compose up -d`.
 4. Check `docker compose logs` for the new version, `/v1/health`, and the Config column in the console.
 
-Services are away for the few seconds it takes to restart the server. Requests under way get 5 seconds to finish first, but WebSockets, SSH sessions and other long connections break. Connectors come back by themselves within seconds. Updating a connector goes unnoticed if its site has a second one that is online, apart from long connections: update them one at a time.
+With [a second edge](#a-second-edge), upgrade the first server, then the second, waiting for Ready in between. Services are away for the few seconds it takes to restart the server; with two edges, most visitors go through the other. Requests under way get 5 seconds to finish first, but WebSockets, SSH sessions and other long connections break. Connectors come back by themselves within seconds. Updating a connector goes unnoticed if its site has a second one that is online, apart from long connections: update them one at a time.
 
 The database schema only migrates forward. To go back to an older release, restore the backup you took before upgrading. Connectors and remote edges keep working across a control plane upgrade; upgrade them afterwards by replacing the binary and restarting the service, or for a connector in Docker, by changing the image tag and recreating the container. Ones too old to report their config show Not reported.
 
@@ -443,6 +483,7 @@ The database schema only migrates forward. To go back to an older release, resto
 | A connector container is unhealthy or restarting | `docker logs` of it: no tunnel to the edge (443 out), or it could not enroll because the token was used or expired (1 hour), or the server or pin is wrong. Add the connector in the console again and start it with the new token |
 | A connector logs "was removed or revoked in the console" | It runs with an identity the server no longer accepts. Add it in the console again, remove the old container and run the new command. Connectors before 0.1.15 log "connector is not active" and also need their volume removed |
 | A connector is Behind | It cannot reach `cp.example.com:9443`, or it is stopped |
+| An edge stays at Getting ready | The Edges page says what is missing. Connectors: their network does not allow the new address, or they are older than 0.1.19. Certificates: open that server's logs |
 | Connector without a tunnel | It reaches the control plane but not the edge: outbound 443 (TCP and UDP) is blocked or inspected, or `edge.example.com` resolves wrong; see [Firewall rules for a connector](#firewall-rules-for-a-connector) |
 | "Too many requests - 429" | The Access log shows who and for which service. If it is normal use of a busy app, edit the service and raise its limit per visitor. If the log shows one address, such as `172.17.0.1`, for everyone, the edge does not see real addresses, and visitors without sign-in share one limit |
 | Sometimes 502 bad gateway | The organization's Access log, with Show set to Failed: each row names the service and the reason |

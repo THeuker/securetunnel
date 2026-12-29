@@ -143,6 +143,8 @@ type Connector struct {
 	dialer  net.Dialer
 	tunnels atomic.Int32   // open tunnels, for StatusFile
 	old     sync.WaitGroup // tunnels that were replaced
+	links   links
+	pinned  bool // the config says which edge, whatever the list says
 	// allowed is closed once the first allowlist is in.
 	allowed   chan struct{}
 	allowOnce sync.Once
@@ -159,6 +161,7 @@ type allowlist struct {
 // New validates cfg and loads the connector's certificate.
 func New(cfg Config, log *slog.Logger) (*Connector, error) {
 	var ag *agent.Agent
+	pinned := cfg.StateDir == "" || cfg.Edge != "" || cfg.EdgeQUIC != "" || cfg.ServerName != ""
 	if cfg.StateDir != "" {
 		var err error
 		if ag, err = agent.Load(cfg.StateDir, log); err != nil {
@@ -214,13 +217,14 @@ func New(cfg Config, log *slog.Logger) (*Connector, error) {
 		log:     log,
 		tlsConf: tc,
 		agent:   ag,
+		pinned:  pinned,
 		dialer:  net.Dialer{Timeout: cfg.DialTimeout, KeepAlive: 30 * time.Second},
 		allowed: make(chan struct{}),
 	}
 	if ag != nil {
 		// The control plane alerts when a connector keeps polling but has
 		// no tunnel to an edge.
-		ag.ReportTunnels(func() int { return int(c.tunnels.Load()) })
+		ag.Report(c.status)
 	}
 	al := &allowlist{version: -1, targets: map[string]bool{}}
 	for _, a := range cfg.Allow {
@@ -262,8 +266,9 @@ func (c *Connector) applyAllowlist(b []byte) (int64, error) {
 		next.targets[normalize(t)] = true
 	}
 	c.allow.Store(next)
+	c.log.Info("applied allowlist", "version", al.Version, "targets", len(al.Targets), "edges", max(len(al.Edges), 1))
+	c.setEdges(al.Edges)
 	c.allowOnce.Do(func() { close(c.allowed) })
-	c.log.Info("applied allowlist", "version", al.Version, "targets", len(al.Targets))
 	return al.Version, nil
 }
 
@@ -307,25 +312,24 @@ func (c *Connector) Run(ctx context.Context) error {
 		case <-ctx.Done():
 		}
 	}
-	for i := range c.cfg.Connections {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			c.loop(ctx, i)
-		}()
-	}
+	c.startLinks(ctx)
 	wg.Wait()
+	<-ctx.Done()
+	// After ctx ends, nothing adds links.
+	c.links.mu.Lock()
+	c.links.mu.Unlock() //nolint:staticcheck // waits for a reconcile under way
+	c.links.wg.Wait()
 	c.old.Wait()
 	return ctx.Err()
 }
 
-func (c *Connector) loop(ctx context.Context, slot int) {
-	log := c.log.With("slot", slot)
+func (c *Connector) loop(ctx context.Context, l *link, slot int) {
 	backoff := time.Second
 	quicIn := c.cfg.QUICRetry
 	var lost time.Time // when a tunnel that had worked for a while ended
 	for ctx.Err() == nil {
-		sess, err := c.dial(ctx)
+		log := l.logger(c.log).With("slot", slot)
+		sess, err := c.dial(ctx, l)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -336,19 +340,17 @@ func (c *Connector) loop(ctx context.Context, slot int) {
 			} else {
 				backoff = min(backoff*2, time.Minute)
 			}
-			log.Warn("connect to edge failed", "edge", c.cfg.Edge, "err", err, "retry_in", wait.Round(time.Millisecond))
+			log.Warn("connect to edge failed", "err", err, "retry_in", wait.Round(time.Millisecond))
 			if !sleep(ctx, wait) {
 				return
 			}
 			continue
 		}
-		log.Info("connected to edge", "edge", c.cfg.Edge, "transport", sess.Transport())
+		log.Info("connected to edge", "transport", sess.Transport())
 		start := time.Now()
-		c.tunnels.Add(1)
-		c.writeStatus()
-		last := c.hold(ctx, log, newSession(sess), &quicIn)
-		c.tunnels.Add(-1)
-		c.writeStatus()
+		c.opened(l, sess.RemoteAddr())
+		last := c.hold(ctx, log, l, newSession(sess), &quicIn)
+		c.closed(l)
 		if ctx.Err() != nil {
 			return
 		}
@@ -396,7 +398,7 @@ func sleep(ctx context.Context, d time.Duration) bool {
 
 // hold serves a tunnel until it ends, and returns the last one: a tunnel over
 // TCP is replaced as soon as QUIC works.
-func (c *Connector) hold(ctx context.Context, log *slog.Logger, s *session, quicIn *time.Duration) *session {
+func (c *Connector) hold(ctx context.Context, log *slog.Logger, l *link, s *session, quicIn *time.Duration) *session {
 	go c.serve(s)
 	since := time.Now()
 	for {
@@ -417,7 +419,7 @@ func (c *Connector) hold(ctx context.Context, log *slog.Logger, s *session, quic
 		}
 		*quicIn = min(*quicIn*2, quicRetryMax)
 		qctx, cancel := context.WithTimeout(ctx, c.cfg.QUICTimeout)
-		q, err := c.dialQUIC(qctx)
+		q, err := c.dialQUIC(qctx, l)
 		cancel()
 		if err != nil {
 			log.Debug("QUIC still unavailable", "err", err, "retry_in", *quicIn)
@@ -449,15 +451,15 @@ func (c *Connector) hold(ctx context.Context, log *slog.Logger, s *session, quic
 	}
 }
 
-func (c *Connector) dial(ctx context.Context) (tunnel.Session, error) {
+func (c *Connector) dial(ctx context.Context, l *link) (tunnel.Session, error) {
 	switch c.cfg.Transport {
 	case tunnel.TransportQUIC:
-		return c.dialQUIC(ctx)
+		return c.dialQUIC(ctx, l)
 	case tunnel.TransportTCP:
-		return c.dialTLS(ctx)
+		return c.dialTLS(ctx, l)
 	}
 	qctx, cancel := context.WithTimeout(ctx, c.cfg.QUICTimeout)
-	sess, err := c.dialQUIC(qctx)
+	sess, err := c.dialQUIC(qctx, l)
 	cancel()
 	if err == nil {
 		return sess, nil
@@ -465,24 +467,26 @@ func (c *Connector) dial(ctx context.Context) (tunnel.Session, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	c.log.Debug("QUIC unavailable, falling back to TLS over TCP", "err", err)
-	return c.dialTLS(ctx)
+	c.log.Debug("QUIC unavailable, falling back to TLS over TCP", "edge", l.name, "err", err)
+	return c.dialTLS(ctx, l)
 }
 
-func (c *Connector) dialQUIC(ctx context.Context) (tunnel.Session, error) {
-	conn, err := quic.DialAddr(ctx, c.cfg.EdgeQUIC, c.tlsConf.Clone(), tunnel.QUICConfig())
+func (c *Connector) dialQUIC(ctx context.Context, l *link) (tunnel.Session, error) {
+	t := l.target.Load()
+	conn, err := quic.DialAddr(ctx, t.quic, c.tlsFor(t), tunnel.QUICConfig())
 	if err != nil {
 		return nil, fmt.Errorf("quic: %w", err)
 	}
 	return tunnel.NewQUICSession(conn), nil
 }
 
-func (c *Connector) dialTLS(ctx context.Context) (tunnel.Session, error) {
+func (c *Connector) dialTLS(ctx context.Context, l *link) (tunnel.Session, error) {
+	t := l.target.Load()
 	d := tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second},
-		Config:    c.tlsConf.Clone(),
+		Config:    c.tlsFor(t),
 	}
-	conn, err := d.DialContext(ctx, "tcp", c.cfg.Edge)
+	conn, err := d.DialContext(ctx, "tcp", t.edge)
 	if err != nil {
 		return nil, fmt.Errorf("tls: %w", err)
 	}

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -71,17 +72,60 @@ type Agent struct {
 	cert    atomic.Pointer[tls.Certificate]
 	client  *http.Client
 
-	mu      sync.Mutex
-	report  map[string]configReport // by watched path
-	tunnels func() int              // open tunnels, for connectors
+	mu     sync.Mutex
+	report map[string]configReport // by watched path
+	extra  func() url.Values       // more to report
+	news   chan struct{}           // there is something to report
 }
 
-// ReportTunnels has each poll tell the control plane how many tunnels to
-// edges are open.
-func (a *Agent) ReportTunnels(f func() int) {
+// Report has each poll also tell the control plane what f returns: a
+// connector's tunnels, or the certificates an edge misses.
+func (a *Agent) Report(f func() url.Values) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.tunnels = f
+	a.extra = f
+}
+
+// Changed says that Report has something new. It goes out within seconds
+// instead of with the next poll.
+func (a *Agent) Changed() {
+	select {
+	case a.news <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Agent) path(name string) string { return filepath.Join(a.dir, name) }
+
+func readFile(path string) ([]byte, error) { return os.ReadFile(path) }
+
+// reportPause keeps a connector whose tunnel comes and goes from polling
+// all the time.
+const reportPause = 2 * time.Second
+
+// pollOrNews is Poll, cut short when there is something to report.
+func (a *Agent) pollOrNews(ctx context.Context, path string, after int64) (b []byte, changed bool, err error) {
+	pctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var cut atomic.Bool
+	go func() {
+		select {
+		case <-pctx.Done():
+			return
+		case <-time.After(reportPause):
+		}
+		select {
+		case <-pctx.Done():
+		case <-a.news:
+			cut.Store(true)
+			cancel()
+		}
+	}()
+	b, changed, err = a.Poll(pctx, path, after, 50*time.Second)
+	if err != nil && cut.Load() && ctx.Err() == nil {
+		return nil, false, nil
+	}
+	return b, changed, err
 }
 
 // configReport is what Watch tells the control plane on each poll: the
@@ -268,19 +312,23 @@ func unusable(ctx context.Context, dir string) string {
 	if time.Now().After(a.NotAfter()) {
 		return "the certificate of this " + a.state.Kind + " has expired"
 	}
-	if a.state.Kind != pki.KindConnector {
-		return ""
+	path := ConnectorPath
+	if a.state.Kind == pki.KindEdge {
+		path = EdgePath
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if _, _, err := a.Poll(ctx, ConnectorPath, -1, 0); Removed(err) {
-		return "this connector was removed in the console"
+	if _, _, err := a.Poll(ctx, path, -1, 0); Removed(err) {
+		return "this " + a.state.Kind + " was removed in the console"
 	}
 	return ""
 }
 
 // ConnectorPath is where connectors get their allowlist.
 const ConnectorPath = "/v1/connector/allowlist"
+
+// EdgePath is where edges get their config.
+const EdgePath = "/v1/edge/config"
 
 // EnsureEnrolled lets an agent enroll on its first start, so one command,
 // or one container, both enrolls and runs it. If dir holds no identity yet
@@ -335,7 +383,7 @@ func Load(dir string, log *slog.Logger) (*Agent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("not enrolled (%w); run the enroll command first", err)
 	}
-	a := &Agent{dir: dir, log: log}
+	a := &Agent{dir: dir, log: log, news: make(chan struct{}, 1)}
 	if err := json.Unmarshal(b, &a.state); err != nil {
 		return nil, fmt.Errorf("%s: %w", stateFile, err)
 	}
@@ -473,15 +521,15 @@ func (a *Agent) Poll(ctx context.Context, path string, after int64, wait time.Du
 	q := url.Values{"after": {strconv.FormatInt(after, 10)}, "wait": {strconv.Itoa(int(wait / time.Second))}, "version": {version.Get()}}
 	a.mu.Lock()
 	rep, ok := a.report[path]
-	tunnels := a.tunnels
+	extra := a.extra
 	a.mu.Unlock()
 	if ok {
 		q.Set("applied", strconv.FormatInt(rep.applied, 10))
 		if rep.err != "" {
 			q.Set("error", rep.err)
 		}
-		if tunnels != nil {
-			q.Set("tunnels", strconv.Itoa(tunnels()))
+		if extra != nil {
+			maps.Copy(q, extra())
 		}
 	}
 	u := a.state.Server + path + "?" + q.Encode()
@@ -542,7 +590,7 @@ func (a *Agent) Watch(ctx context.Context, path, cacheName string, apply func([]
 	applied := after
 	backoff := time.Second
 	for ctx.Err() == nil {
-		b, changed, err := a.Poll(ctx, path, after, 50*time.Second)
+		b, changed, err := a.pollOrNews(ctx, path, after)
 		if err != nil {
 			if ctx.Err() != nil {
 				return

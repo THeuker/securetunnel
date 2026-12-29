@@ -20,6 +20,7 @@ import (
 	"github.com/THeuker/securetunnel/internal/connector"
 	"github.com/THeuker/securetunnel/internal/controlplane"
 	"github.com/THeuker/securetunnel/internal/pki"
+	"github.com/THeuker/securetunnel/internal/remoteedge"
 	"github.com/THeuker/securetunnel/internal/store"
 )
 
@@ -172,7 +173,7 @@ func runHealth(args []string) error {
 		return healthURL(args[0])
 	}
 	fs := flag.NewFlagSet("health", flag.ExitOnError)
-	dir := fs.String("dir", ".", "state directory of a connector, or of the control plane")
+	dir := fs.String("dir", ".", "state directory of a connector or edge, or of the control plane")
 	_ = fs.Parse(args)
 	if fs.NArg() > 0 {
 		return errors.New("usage: st health [URL | -dir DIR]")
@@ -185,7 +186,13 @@ func runHealth(args []string) error {
 		fmt.Println("ok")
 		return nil
 	case pki.KindEdge:
-		return errors.New("for an edge, give its health URL, e.g. st health https://127.0.0.1/.st/health")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := remoteedge.Health(ctx, *dir); err != nil {
+			return err
+		}
+		fmt.Println("ok")
+		return nil
 	}
 	return healthURL(serverHealthURL)
 }
