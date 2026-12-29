@@ -272,6 +272,21 @@ test('an organization is headed by its display name, with the short name under i
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('acme')
 })
 
+// A nonce is random, so it may look like the start of the placeholder.
+test('styles work with a nonce that starts with underscores', async ({ page }) => {
+  const nonce = '__ygetMF1ck8A3CNVNqVWlTu'
+  await page.route(`${as.staff}/`, async (route) => {
+    const r = await route.fetch()
+    const was = /name="st-csp-nonce" content="([^"]+)"/.exec(await r.text())![1]
+    const headers = r.headers()
+    headers['content-security-policy'] = headers['content-security-policy'].replaceAll(was, nonce)
+    await route.fulfill({ response: r, headers, body: (await r.text()).replaceAll(was, nonce) })
+  })
+  await page.goto(`${as.staff}/#/orgs/globex/resources`)
+  await page.getByLabel('Switch to').click()
+  await expect(page.getByRole('option')).toHaveText(['acme', 'Globex'])
+})
+
 test('a new organization takes its short name from the display name until one is typed', async ({ page }) => {
   await page.goto(`${as.staff}/#/`)
   await page.getByRole('button', { name: 'New organization' }).first().click()

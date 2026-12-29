@@ -5,7 +5,9 @@ import { setNonce } from 'get-nonce'
 // use it for the few style tags they add. Scripts never get a nonce.
 export const cspNonce = document.querySelector<HTMLMetaElement>('meta[name="st-csp-nonce"]')?.content ?? ''
 
-if (cspNonce && !cspNonce.startsWith('__')) setNonce(cspNonce)
+// Without a server, in development, the placeholder is still there. Look for
+// all of it: a nonce is random and may start with underscores itself.
+if (cspNonce && cspNonce !== '__ST_CSP_NONCE__') setNonce(cspNonce)
 
 // Trusted Types: the page may not turn strings into HTML. The one exception
 // is Radix Select, which sets a fixed stylesheet as innerHTML. This policy
