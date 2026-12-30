@@ -48,12 +48,13 @@ Browser ──HTTPS──▶ EDGE (public)  ◀══ QUIC / TLS over TCP 443 �
 - **Verified hostnames:** an organization can only publish hostnames under a domain it proved it controls with a DNS TXT record, or under its own `<org>.<default_domain>`. No two organizations can hold overlapping domains.
 - **Client addresses behind load balancers:** edges can trust `X-Forwarded-For` from listed proxies, or read PROXY protocol headers from L4 load balancers, so policies and logs see the real client.
 - **Access policies (Cedar):** each organization can add [Cedar](https://www.cedarpolicy.com) policies on top of the resources' allow lists, using the user, their groups, the resource, its site, and the request's method, path, client address and time. Edges evaluate them on every request, without asking the control plane.
+- **Policy templates:** the provider writes a rule once, such as no guests or only from certain addresses, and applies it to all organizations or to those it chooses. Organizations see it and cannot change it; it can only forbid.
 - **TCP behind sign-in:** SSH, RDP and databases get a hostname instead of an open port. Users run `st access tcp <hostname>`, which signs them in through the browser once and carries each connection over the edges' HTTPS port; it works as an SSH `ProxyCommand` or as a local port. Policies and service tokens apply as for HTTP, and open connections close within a second when access is withdrawn. Public TCP ports remain, as an explicit choice, and can be limited to client addresses.
 - **Service tokens:** scripts, monitoring and other machines use SSO resources with a per-organization token instead of a browser sign-in. Edges check tokens offline against hashes, a token gets in only where a resource or a policy allows it, and deleting one takes effect within a second. The console shows when each was last used.
 - **Pilot operations:** edges and connectors report the config version they applied, why they rejected a newer one, and their software version; the console shows which are up to date, behind or failing. `/v1/health` (API) and `/.st/health` (any edge hostname) answer health checks, and `st server backup` and `st server restore` copy and restore the database while keeping the replaced one. Releases are tagged builds for Linux, Windows and macOS with checksums, plus a multi-platform image on ghcr.io. See the [pilot guide](docs/pilot.md).
 - **Identity for apps:** every proxied request carries `X-St-Identity`, an ES256 JWT (60 s) signed with a per-organization key, published at `<auth_url>/o/<org>/jwks.json`. Apps that verify it can trust who the user is without their own login.
 
-**Not yet** (rest of the MVP and later, see the design doc): expiring share links, policy templates shared across organizations, Postgres, a gRPC/Connect API, HTTP/3 to browsers, SAML, admin MFA enforcement and group-based admin roles.
+**Not yet** (rest of the MVP and later, see the design doc): expiring share links, Postgres, a gRPC/Connect API, HTTP/3 to browsers, SAML, admin MFA enforcement and group-based admin roles.
 
 ### How sign-in works
 
@@ -248,7 +249,9 @@ The JSON quoting above is for PowerShell 7; in Git Bash, set `MSYS_NO_PATHCONV=1
 | `DELETE /v1/orgs/{org}/users/{id}/sessions` | Sign a user out everywhere; they have to sign in again at the identity provider |
 | `GET /v1/policy-schema` | The Cedar schema policies are checked against |
 | `GET /v1/orgs/{org}/policies`, `GET/PUT/DELETE .../policies/{name}` | Cedar policies (`text`, optional `description`, `disabled`) |
-| `POST /v1/orgs/{org}/policies/test` | Dry run: would this user get in? (`resource`, `email`, `groups`, `method`, `path`, `ip`, `time`, optional draft `with_policies`) |
+| `POST /v1/orgs/{org}/policies/test` | Dry run: would this user get in? (`resource`, `email`, `groups`, `method`, `path`, `ip`, `time`, optional drafts `with_policies` and `with_template`) |
+| `GET /v1/policy-templates`, `GET/PUT/DELETE .../{name}` | Policies for several organizations: `kind` is `cedar` (with `text`), `no_guests` or `addresses` (with `allow_ips`); `all_orgs`, or `orgs` with short names; optional `label`, `description`, `disabled` |
+| `GET /v1/orgs/{org}/policy-templates` | The templates that apply to an organization |
 | `GET/POST /v1/admins`, `PATCH/DELETE /v1/admins/{id}` | Provider staff (`email`, `role`) |
 | `GET/POST /v1/orgs/{org}/admins`, `PATCH/DELETE .../admins/{id}` | An organization's admins |
 | `GET/POST /v1/tokens`, `DELETE /v1/tokens/{id}` | Provider-wide API tokens (`name`, `role`, optional `ttl`) |
@@ -263,7 +266,7 @@ Each route needs a scope and a least role:
 | | Viewer | Operator | Admin |
 | --- | --- | --- | --- |
 | **Organization** (provider staff, or that organization's admins) | read everything, dry-run policies | the display name, sites, connector tokens and revocation, resources, domains, policies, signing users out | the identity provider, admins, API tokens |
-| **Provider** (staff only) | the global audit log, edges | | create and delete organizations, edges, staff, provider tokens, the provider's identity provider |
+| **Provider** (staff only) | the global audit log, edges, policy templates | | create and delete organizations, edges, policy templates, staff, provider tokens, the provider's identity provider |
 
 Anything in another organization answers 404, as if it did not exist. Admins cannot change or remove their own account.
 
@@ -373,6 +376,8 @@ when { context.path == "/health" };
 ```
 
 Save one with `PUT /v1/orgs/acme/policies/office-only` and `{"text": "..."}`. Edges apply changes within a second. Before saving, `POST /v1/orgs/acme/policies/test` shows how a request would be decided and which policies decided it, with your drafts in `with_policies`. A request that the rules refuse whoever signs in, for example from the wrong address, gets the 403 page at once instead of the sign-in page; it is logged at the edge and counted in the metrics, not audited, because it has no user. When it depends on who the user is, they sign in first. A denial is logged at the edge with the deciding policies and audited at sign-in. If an organization's policies ever fail to compile on an edge, its SSO resources are refused rather than opened.
+
+A policy template counts as a policy of every organization it applies to, under the name `provider/<name>`. It holds only `forbid` statements, so no policy of the organization can undo it, and it lets nobody in. Like other policies it covers resources behind sign-in, not public ones. A `PUT` replaces the whole template, with its list of organizations.
 
 ### Service tokens
 

@@ -237,6 +237,15 @@ With both off, anyone on the internet can open it, and the console says so.
 
 **Advanced** adds groups, service tokens and Cedar policies for the whole organization. Simple keeps such settings and says that they are there. No policy can let in an address that the service itself does not allow.
 
+### One rule for several customers
+
+Under Provider, **Policy templates** holds rules that you write once. Choose what it does, **No guests or PINs**, **Only from certain addresses** or your own rule in Cedar, and which organizations it is for: some, or all of them, also new ones. A change applies everywhere within a second.
+
+- A template can only keep people out, never let them in. An organization sees it on its Access page and cannot change it or turn it off.
+- Try it before you save: below the form, choose an organization and a service. A wrong address list locks everyone out of their services at every organization it is for. The console stays open, so you can turn the template off there.
+- It covers services with sign-in. A public service is not covered, and an organization's operators can make a service public.
+- Services, groups and tokens have other names at every organization, so a rule that names one does nothing for the others.
+
 ### Signing someone out
 
 **Sign out everywhere**, under Users, ends everything a person has open within a second: pages, downloads, remote desktops and other live connections in any tab, `st access` connections, and the console if they are an admin of that organization. A page that is already on their screen stays there until they click something. When they come back:

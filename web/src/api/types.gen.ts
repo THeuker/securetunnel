@@ -147,6 +147,21 @@ export interface Policy {
   error?: string
 }
 
+export interface PolicyTemplate {
+  name: string
+  label?: string
+  description?: string
+  kind: string
+  allow_ips?: string[]
+  text: string
+  disabled?: boolean
+  all_orgs?: boolean
+  orgs?: string[]
+  created_at?: string
+  updated_at?: string
+  error?: string
+}
+
 export interface PolicyTest {
   resource: string
   email?: string
@@ -159,6 +174,7 @@ export interface PolicyTest {
   ip?: string
   time?: string
   with_policies?: Policy[]
+  with_template?: PolicyTemplate
 }
 
 export interface PolicyTestResult {

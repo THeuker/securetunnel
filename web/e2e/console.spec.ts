@@ -17,7 +17,7 @@ test('staff land on the organizations and can open one', async ({ page }) => {
 
 test('every page loads for staff', async ({ page }) => {
   const org = ['resources', 'sites', 'alerts', 'access-log', 'domains', 'policies', 'users', 'service-tokens', 'sign-in', 'notifications', 'admins', 'tokens', 'audit']
-  const provider = ['edges', 'alerts', 'notifications', 'staff', 'tokens', 'sign-in', 'audit']
+  const provider = ['edges', 'policy-templates', 'alerts', 'notifications', 'staff', 'tokens', 'sign-in', 'audit']
   for (const p of [...org.map((t) => `/orgs/acme/${t}`), ...provider.map((t) => `/provider/${t}`)]) {
     await page.goto(`${as.staff}/#${p}`)
     await expect(page.locator('main h2').first()).toBeVisible()
@@ -154,6 +154,74 @@ test('a PIN is set, kept, changed and removed', async ({ page }) => {
   await item.getByRole('button', { name: 'Remove it' }).click()
   await save()
   await expect(item).not.toContainText('PIN')
+})
+
+test('a policy template is written once and shows at the organizations it is for', async ({ page }) => {
+  await page.goto(`${as.staff}/#/provider/policy-templates`)
+  await page.getByRole('button', { name: 'New template' }).click()
+  // A ready-made one needs only organizations.
+  await page.getByRole('button', { name: 'Save template' }).click()
+  await expect(page.getByText('Choose at least one organization')).toBeVisible()
+  await page.getByLabel('acme', { exact: true }).check()
+  await expect(page.getByText('Applies to every service with sign-in at acme')).toBeVisible()
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/template-new.png', fullPage: true })
+
+  // It can be tried first: guests are out, others are not.
+  await page.getByLabel('Resource', { exact: true }).click()
+  await page.getByRole('option', { name: /^partners/ }).click()
+  await page.getByLabel('User email').fill('ada@supplier.test')
+  await page.getByLabel('Signs in as a guest').check()
+  await page.getByRole('button', { name: 'Try it' }).click()
+  await expect(page.getByText('Denied', { exact: true })).toBeVisible()
+  await expect(page.getByText('provider/no-guests-or-pins')).toBeVisible()
+  await page.getByLabel('Signs in as a guest').uncheck()
+  await page.getByRole('button', { name: 'Try it' }).click()
+  await expect(page.getByText('Allowed', { exact: true })).toBeVisible()
+
+  // Another kind, with a name of its own.
+  await page.getByRole('radio', { name: /Only from certain addresses/ }).check()
+  await page.getByLabel('IP addresses').fill('127.0.0.0/8, 203.0.113.7')
+  await page.getByLabel('Name', { exact: true }).fill('Office only')
+  await page.getByLabel('Description (optional)').fill('Agreed in the contract')
+  await page.getByRole('button', { name: 'Save template' }).click()
+  const row = page.getByRole('row').filter({ hasText: 'Office only' })
+  await expect(row).toContainText('Only from 127.0.0.0/8, 203.0.113.7')
+  await expect(row).toContainText('acme')
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/templates.png', fullPage: true })
+
+  // Its admins see it, in both modes, and cannot change it; others do not.
+  await page.goto(`${as.admin}/#/orgs/acme/policies`)
+  const rules = page.getByRole('region', { name: 'Set by your provider' })
+  await expect(rules).toContainText('Office only')
+  await expect(rules).toContainText('Agreed in the contract')
+  await expect(rules.getByRole('link')).toHaveCount(0)
+  await expect(rules.getByRole('button')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Advanced', exact: true }).click()
+  await expect(rules).toContainText('context.ip.isInRange')
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/template-org.png', fullPage: true })
+  await page.goto(`${as.staff}/#/orgs/globex/policies`)
+  await expect(page.getByRole('heading', { name: 'Access', exact: true })).toBeVisible()
+  await expect(rules).toHaveCount(0)
+
+  // Your own rule starts from the one there is.
+  await page.goto(`${as.staff}/#/provider/policy-templates`)
+  await page.getByRole('button', { name: 'Edit Office only' }).click()
+  await expect(page.getByLabel('IP addresses')).toHaveValue('127.0.0.0/8, 203.0.113.7')
+  await page.getByRole('radio', { name: /Your own rule/ }).check()
+  await expect(page.getByLabel('Cedar policy')).toContainText('context.ip.isInRange')
+  await expect(page.getByText('This rule names a service')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Cancel' }).click()
+
+  // A new one starts from an example, which names a group.
+  await page.getByRole('button', { name: 'New template' }).click()
+  await page.getByRole('radio', { name: /Your own rule/ }).check()
+  await expect(page.getByText('This rule names a service')).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+
+  await page.getByRole('button', { name: 'Edit Office only' }).click()
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  await page.getByRole('button', { name: 'Delete template' }).click()
+  await expect(page.getByText('No templates yet')).toBeVisible()
 })
 
 test('viewers only read', async ({ page }) => {

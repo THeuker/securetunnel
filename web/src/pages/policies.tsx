@@ -2,7 +2,7 @@ import { Fragment, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { AlertCircle, Loader2 } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import type { Policy, PolicyTest, PolicyTestResult, Resource, ServiceToken } from '@/api/types.gen'
+import type { Policy, PolicyTemplate, PolicyTest, PolicyTestResult, Resource, ServiceToken } from '@/api/types.gen'
 import type { Scope } from '@/App'
 import { CedarEditor } from '@/components/cedar-editor'
 import { ActionError, Confirm, EmptyState, Field, Loadable, Mono, NAME_HELP, NAME_PATTERN, SelectField, TextField } from '@/components/common'
@@ -160,9 +160,11 @@ function Editor({ scope, policy, onDraft }: { scope: Scope; policy: Policy | nul
   )
 }
 
-function DryRun({ scope, resources, draft }: { scope: Scope; resources: Resource[]; draft: { name: string; text: string } | null }) {
+// DryRun asks how a request would be decided, with the draft of a policy or
+// of a template.
+export function DryRun({ scope, resources, draft, template }: { scope: Scope; resources: Resource[]; draft: { name: string; text: string } | null; template?: PolicyTemplate }) {
   const { me } = useSession()
-  const [v, setV] = useState({ resource: resources[0]?.name ?? '', who: 'user', token: '', email: '', groups: '', method: 'GET', path: '/', ip: '', useDraft: true })
+  const [v, setV] = useState({ resource: resources[0]?.name ?? '', who: 'user', token: '', email: '', guest: false, groups: '', method: 'GET', path: '/', ip: '', useDraft: true })
   const tokens = useGet<ServiceToken[]>(`${scope.base}/service-tokens`)
   const tokenNames = (tokens.data ?? []).map((t) => t.name)
   const token = v.token || tokenNames[0] || ''
@@ -183,9 +185,10 @@ function DryRun({ scope, resources, draft }: { scope: Scope; resources: Resource
             e.preventDefault()
             const t: PolicyTest = asToken
               ? { resource, service_token: token, method: v.method || 'GET', path: v.path || '/' }
-              : { resource, email: v.email, groups: list(v.groups), method: v.method || 'GET', path: v.path || '/' }
+              : { resource, email: v.email, guest: v.guest, groups: list(v.groups), method: v.method || 'GET', path: v.path || '/' }
             if (v.ip) t.ip = v.ip
             if (draft && v.useDraft && can(me, 'operator')) t.with_policies = [{ name: draft.name, text: draft.text } as Policy]
+            if (template) t.with_template = template
             test.mutate(t)
           }}
         >
@@ -206,6 +209,14 @@ function DryRun({ scope, resources, draft }: { scope: Scope; resources: Resource
             <TextField id="try-path" label="Path" value={v.path} onChange={(e) => setV({ ...v, path: e.target.value })} />
             <TextField id="try-ip" label="Client address" placeholder="192.0.2.10" value={v.ip} onChange={(e) => setV({ ...v, ip: e.target.value })} />
           </div>
+          {!asToken && (
+            <div className="mt-4 flex items-center gap-2">
+              <Checkbox id="try-guest" checked={v.guest} onCheckedChange={(c) => setV({ ...v, guest: c === true })} />
+              <Label htmlFor="try-guest" className="font-normal">
+                Signs in as a guest
+              </Label>
+            </div>
+          )}
           {draft && can(me, 'operator') && (
             <div className="mt-4 flex items-center gap-2">
               <Checkbox id="try-draft" checked={v.useDraft} onCheckedChange={(c) => setV({ ...v, useDraft: c === true })} />

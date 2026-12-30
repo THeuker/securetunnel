@@ -517,6 +517,28 @@ type Policy struct {
 	Error string `json:"error,omitempty"`
 }
 
+// PolicyTemplate is a policy that the provider writes once and applies to
+// all organizations, new ones too, or to those in Orgs. It can only forbid.
+type PolicyTemplate struct {
+	Name  string `json:"name"`
+	Label string `json:"label,omitempty"` // what people call it
+	// Description says to the organizations what it is for.
+	Description string `json:"description,omitempty"`
+	// Kind is "cedar", the default, with the policy in Text, or a
+	// ready-made one, for which the server writes Text: "no_guests" keeps
+	// out guests and PINs, "addresses" everyone who is not at AllowIPs.
+	Kind      string    `json:"kind"`
+	AllowIPs  []string  `json:"allow_ips,omitempty"`
+	Text      string    `json:"text"`
+	Disabled  bool      `json:"disabled,omitempty"`
+	AllOrgs   bool      `json:"all_orgs,omitempty"`
+	Orgs      []string  `json:"orgs,omitempty"`
+	CreatedAt time.Time `json:"created_at,omitzero"`
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
+	// Error is set when a stored template no longer validates; see Policy.
+	Error string `json:"error,omitempty"`
+}
+
 // PolicyTest asks how a request would be decided, without making it.
 type PolicyTest struct {
 	Resource string   `json:"resource"`
@@ -534,6 +556,9 @@ type PolicyTest struct {
 	// WithPolicies are drafts evaluated as if saved, replacing saved
 	// policies of the same name.
 	WithPolicies []Policy `json:"with_policies,omitempty"`
+	// WithTemplate is the same for a policy template, evaluated as if it
+	// were on and applied to this organization.
+	WithTemplate *PolicyTemplate `json:"with_template,omitempty"`
 }
 
 type PolicyTestResult struct {

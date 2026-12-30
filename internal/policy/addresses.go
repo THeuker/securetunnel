@@ -1,9 +1,7 @@
 package policy
 
 import (
-	"net/netip"
 	"strconv"
-	"strings"
 
 	"github.com/THeuker/securetunnel/internal/api"
 )
@@ -24,19 +22,8 @@ func AddressRules(resources []api.Resource) []api.Policy {
 		if r.Access != "sso" || len(r.AllowIPs) == 0 {
 			continue
 		}
-		// Stored addresses are valid prefixes. Should one not be, it lets
-		// nobody in: an error inside a forbid would make Cedar skip it.
-		in := []string{}
-		for _, a := range r.AllowIPs {
-			if p, err := netip.ParsePrefix(a); err == nil {
-				in = append(in, "context.ip.isInRange(ip("+strconv.Quote(p.String())+"))")
-			}
-		}
-		if len(in) == 0 {
-			in = append(in, "false")
-		}
 		out = append(out, api.Policy{Org: r.Org, Name: AddressPolicyID(r.Name),
-			Text: `forbid (principal, action == Action::"access", resource == Resource::` + strconv.Quote(r.Name) + ")\nunless { " + strings.Join(in, " || ") + " };"})
+			Text: `forbid (principal, action == Action::"access", resource == Resource::` + strconv.Quote(r.Name) + ")\nunless { " + inAddresses(r.AllowIPs) + " };"})
 	}
 	return out
 }

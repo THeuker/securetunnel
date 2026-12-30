@@ -370,6 +370,13 @@ func (s *Server) orgEngine(ctx context.Context, org api.Organization, drafts []a
 	if err != nil {
 		return nil, err
 	}
+	templates, err := s.store.OrgPolicyTemplates(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range templates {
+		saved = append(saved, api.Policy{Name: policy.TemplatePolicyID(t.Name), Text: t.Text})
+	}
 	byName := map[string]int{}
 	for i, p := range saved {
 		byName[p.Name] = i

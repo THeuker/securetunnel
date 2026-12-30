@@ -5,6 +5,7 @@ import type { Policy, Resource } from '@/api/types.gen'
 import type { Scope } from '@/App'
 import { AccessFields, ModeToggle, useAccessMode } from '@/components/access-fields'
 import { ActionError, EmptyState, Loadable, Mono, PageHeader, Sub } from '@/components/common'
+import { ProviderRules } from '@/components/provider-rules'
 import { Button } from '@/components/ui/button'
 import { accessFields, accessOf, accessProblem, describeAccess, needsAdvanced } from '@/lib/access'
 import { api, can, enc, useChange, useGet } from '@/lib/api'
@@ -40,6 +41,7 @@ export function AccessPage({ scope }: { scope: Scope }) {
           </Button>
         )}
       </PageHeader>
+      <ProviderRules scope={scope} cedar={advanced} />
       {advanced ? (
         <Policies scope={scope} />
       ) : (

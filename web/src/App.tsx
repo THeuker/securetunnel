@@ -35,6 +35,7 @@ import { AuditPage } from '@/pages/audit'
 import { EdgesPage } from '@/pages/edges'
 import { AlertsPage } from '@/pages/alerts'
 import { NotificationsPage } from '@/pages/notifications'
+import { PolicyTemplatesPage } from '@/pages/policy-templates'
 
 // Scope is where a page acts: one organization, or the whole provider.
 export type Scope = { kind: 'org'; org: string; base: string } | { kind: 'provider'; base: '' }
@@ -67,6 +68,7 @@ const PUBLISH: Tab = { id: 'publish', label: 'Publish a service', need: 'operato
 
 const PROVIDER_TABS: Tab[] = [
   { id: 'edges', label: 'Edges', need: 'viewer', page: EdgesPage },
+  { id: 'policy-templates', label: 'Policy templates', need: 'viewer', page: PolicyTemplatesPage },
   { id: 'alerts', label: 'Alerts', need: 'viewer', page: AlertsPage },
   { id: 'notifications', label: 'Notifications', need: 'viewer', page: NotificationsPage },
   { id: 'staff', label: 'Staff', need: 'admin', page: AdminsPage },
@@ -288,7 +290,8 @@ function OrgArea() {
 
 function ProviderArea() {
   const { me } = useSession()
-  const title = useOnlyOrg() ? 'Settings' : 'Provider'
+  const only = useOnlyOrg()
+  const title = only ? 'Settings' : 'Provider'
   const { tab } = useParams()
   const tabs = PROVIDER_TABS.filter((t) => can(me, t.need))
   const current = tabs.find((t) => t.id === tab)
@@ -300,7 +303,7 @@ function ProviderArea() {
   const Page = current.page
   return (
     <>
-      <ContextHeader title={title} subtitle="Edges, staff and settings for the whole instance" tabs={tabs} base="/provider" label={title} />
+      <ContextHeader title={title} subtitle="Edges, staff and settings for the whole instance" tabs={only ? tabs.filter((t) => t.id !== 'policy-templates') : tabs} base="/provider" label={title} />
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
         <Page key={current.id} scope={{ kind: 'provider', base: '' }} />
       </main>

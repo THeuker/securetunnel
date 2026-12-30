@@ -598,7 +598,7 @@ func (s *Server) EdgeConfig(ctx context.Context) (api.EdgeConfig, error) {
 	if err != nil {
 		return api.EdgeConfig{}, err
 	}
-	policies, err := s.store.AllPolicies(ctx)
+	policies, err := s.allPolicies(ctx)
 	if err != nil {
 		return api.EdgeConfig{}, err
 	}
@@ -631,7 +631,7 @@ func (s *Server) EdgeConfig(ctx context.Context) (api.EdgeConfig, error) {
 // "principal is User". Edges deny their organization's SSO resources until
 // they are fixed.
 func (s *Server) warnInvalidPolicies() {
-	list, err := s.store.AllPolicies(context.Background())
+	list, err := s.allPolicies(context.Background())
 	if err != nil {
 		s.log.Error("check policies", "err", err)
 		return

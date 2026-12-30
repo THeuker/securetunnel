@@ -86,6 +86,10 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	route("GET /v1/edges/dns", scopeProvider, v, s.edgesDNS)
 	route("PATCH /v1/edges/{name}", scopeProvider, a, s.updateEdge)
 	route("DELETE /v1/edges/{name}", scopeProvider, a, s.revokeEdge)
+	route("GET /v1/policy-templates", scopeProvider, v, s.listPolicyTemplates)
+	route("GET /v1/policy-templates/{name}", scopeProvider, v, s.getPolicyTemplate)
+	route("PUT /v1/policy-templates/{name}", scopeProvider, a, s.putPolicyTemplate)
+	route("DELETE /v1/policy-templates/{name}", scopeProvider, a, s.deletePolicyTemplate)
 	route("GET /v1/admins", scopeProvider, a, s.listAdmins)
 	route("POST /v1/admins", scopeProvider, a, s.addAdmin)
 	route("PATCH /v1/admins/{id}", scopeProvider, a, s.updateAdmin)
@@ -127,6 +131,7 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	route("GET /v1/orgs/{org}/domains/{name}/dns", scopeOrg, v, s.domainDNS)
 	route("POST /v1/orgs/{org}/domains/{name}/verify", scopeOrg, o, s.verifyDomain)
 	route("DELETE /v1/orgs/{org}/domains/{name}", scopeOrg, o, s.deleteDomain)
+	route("GET /v1/orgs/{org}/policy-templates", scopeOrg, v, s.listOrgPolicyTemplates)
 	route("GET /v1/orgs/{org}/policies", scopeOrg, v, s.listPolicies)
 	route("POST /v1/orgs/{org}/policies/test", scopeOrg, v, s.testPolicy)
 	route("GET /v1/orgs/{org}/policies/{name}", scopeOrg, v, s.getPolicy)
@@ -1440,7 +1445,18 @@ func (s *Server) testPolicy(w http.ResponseWriter, r *http.Request, _ string) {
 			return
 		}
 	}
-	eng, err := s.orgEngine(r.Context(), o, in.WithPolicies)
+	drafts := in.WithPolicies
+	if t := in.WithTemplate; t != nil {
+		if t.Name == "" {
+			t.Name = "draft"
+		}
+		if err := completeTemplate(t); err != nil {
+			writeErr(w, http.StatusBadRequest, "with_template: "+err.Error())
+			return
+		}
+		drafts = append(drafts, api.Policy{Name: policy.TemplatePolicyID(t.Name), Text: t.Text})
+	}
+	eng, err := s.orgEngine(r.Context(), o, drafts)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
