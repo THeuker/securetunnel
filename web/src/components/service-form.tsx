@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { ChevronDown, Loader2 } from 'lucide-react'
 import { Link } from 'react-router'
 import type { Domain, Resource, Site } from '@/api/types.gen'
 import type { Scope } from '@/App'
@@ -66,6 +66,8 @@ export function ServiceForm({
     limit: String(e?.rate_limit ?? 0),
     share: e ? !!e.share_connections : true, // the API leaves out false
   })
+  // Publishing works without these; whoever edits came to change something.
+  const [more, setMore] = useState(!!e)
   const domains = useGet<Domain[]>(`${scope.base}/domains`)
   const resources = useGet<Resource[]>(`${scope.base}/resources`)
   // What someone chose of the address; the rest follows from the service.
@@ -112,6 +114,16 @@ export function ServiceForm({
   }
   const target = parseTarget(v.where, v.kind)
   const read = typeof target === 'string' ? null : target
+  const secure = web && read?.scheme === 'https'
+  const unit = web ? 'requests' : udp ? 'new connections' : 'connections'
+  // What the closed connection settings are set to.
+  const connection = [
+    v.limit === '-1' ? 'No limit per visitor.' : `Up to ${(Number(v.limit) || 6000).toLocaleString('en-US')} ${unit} a minute per visitor.`,
+    web && (v.share ? 'Reuses connections.' : 'Does not reuse connections.'),
+    secure && v.serverName.trim() && `Server name ${v.serverName.trim()}.`,
+  ]
+    .filter(Boolean)
+    .join(' ')
   const siteOptions: [string, string][] = sites.map((s) => [s.name, s.name])
   if (v.site && !sites.some((s) => s.name === v.site)) siteOptions.unshift([v.site, v.site])
 
@@ -191,7 +203,7 @@ export function ServiceForm({
         />
         {siteOptions.length > 1 && <SelectField id="service-site" label="Network" value={v.site} onChange={(s) => setV({ ...v, site: s })} options={siteOptions} />}
       </div>
-      {web && read?.scheme === 'https' && (
+      {secure && (
         <label className="-mt-2 flex cursor-pointer items-start gap-2 text-sm">
           <Checkbox checked={v.trust} onCheckedChange={(c) => setV({ ...v, trust: c === true })} className="mt-0.5" />
           <span>
@@ -199,17 +211,6 @@ export function ServiceForm({
             <span className="block text-muted-foreground">Common for a NAS, a router or a hypervisor. Also allows the older encryption that some of them need.</span>
           </span>
         </label>
-      )}
-      {e && web && read?.scheme === 'https' && (
-        <TextField
-          id="service-server-name"
-          label="Server name (optional)"
-          placeholder="nas.local"
-          maxLength={253}
-          help="Only for a server that asks for a particular name in the TLS handshake. Empty works for most."
-          value={v.serverName}
-          onChange={set('serverName')}
-        />
       )}
       <TextField id="service-name" label="Name" required maxLength={100} placeholder={kind.name} value={v.label} onChange={set('label')} />
       {named && (
@@ -282,6 +283,7 @@ export function ServiceForm({
           onChange={set('port')}
         />
       )}
+      {e?.hostname && e.hostname !== (named ? hostname : '') && <p className="-mt-3 text-sm text-muted-foreground">Signed-in users sign in again on the new address. Links to {e.hostname} stop working.</p>}
       <section aria-labelledby="service-access" className="rounded-lg border bg-card p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h3 id="service-access" className="font-semibold">
@@ -308,26 +310,56 @@ export function ServiceForm({
           noSignIn={udp}
         />
       </section>
-      {(e || advanced) && (
-        <SelectField
-          id="service-limit"
-          label="Limit per visitor"
-          help="Stops one person or script from flooding the service. Raise it for an app that says too many requests."
-          value={v.limit}
-          onChange={(limit) => setV({ ...v, limit })}
-          options={limitOptions(e?.rate_limit ?? 0, web ? 'requests' : udp ? 'new connections' : 'connections')}
-        />
-      )}
-      {web && (e || advanced) && (
-        <label className="flex cursor-pointer items-start gap-2 text-sm">
-          <Checkbox checked={v.share} onCheckedChange={(c) => setV({ ...v, share: c === true })} className="mt-0.5" />
-          <span>
-            Reuse connections
-            <span className="block text-muted-foreground">Share connections between visitors and your app.</span>
-          </span>
-        </label>
-      )}
-      {e?.hostname && e.hostname !== (named ? hostname : '') && <p className="text-sm text-muted-foreground">Signed-in users sign in again on the new address. Links to {e.hostname} stop working.</p>}
+      <section aria-labelledby="service-connection" className="rounded-lg border bg-card">
+        <h3>
+          <button
+            type="button"
+            aria-expanded={more}
+            onClick={() => setMore(!more)}
+            className="flex w-full items-center justify-between gap-4 rounded-lg p-5 text-left focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+          >
+            <span className="min-w-0">
+              <span id="service-connection" className="block font-semibold">
+                Connection settings
+              </span>
+              {!more && <span className="mt-1 block text-sm break-words text-muted-foreground">{connection}</span>}
+            </span>
+            <ChevronDown aria-hidden className={cn('size-4 shrink-0 text-muted-foreground', more && 'rotate-180')} />
+          </button>
+        </h3>
+        {more && (
+          <div className="grid gap-5 px-5 pb-5">
+            <SelectField
+              id="service-limit"
+              label="Limit per visitor"
+              help="Stops one person or script from flooding the service. Raise it for an app that says too many requests."
+              value={v.limit}
+              onChange={(limit) => setV({ ...v, limit })}
+              options={limitOptions(e?.rate_limit ?? 0, unit)}
+            />
+            {web && (
+              <label className="flex cursor-pointer items-start gap-2 text-sm">
+                <Checkbox checked={v.share} onCheckedChange={(c) => setV({ ...v, share: c === true })} className="mt-0.5" />
+                <span>
+                  Reuse connections
+                  <span className="block text-muted-foreground">Share connections between visitors and your app.</span>
+                </span>
+              </label>
+            )}
+            {secure && (
+              <TextField
+                id="service-server-name"
+                label="Server name (optional)"
+                placeholder="nas.local"
+                maxLength={253}
+                help="Only for a server that asks for a particular name in the TLS handshake. Empty works for most."
+                value={v.serverName}
+                onChange={set('serverName')}
+              />
+            )}
+          </div>
+        )}
+      </section>
       <div>
         <ActionError error={problem ? new Error(problem) : save.error} />
         <div className="flex flex-wrap items-center gap-2">
