@@ -317,7 +317,7 @@ A connector only makes outgoing connections: no inbound rules, no port forwardin
 
 It also needs DNS, the right time (usually NTP, 123/udp), and access to the services it publishes when those are in another VLAN or have their own firewall. IPv4 is enough, as long as the server's names have an A record.
 
-Turn off TLS inspection for the edge and the API. The connector trusts only your own server's CA, so it refuses a connection that a firewall decrypts and signs again.
+Turn off TLS inspection for the edge and the API. The connector trusts only your own server's CA, so it refuses a connection that a firewall decrypts and signs again. These connections also always use post-quantum key exchange (ML-KEM-1024), which some firewalls cannot inspect: FortiGate, for example, can break them with flow-based inspection. Exclude both addresses from inspection there.
 
 Each connector keeps one tunnel to each edge, so one tunnel with a single edge. When it drops, the connector sets it up again by itself, and requests wait up to 5 seconds for it. For redundancy, add a second connector on another machine in the same site: the edge then uses both, and passes over one that cannot reach a service.
 

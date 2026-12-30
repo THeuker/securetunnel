@@ -177,11 +177,12 @@ func New(cfg Config, log *slog.Logger) (*Edge, error) {
 		getCert = e.magic.GetCertificate
 	}
 	e.tunnelTLS = &tls.Config{
-		MinVersion:     tls.VersionTLS13,
-		GetCertificate: getCert,
-		ClientAuth:     tls.RequireAndVerifyClientCert,
-		ClientCAs:      e.connectorCAs,
-		NextProtos:     []string{tunnel.ALPN},
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: tunnel.KeyExchange(),
+		GetCertificate:   getCert,
+		ClientAuth:       tls.RequireAndVerifyClientCert,
+		ClientCAs:        e.connectorCAs,
+		NextProtos:       []string{tunnel.ALPN},
 	}
 	return e, nil
 }
@@ -719,7 +720,7 @@ func (e *Edge) serveTunnel(sess tunnel.Session, state tls.ConnectionState) {
 	if revoked {
 		sess.Close()
 	}
-	e.log.Info("connector online", "connector", id.String(), "transport", sess.Transport(), "remote", en.info.Remote, "tunnels", len(e.reg.list(key)))
+	e.log.Info("connector online", "connector", id.String(), "transport", sess.Transport(), "key_exchange", state.CurveID.String(), "remote", en.info.Remote, "tunnels", len(e.reg.list(key)))
 	go func() {
 		// A connector only opens a stream to say that it takes no more on
 		// this tunnel. This is also how a session over TCP tells at once that

@@ -181,9 +181,10 @@ func New(cfg Config, log *slog.Logger) (*Connector, error) {
 		return nil, err
 	}
 	tc := &tls.Config{
-		ServerName: cfg.ServerName,
-		MinVersion: tls.VersionTLS13,
-		NextProtos: []string{tunnel.ALPN},
+		ServerName:       cfg.ServerName,
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: tunnel.KeyExchange(),
+		NextProtos:       []string{tunnel.ALPN},
 	}
 	if ag != nil {
 		tc.GetClientCertificate = ag.GetClientCertificate

@@ -33,6 +33,7 @@ import (
 
 	"github.com/THeuker/securetunnel/internal/api"
 	"github.com/THeuker/securetunnel/internal/pki"
+	"github.com/THeuker/securetunnel/internal/tunnel"
 	"github.com/THeuker/securetunnel/internal/version"
 )
 
@@ -161,7 +162,8 @@ func Enroll(ctx context.Context, server, token, caPin, dir string) (State, error
 	client := &http.Client{
 		Timeout: 30 * time.Second,
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
+			MinVersion:       tls.VersionTLS13,
+			CurvePreferences: tunnel.KeyExchange(),
 			// The control plane's CA is not trusted yet; the pin decides.
 			InsecureSkipVerify:    true,
 			VerifyPeerCertificate: pinVerifier(caPin, u.Hostname()),
@@ -419,7 +421,8 @@ func Load(dir string, log *slog.Logger) (*Agent, error) {
 		Timeout: 90 * time.Second,
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{
-				MinVersion:           tls.VersionTLS12,
+				MinVersion:           tls.VersionTLS13,
+				CurvePreferences:     tunnel.KeyExchange(),
 				RootCAs:              a.caPool,
 				GetClientCertificate: a.GetClientCertificate,
 			},
