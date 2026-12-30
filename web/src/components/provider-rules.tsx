@@ -3,7 +3,7 @@ import type { PolicyTemplate } from '@/api/types.gen'
 import type { Scope } from '@/App'
 import { isStaff, useGet } from '@/lib/api'
 import { useSession } from '@/lib/session'
-import { describeTemplate, labelOfTemplate } from '@/lib/templates'
+import { describeForOrg, labelOfTemplate } from '@/lib/templates'
 
 // ProviderRules shows an organization the policy templates that apply to
 // it. Only the provider can change them.
@@ -28,9 +28,10 @@ export function ProviderRules({ scope, cedar }: { scope: Scope; cedar: boolean }
         {templates.data.map((t) => (
           <li key={t.name}>
             <span className="font-medium">{labelOfTemplate(t)}</span>
-            {(t.description || t.kind === 'addresses') && <span className="block text-muted-foreground">{t.description || describeTemplate(t)}</span>}
+            {t.description && <span className="block text-muted-foreground">{t.description}</span>}
+            {t.kind === 'addresses' && <span className={'block break-words ' + (t.missing ? 'text-warning' : 'text-muted-foreground')}>{describeForOrg(t)}</span>}
             {t.error && <span className="block text-destructive">No longer valid, so services with sign-in refuse everyone.</span>}
-            {cedar && <pre className="mt-2 overflow-auto rounded-md bg-graphite p-3 font-mono text-[0.8125rem] text-graphite-foreground">{t.text}</pre>}
+            {cedar && t.text && <pre className="mt-2 overflow-auto rounded-md bg-graphite p-3 font-mono text-[0.8125rem] text-graphite-foreground">{t.text}</pre>}
           </li>
         ))}
       </ul>

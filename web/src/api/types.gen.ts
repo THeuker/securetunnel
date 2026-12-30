@@ -10,6 +10,11 @@ export interface Organization {
   created_at: string
   open_alerts?: number
   staff_sign_in?: boolean
+  office_ips?: string[]
+}
+
+export interface OfficeIPs {
+  office_ips: string[]
 }
 
 export interface Site {
@@ -153,6 +158,7 @@ export interface PolicyTemplate {
   description?: string
   kind: string
   allow_ips?: string[]
+  office_ips?: boolean
   text: string
   disabled?: boolean
   all_orgs?: boolean
@@ -160,6 +166,7 @@ export interface PolicyTemplate {
   created_at?: string
   updated_at?: string
   error?: string
+  missing?: boolean
 }
 
 export interface PolicyTest {

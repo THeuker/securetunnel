@@ -72,6 +72,8 @@ func TestTemplatesOnlyForbid(t *testing.T) {
 		{api.PolicyTemplate{Text: "forbid (principal, action, resource) when { principal.guest };"}, "principal is User"},
 		{api.PolicyTemplate{Kind: TemplateAddresses}, "at least one address"},
 		{api.PolicyTemplate{Kind: TemplateNoGuests, AllowIPs: []string{"203.0.113.7/32"}}, "allow_ips is for"},
+		{api.PolicyTemplate{Kind: TemplateNoGuests, OfficeIPs: true}, "office_ips is for"},
+		{api.PolicyTemplate{Kind: TemplateAddresses, OfficeIPs: true}, ""},
 		{api.PolicyTemplate{Kind: "other"}, "kind: want"},
 	} {
 		c.tpl.Name = "t"
@@ -79,5 +81,36 @@ func TestTemplatesOnlyForbid(t *testing.T) {
 		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%+v: %v, want %q", c.tpl, err, c.want)
 		}
+	}
+}
+
+func TestTemplateWithOfficeAddresses(t *testing.T) {
+	tpl := api.PolicyTemplate{Name: "t", Kind: TemplateAddresses, OfficeIPs: true, AllowIPs: []string{"192.0.2.0/24"}, Orgs: []string{"acme", "globex"}}
+	if err := CompleteTemplate(&tpl); err != nil || tpl.Text != "" {
+		t.Fatalf("%q %v", tpl.Text, err)
+	}
+	acme := ForOrg(tpl, api.Organization{OfficeIPs: []string{"203.0.113.7/32", "192.0.2.0/24"}})
+	globex := ForOrg(tpl, api.Organization{OfficeIPs: []string{"198.51.100.0/24"}})
+	if acme.Missing || acme.Orgs != nil || !slices.Equal(acme.AllowIPs, []string{"192.0.2.0/24", "203.0.113.7/32"}) {
+		t.Fatalf("acme: %+v", acme)
+	}
+	for _, c := range []struct {
+		tpl  api.PolicyTemplate
+		ip   string
+		want bool
+	}{
+		{acme, "203.0.113.7", true}, {acme, "192.0.2.5", true}, {acme, "198.51.100.1", false},
+		{globex, "198.51.100.1", true}, {globex, "192.0.2.5", true}, {globex, "203.0.113.7", false},
+	} {
+		e := build(t, []api.Resource{res("wiki", nil)}, api.Policy{Name: "provider/t", Text: c.tpl.Text})
+		if d := e.Authorize(alice, "wiki", Request{Method: "GET", Path: "/", IP: netip.MustParseAddr(c.ip)}); d.Allowed != c.want || len(d.Errors) > 0 {
+			t.Errorf("%v from %s: %+v", c.tpl.AllowIPs, c.ip, d)
+		}
+	}
+	if none := ForOrg(tpl, api.Organization{}); !none.Missing || none.Text != "" || none.AllowIPs != nil {
+		t.Errorf("without office addresses: %+v", none)
+	}
+	if !slices.Equal(tpl.AllowIPs, []string{"192.0.2.0/24"}) {
+		t.Errorf("the template itself changed: %v", tpl.AllowIPs)
 	}
 }

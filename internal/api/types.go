@@ -25,6 +25,14 @@ type Organization struct {
 	// StaffSignIn makes it sign in with the provider's own identity
 	// provider, when it has none itself.
 	StaffSignIn bool `json:"staff_sign_in,omitempty"`
+	// OfficeIPs are the public addresses of its offices, which policy
+	// templates can use. Only the provider sets them.
+	OfficeIPs []string `json:"office_ips,omitempty"`
+}
+
+// OfficeIPs replaces an organization's office addresses.
+type OfficeIPs struct {
+	OfficeIPs []string `json:"office_ips"`
 }
 
 type Site struct {
@@ -527,8 +535,12 @@ type PolicyTemplate struct {
 	// Kind is "cedar", the default, with the policy in Text, or a
 	// ready-made one, for which the server writes Text: "no_guests" keeps
 	// out guests and PINs, "addresses" everyone who is not at AllowIPs.
-	Kind      string    `json:"kind"`
-	AllowIPs  []string  `json:"allow_ips,omitempty"`
+	Kind     string   `json:"kind"`
+	AllowIPs []string `json:"allow_ips,omitempty"`
+	// OfficeIPs also lets in from each organization's own office addresses.
+	// Text is then empty, because it differs per organization, and the
+	// template does not apply to one without any.
+	OfficeIPs bool      `json:"office_ips,omitempty"`
 	Text      string    `json:"text"`
 	Disabled  bool      `json:"disabled,omitempty"`
 	AllOrgs   bool      `json:"all_orgs,omitempty"`
@@ -537,6 +549,9 @@ type PolicyTemplate struct {
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
 	// Error is set when a stored template no longer validates; see Policy.
 	Error string `json:"error,omitempty"`
+	// Missing is set in an organization's own list when the template does
+	// not apply, because the organization has no office addresses.
+	Missing bool `json:"missing,omitempty"`
 }
 
 // PolicyTest asks how a request would be decided, without making it.

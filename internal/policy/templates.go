@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -34,15 +35,22 @@ func CompleteTemplate(t *api.PolicyTemplate) error {
 	if t.Kind != TemplateAddresses && len(t.AllowIPs) > 0 {
 		return errors.New(`allow_ips is for templates of kind "addresses"`)
 	}
+	if t.Kind != TemplateAddresses && t.OfficeIPs {
+		return errors.New(`office_ips is for templates of kind "addresses"`)
+	}
 	switch t.Kind {
 	case TemplateCedar:
 	case TemplateNoGuests:
 		t.Text = "forbid (principal is User, action, resource)\nwhen { principal.guest };"
 	case TemplateAddresses:
-		if len(t.AllowIPs) == 0 {
-			return errors.New("allow_ips: at least one address is required")
+		if t.OfficeIPs {
+			t.Text = "" // ForOrg writes it
+			return nil
 		}
-		t.Text = "forbid (principal, action, resource)\nunless { " + inAddresses(t.AllowIPs) + " };"
+		if len(t.AllowIPs) == 0 {
+			return errors.New("allow_ips: at least one address is required, or office_ips")
+		}
+		t.Text = onlyFrom(t.AllowIPs)
 	default:
 		return fmt.Errorf("kind: want %q, %q or %q", TemplateCedar, TemplateNoGuests, TemplateAddresses)
 	}
@@ -56,6 +64,33 @@ func CompleteTemplate(t *api.PolicyTemplate) error {
 		}
 	}
 	return nil
+}
+
+// ForOrg returns a template as it is for an organization, with that
+// organization's office addresses filled in. Without any it is Missing and
+// does not apply: only the template's own addresses would lock everyone at
+// the organization out.
+func ForOrg(t api.PolicyTemplate, o api.Organization) api.PolicyTemplate {
+	t.AllOrgs, t.Orgs = false, nil // not theirs to know
+	if t.Kind != TemplateAddresses || !t.OfficeIPs {
+		return t
+	}
+	if len(o.OfficeIPs) == 0 {
+		t.Missing, t.AllowIPs, t.Text = true, nil, ""
+		return t
+	}
+	all := slices.Clone(t.AllowIPs)
+	for _, a := range o.OfficeIPs {
+		if !slices.Contains(all, a) {
+			all = append(all, a)
+		}
+	}
+	t.AllowIPs, t.Text = all, onlyFrom(all)
+	return t
+}
+
+func onlyFrom(prefixes []string) string {
+	return "forbid (principal, action, resource)\nunless { " + inAddresses(prefixes) + " };"
 }
 
 // inAddresses is the condition that the client has one of the addresses.

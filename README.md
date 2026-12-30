@@ -250,8 +250,9 @@ The JSON quoting above is for PowerShell 7; in Git Bash, set `MSYS_NO_PATHCONV=1
 | `GET /v1/policy-schema` | The Cedar schema policies are checked against |
 | `GET /v1/orgs/{org}/policies`, `GET/PUT/DELETE .../policies/{name}` | Cedar policies (`text`, optional `description`, `disabled`) |
 | `POST /v1/orgs/{org}/policies/test` | Dry run: would this user get in? (`resource`, `email`, `groups`, `method`, `path`, `ip`, `time`, optional drafts `with_policies` and `with_template`) |
-| `GET /v1/policy-templates`, `GET/PUT/DELETE .../{name}` | Policies for several organizations: `kind` is `cedar` (with `text`), `no_guests` or `addresses` (with `allow_ips`); `all_orgs`, or `orgs` with short names; optional `label`, `description`, `disabled` |
-| `GET /v1/orgs/{org}/policy-templates` | The templates that apply to an organization |
+| `GET /v1/policy-templates`, `GET/PUT/DELETE .../{name}` | Policies for several organizations: `kind` is `cedar` (with `text`), `no_guests` or `addresses` (with `allow_ips`, `office_ips: true` for each organization's own, or both); `all_orgs`, or `orgs` with short names; optional `label`, `description`, `disabled` |
+| `GET /v1/orgs/{org}/policy-templates` | The templates for an organization, with its addresses filled in; `missing` ones do not apply, because it has no office addresses |
+| `PUT /v1/orgs/{org}/office-ips` | An organization's office addresses (`office_ips`), for provider admins |
 | `GET/POST /v1/admins`, `PATCH/DELETE /v1/admins/{id}` | Provider staff (`email`, `role`) |
 | `GET/POST /v1/orgs/{org}/admins`, `PATCH/DELETE .../admins/{id}` | An organization's admins |
 | `GET/POST /v1/tokens`, `DELETE /v1/tokens/{id}` | Provider-wide API tokens (`name`, `role`, optional `ttl`) |
@@ -377,7 +378,7 @@ when { context.path == "/health" };
 
 Save one with `PUT /v1/orgs/acme/policies/office-only` and `{"text": "..."}`. Edges apply changes within a second. Before saving, `POST /v1/orgs/acme/policies/test` shows how a request would be decided and which policies decided it, with your drafts in `with_policies`. A request that the rules refuse whoever signs in, for example from the wrong address, gets the 403 page at once instead of the sign-in page; it is logged at the edge and counted in the metrics, not audited, because it has no user. When it depends on who the user is, they sign in first. A denial is logged at the edge with the deciding policies and audited at sign-in. If an organization's policies ever fail to compile on an edge, its SSO resources are refused rather than opened.
 
-A policy template counts as a policy of every organization it applies to, under the name `provider/<name>`. It holds only `forbid` statements, so no policy of the organization can undo it, and it lets nobody in. Like other policies it covers resources behind sign-in, not public ones. A `PUT` replaces the whole template, with its list of organizations.
+A policy template counts as a policy of every organization it applies to, under the name `provider/<name>`. It holds only `forbid` statements, so no policy of the organization can undo it, and it lets nobody in. Like other policies it covers resources behind sign-in, not public ones. A `PUT` replaces the whole template, with its list of organizations. One with `office_ips` does not apply to an organization without office addresses, and the last of those cannot be removed while such a template is on.
 
 ### Service tokens
 

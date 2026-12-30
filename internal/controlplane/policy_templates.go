@@ -33,7 +33,7 @@ func (s *Server) listOrgPolicyTemplates(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return
 	}
-	list, err := s.store.OrgPolicyTemplates(r.Context(), o)
+	list, err := s.orgTemplates(r.Context(), o)
 	if err != nil {
 		storeErr(w, err, "policy template")
 		return
@@ -41,9 +41,22 @@ func (s *Server) listOrgPolicyTemplates(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, http.StatusOK, checkedTemplates(list))
 }
 
+// orgTemplates returns the enabled templates for an organization, with its
+// addresses filled in; those that are Missing them do not apply.
+func (s *Server) orgTemplates(ctx context.Context, o api.Organization) ([]api.PolicyTemplate, error) {
+	list, err := s.store.OrgPolicyTemplates(ctx, o)
+	for i := range list {
+		list[i] = policy.ForOrg(list[i], o)
+	}
+	return list, err
+}
+
 // checkedTemplates sets Error on those that no longer validate.
 func checkedTemplates(list []api.PolicyTemplate) []api.PolicyTemplate {
 	for i := range list {
+		if list[i].OfficeIPs && list[i].Text == "" {
+			continue // written per organization
+		}
 		if _, err := policy.Parse(policy.TemplatePolicyID(list[i].Name), list[i].Text); err != nil {
 			list[i].Error = err.Error()
 		}
@@ -65,18 +78,60 @@ func completeTemplate(t *api.PolicyTemplate) error {
 	if !pki.ValidName(t.Name) {
 		return errors.New("name must be lowercase letters, digits and dashes")
 	}
+	t.Error, t.Missing = "", false
 	t.Label = strings.TrimSpace(t.Label)
 	if len(t.Label) > 200 {
 		return errors.New("label is too long")
 	}
-	for i, a := range t.AllowIPs {
-		p, err := parsePrefix(a)
-		if err != nil {
-			return fmt.Errorf("allow_ips: %q is not an address or CIDR", a)
-		}
-		t.AllowIPs[i] = p.String()
+	if err := cleanPrefixes("allow_ips", t.AllowIPs); err != nil {
+		return err
 	}
 	return policy.CompleteTemplate(t)
+}
+
+func cleanPrefixes(field string, list []string) error {
+	for i, a := range list {
+		p, err := parsePrefix(a)
+		if err != nil {
+			return fmt.Errorf("%s: %q is not an address or CIDR", field, a)
+		}
+		list[i] = p.String()
+	}
+	return nil
+}
+
+// setOfficeIPs replaces the office addresses of an organization. Its own
+// admins cannot: they would get around the templates that use them.
+func (s *Server) setOfficeIPs(w http.ResponseWriter, r *http.Request, actor string) {
+	o, ok := s.org(w, r)
+	if !ok {
+		return
+	}
+	var in api.OfficeIPs
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := cleanPrefixes("office_ips", in.OfficeIPs); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	err := s.store.SetOfficeIPs(r.Context(), o, in.OfficeIPs)
+	if errors.Is(err, store.ErrOfficeIPsUsed) {
+		writeErr(w, http.StatusConflict, err.Error()+"; turn it off or take the organization out of it first")
+		return
+	}
+	if err != nil {
+		storeErr(w, err, "organization")
+		return
+	}
+	detail := strings.Join(in.OfficeIPs, ", ")
+	if detail == "" {
+		detail = "none"
+	}
+	s.audit(r.Context(), actor, o.ID, "org.office-ips", o.Slug, detail)
+	s.changed(r.Context())
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) putPolicyTemplate(w http.ResponseWriter, r *http.Request, actor string) {
@@ -152,9 +207,23 @@ func (s *Server) allPolicies(ctx context.Context) ([]api.Policy, error) {
 	if err != nil {
 		return nil, err
 	}
-	shared, err := s.store.AllTemplatePolicies(ctx)
-	for i := range shared {
-		shared[i].Name = policy.TemplatePolicyID(shared[i].Name)
+	templates, err := s.store.ListPolicyTemplates(ctx)
+	if err != nil || len(templates) == 0 {
+		return own, err
 	}
-	return append(own, shared...), err
+	orgs, err := s.store.ListOrgs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range orgs {
+		for _, t := range templates {
+			if t.Disabled || !t.AllOrgs && !slices.Contains(t.Orgs, o.Slug) {
+				continue
+			}
+			if t := policy.ForOrg(t, o); !t.Missing {
+				own = append(own, api.Policy{Org: o.Slug, Name: policy.TemplatePolicyID(t.Name), Text: t.Text})
+			}
+		}
+	}
+	return own, nil
 }

@@ -212,6 +212,32 @@ test('a policy template is written once and shows at the organizations it is for
   await expect(page.getByText('This rule names a service')).toHaveCount(0)
   await page.getByRole('button', { name: 'Cancel' }).click()
 
+  // It can use each organization's own offices, filled in on the spot.
+  await page.getByRole('button', { name: 'Edit Office only' }).click()
+  await page.getByLabel('Also each organization’s own office addresses').check()
+  await page.getByLabel('IP addresses (optional)').fill('')
+  await page.getByLabel('Globex', { exact: true }).check()
+  await expect(page.getByText('Not applied at acme, Globex until')).toBeVisible()
+  await expect(page.getByText('It does not apply here yet')).toBeVisible()
+  await page.getByLabel('Office addresses of acme').fill('127.0.0.0/8')
+  await page.getByLabel('User email').fill('ana@acme.test')
+  for (const [ip, result] of [['198.51.100.9', 'Denied'], ['127.0.0.1', 'Allowed']]) {
+    await page.getByLabel('Resource', { exact: true }).click()
+    await page.getByRole('option', { name: /^wiki/ }).click()
+    await page.getByLabel('Client address').fill(ip)
+    await page.getByRole('button', { name: 'Try it' }).click()
+    await expect(page.getByText(result, { exact: true })).toBeVisible()
+  }
+  if (process.env.ST_E2E_SHOTS) await page.screenshot({ path: process.env.ST_E2E_SHOTS + '/template-offices.png', fullPage: true })
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(row).toContainText('Only from each organization’s own offices')
+  await expect(row).toContainText('Not applied at Globex: no office addresses')
+  await page.goto(`${as.staff}/#/orgs/globex/policies`)
+  await expect(rules).toContainText('Not applied: no office addresses')
+  await page.goto(`${as.admin}/#/orgs/acme/policies`)
+  await expect(rules).toContainText('Only from 127.0.0.0/8')
+  await page.goto(`${as.staff}/#/provider/policy-templates`)
+
   // A new one starts from an example, which names a group.
   await page.getByRole('button', { name: 'New template' }).click()
   await page.getByRole('radio', { name: /Your own rule/ }).check()

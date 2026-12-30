@@ -166,3 +166,112 @@ func TestPolicyTemplates(t *testing.T) {
 		t.Errorf("audit: %v", seen)
 	}
 }
+
+// A template can let in from each organization's own offices, which only the
+// provider sets. Without any it does not apply, and it cannot lose them
+// unnoticed.
+func TestPolicyTemplateOfficeAddresses(t *testing.T) {
+	s := newSSOEnv(t, true)
+	cp := s.cp
+	_, target := newRecorder(t)
+	cp.mustCall("POST", "/v1/orgs/acme/resources", api.Resource{Name: "app", Hostname: "app.acme.test", Site: "home", Target: target}, nil, 201)
+	cp.mustCall("POST", "/v1/orgs", api.Organization{Slug: "globex"}, nil, 201)
+	cp.enrollConnector("acme", "home", "c1", cp.edge)
+	b := ssoBrowser(t, cp, s.idp, cp.edge.Addrs().HTTPS, true)
+	status := func() int {
+		t.Helper()
+		resp, err := b.Get(s.app("app.acme.test") + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	eventually(t, "sign in", func() bool { return status() == 200 })
+
+	const path = "/v1/policy-templates/office"
+	set := func(org string, want int, ips ...string) {
+		t.Helper()
+		cp.mustCall("PUT", "/v1/orgs/"+org+"/office-ips", api.OfficeIPs{OfficeIPs: ips}, nil, want)
+	}
+	view := func(org string) api.PolicyTemplate {
+		t.Helper()
+		var list []api.PolicyTemplate
+		cp.mustCall("GET", "/v1/orgs/"+org+"/policy-templates", nil, &list, 200)
+		if len(list) != 1 {
+			t.Fatalf("%s has %+v", org, list)
+		}
+		return list[0]
+	}
+	pushed := func() map[string]string {
+		t.Helper()
+		cfg, err := cp.srv.EdgeConfig(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, p := range cfg.Policies {
+			out[p.Org] = p.Text
+		}
+		return out
+	}
+
+	// Nobody has addresses yet: it applies nowhere, and locks nobody out.
+	office := api.PolicyTemplate{Kind: "addresses", OfficeIPs: true, AllowIPs: []string{"192.0.2.0/24"}, AllOrgs: true}
+	cp.mustCall("PUT", path, office, nil, 201)
+	if p := pushed(); len(p) != 0 {
+		t.Fatalf("pushed without addresses: %v", p)
+	}
+	if v := view("acme"); !v.Missing || v.Error != "" {
+		t.Fatalf("acme: %+v", v)
+	}
+	var r api.PolicyTestResult
+	cp.mustCall("POST", "/v1/orgs/acme/policies/test", api.PolicyTest{Resource: "app", Email: "x@acme.test", IP: "198.51.100.1"}, &r, 200)
+	if !r.Allowed {
+		t.Fatalf("dry run while it does not apply: %+v", r)
+	}
+	cp.mustCall("POST", "/v1/orgs/acme/policies/test", api.PolicyTest{Resource: "app", Email: "x@acme.test", WithTemplate: &office}, nil, 400)
+	if c := status(); c != 200 {
+		t.Fatalf("while it does not apply: %d", c)
+	}
+
+	// Each organization gets its own addresses, live.
+	set("globex", 204, "198.51.100.7")
+	set("acme", 204, "203.0.113.7")
+	eventually(t, "refused outside the office", func() bool { return status() == 403 })
+	p := pushed()
+	if !strings.Contains(p["acme"], "203.0.113.7/32") || strings.Contains(p["acme"], "198.51.100.7") || !strings.Contains(p["globex"], "198.51.100.7/32") || strings.Contains(p["globex"], "203.0.113.7") {
+		t.Fatalf("pushed: %v", p)
+	}
+	if v := view("acme"); v.Missing || !slices.Equal(v.AllowIPs, []string{"192.0.2.0/24", "203.0.113.7/32"}) {
+		t.Fatalf("acme: %+v", v)
+	}
+	set("acme", 204, "203.0.113.7", "127.0.0.0/8", "::1")
+	eventually(t, "let in from the office", func() bool { return status() == 200 })
+
+	// The last address stays while the template needs it.
+	set("acme", 409)
+	set("acme", 400, "office")
+	cp.mustCall("GET", "/v1/orgs/acme", nil, nil, 200)
+	if v := view("acme"); v.Missing {
+		t.Fatalf("after refused changes: %+v", v)
+	}
+	office.AllOrgs, office.Orgs = false, []string{"globex"}
+	cp.mustCall("PUT", path, office, nil, 200)
+	set("acme", 204)
+	set("globex", 409)
+	office.Disabled = true
+	cp.mustCall("PUT", path, office, nil, 200)
+	set("globex", 204)
+
+	// An organization's own admins cannot set them.
+	var tok api.APIToken
+	cp.mustCall("POST", "/v1/orgs/acme/tokens", api.APIToken{Name: "admin", Role: "admin"}, &tok, 201)
+	cp.as(tok.Token).mustCall("PUT", "/v1/orgs/acme/office-ips", api.OfficeIPs{OfficeIPs: []string{"198.51.100.1"}}, nil, 403)
+
+	var ev []api.AuditEvent
+	cp.mustCall("GET", "/v1/orgs/acme/audit?limit=200", nil, &ev, 200)
+	if !slices.ContainsFunc(ev, func(e api.AuditEvent) bool { return e.Action == "org.office-ips" && e.Detail == "203.0.113.7/32" }) {
+		t.Error("the change of addresses is not in the organization's audit log")
+	}
+}

@@ -17,6 +17,8 @@ export interface Draft {
   label: string // '' for the ready-made name
   description: string
   addresses: string
+  offices: boolean // also each organization's own office addresses
+  office: Record<string, string> // those changed in the form, by organization
   text: string
   off: boolean
   all: boolean
@@ -26,13 +28,15 @@ export interface Draft {
 const EXAMPLE = '// Contractors may read, not write.\nforbid (principal in Group::"contractors", action, resource)\nwhen { context.method != "GET" && context.method != "HEAD" };'
 
 export function draftOf(t: PolicyTemplate | null): Draft {
-  if (!t) return { kind: 'no_guests', label: '', description: '', addresses: '', text: EXAMPLE, off: false, all: false, orgs: [] }
+  if (!t) return { kind: 'no_guests', label: '', description: '', addresses: '', offices: false, office: {}, text: EXAMPLE, off: false, all: false, orgs: [] }
   return {
     kind: t.kind as TemplateKind,
     label: labelOfTemplate(t),
     description: t.description ?? '',
     addresses: (t.allow_ips ?? []).map(showAddress).join(', '),
-    text: t.text,
+    offices: t.office_ips ?? false,
+    office: {},
+    text: t.text || EXAMPLE,
     off: t.disabled ?? false,
     all: t.all_orgs ?? false,
     orgs: t.orgs ?? [],
@@ -45,6 +49,32 @@ export const labelOfTemplate = (t: PolicyTemplate) => t.label || t.name
 // until another is typed.
 export const draftLabel = (d: Draft) => d.label.trim() || (d.kind === 'cedar' ? '' : TEMPLATE_KINDS.find((k) => k.id === d.kind)!.title)
 
+export const usesOffices = (d: Draft) => d.kind === 'addresses' && d.offices
+
+// officeOf is an organization's office addresses, as the form has them.
+export const officeOf = (d: Draft, o: Organization) => d.office[o.slug] ?? (o.office_ips ?? []).map(showAddress).join(', ')
+
+// officeChanges are the organizations whose office addresses are to be
+// saved with the template.
+export const officeChanges = (d: Draft, chosen: Organization[]) =>
+  usesOffices(d) ? chosen.filter((o) => list(officeOf(d, o)).join() !== (o.office_ips ?? []).map(showAddress).join()).map((o) => ({ slug: o.slug, office_ips: list(officeOf(d, o)) })) : []
+
+// triedAt is the template to try at an organization: with its office
+// addresses filled in, saved or not. null means it would not apply.
+export function triedAt(d: Draft, o: Organization, name?: string): PolicyTemplate | null {
+  const t = { ...templateBody(d, name), disabled: false }
+  if (!t.office_ips) return t
+  const office = list(officeOf(d, o))
+  return office.length ? { ...t, office_ips: false, allow_ips: [...(t.allow_ips ?? []), ...office] } : null
+}
+
+// notAppliedAt are the organizations that a template is for, but that have
+// no office addresses, which it needs.
+export const notAppliedAt = (t: PolicyTemplate, orgs: Organization[]) =>
+  t.office_ips && !t.disabled ? orgs.filter((o) => (t.all_orgs || t.orgs?.includes(o.slug)) && !o.office_ips?.length).map((o) => o.name || o.slug) : []
+
+export const some = (names: string[]) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', '))
+
 // templateBody is what to save, under the name it has or gets.
 export function templateBody(d: Draft, name = shortName(draftLabel(d))): PolicyTemplate {
   return {
@@ -54,6 +84,7 @@ export function templateBody(d: Draft, name = shortName(draftLabel(d))): PolicyT
     kind: d.kind,
     text: d.kind === 'cedar' ? d.text : '',
     allow_ips: d.kind === 'addresses' ? list(d.addresses) : [],
+    office_ips: usesOffices(d),
     disabled: d.off,
     all_orgs: d.all,
     orgs: d.all ? [] : d.orgs,
@@ -65,7 +96,7 @@ export function templateProblem(d: Draft, taken: string[]): string {
   const name = shortName(draftLabel(d))
   if (!name) return 'Give the template a name with letters or digits.'
   if (taken.includes(name)) return 'There is a template with this name already. Edit that one, or choose another name.'
-  if (d.kind === 'addresses' && !list(d.addresses).length) return 'Add at least one address.'
+  if (d.kind === 'addresses' && !d.offices && !list(d.addresses).length) return 'Add at least one address, or use the office addresses of each organization.'
   if (!d.all && !d.orgs.length) return 'Choose at least one organization, or all of them.'
   return ''
 }
@@ -78,13 +109,16 @@ export function namesOwnThings(cedar: string): boolean {
 }
 
 export function describeTemplate(t: PolicyTemplate): string {
-  if (t.kind === 'addresses') return 'Only from ' + (t.allow_ips ?? []).map(showAddress).join(', ')
+  if (t.kind === 'addresses') return 'Only from ' + [...(t.allow_ips ?? []).map(showAddress), t.office_ips && 'each organization’s own offices'].filter(Boolean).join(', ')
   return TEMPLATE_KINDS.find((k) => k.id === t.kind)?.title ?? t.kind
 }
+
+// describeForOrg is the same to an organization, which gets the template
+// with its own addresses filled in.
+export const describeForOrg = (t: PolicyTemplate) => (t.missing ? 'Not applied: no office addresses.' : describeTemplate({ ...t, office_ips: false }))
 
 export function appliesTo(t: PolicyTemplate, orgs: Organization[]): string {
   if (t.all_orgs) return 'All organizations'
   const names = (t.orgs ?? []).map((s) => orgs.find((o) => o.slug === s)?.name || s)
-  if (!names.length) return 'No organization'
-  return names.length > 4 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ')
+  return some(names) || 'No organization'
 }

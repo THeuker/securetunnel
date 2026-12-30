@@ -104,6 +104,7 @@ func (s *Server) adminRoutes(mux *http.ServeMux) {
 	// One organization: provider staff, or the organization's own admins.
 	route("GET /v1/orgs/{org}", scopeOrg, v, s.getOrg)
 	route("PATCH /v1/orgs/{org}", scopeOrg, o, s.renameOrg)
+	route("PUT /v1/orgs/{org}/office-ips", scopeProvider, a, s.setOfficeIPs)
 	route("PUT /v1/orgs/{org}/staff-sign-in", scopeProvider, a, s.setStaffSignIn)
 	route("DELETE /v1/orgs/{org}", scopeProvider, a, s.deleteOrg)
 	route("GET /v1/orgs/{org}/contents", scopeOrg, v, s.orgContents)
@@ -1452,6 +1453,10 @@ func (s *Server) testPolicy(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 		if err := completeTemplate(t); err != nil {
 			writeErr(w, http.StatusBadRequest, "with_template: "+err.Error())
+			return
+		}
+		if *t = policy.ForOrg(*t, o); t.Missing {
+			writeErr(w, http.StatusBadRequest, "with_template: this organization has no office addresses, so the template does not apply to it")
 			return
 		}
 		drafts = append(drafts, api.Policy{Name: policy.TemplatePolicyID(t.Name), Text: t.Text})

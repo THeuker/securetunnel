@@ -243,6 +243,7 @@ Under Provider, **Policy templates** holds rules that you write once. Choose wha
 
 - A template can only keep people out, never let them in. An organization sees it on its Access page and cannot change it or turn it off.
 - Try it before you save: below the form, choose an organization and a service. A wrong address list locks everyone out of their services at every organization it is for. The console stays open, so you can turn the template off there.
+- **Only from certain addresses** can also use each organization's own office addresses, which you fill in next to its name. Where they are missing the template does not apply, and the console says so. You cannot empty them while a template uses them. They need to be fixed public addresses; people at home are kept out too, unless they use a VPN through the office. Add your own office as well, or you cannot open the services yourself.
 - It covers services with sign-in. A public service is not covered, and an organization's operators can make a service public.
 - Services, groups and tokens have other names at every organization, so a rule that names one does nothing for the others.
 
